@@ -1,6 +1,7 @@
 import { handleCatalogueRequest, handleDiscoveryRequest, type CatalogueApiEnv } from './catalogue-api.js'
 import { runScheduledSourceSweep, type SourceSchedulerEnv } from './ingestion/scheduler.js'
 import { runScheduledGeminiExtraction } from './ingestion/scheduled-gemini-extraction.js'
+import { processManualDiscoveryRun } from './ingestion/manual-discovery-run.js'
 import { configureTrustedSourceNetwork } from './ingestion/scheduled-source-setup.js'
 import { withWorkerSecurityHeaders } from './security-headers.js'
 import type { Ai } from '@cloudflare/workers-types'
@@ -14,6 +15,7 @@ import { handleEditorialCandidatesRequest } from './editorial/routes.js'
 import { handleSourceRegistryRequest } from './editorial/source-registry.js'
 import { handleSourcePolicyRequest } from './editorial/source-policy-route.js'
 import { handleManualSourceCollectionRequest } from './editorial/manual-source-collection-route.js'
+import { handleManualDiscoveryRunRequest } from './editorial/manual-discovery-run-route.js'
 import { handleStaffAdminRequest } from './identity/admin-routes.js'
 import { handleInitialAdminBootstrap } from './identity/initial-admin-bootstrap.js'
 import { handleAdminOperationsRequest } from './identity/operations-route.js'
@@ -61,6 +63,9 @@ export default {
     if (url.pathname === '/api/admin/staff' || url.pathname.startsWith('/api/admin/staff/')) {
       return withWorkerSecurityHeaders(await handleStaffAdminRequest(request, env, ctx.access))
     }
+    if (url.pathname === '/api/admin/discovery-run' || url.pathname.startsWith('/api/admin/discovery-run/')) {
+      return withWorkerSecurityHeaders(await handleManualDiscoveryRunRequest(request, env, ctx.access))
+    }
     if (url.pathname === '/api/admin/operations' || url.pathname.startsWith('/api/admin/operations/')) {
       return withWorkerSecurityHeaders(await handleAdminOperationsRequest(request, env, ctx.access))
     }
@@ -81,6 +86,10 @@ export default {
     return withWorkerSecurityHeaders(new Response(null, { status: 404 }));
   },
   async scheduled(controller, env: AppEnv) {
+    if (controller.cron === '* * * * *') {
+      await processManualDiscoveryRun(env)
+      return
+    }
     if (controller.cron === '0 1 * * *') {
       const firstBatch = await runScheduledGeminiExtraction(env)
       // A second seven-candidate batch is allowed only after a full first batch.
