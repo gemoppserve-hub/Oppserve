@@ -28,6 +28,26 @@ export type HtmlSourceParseResult =
 
 interface AnchorRecord { href: string; text: string; title: string }
 
+const GENERIC_PAGE_SEGMENTS = new Set([
+  'about', 'about-us', 'who-we-are', 'our-story', 'our-mission', 'mission', 'team', 'our-team', 'people',
+  'contact', 'contact-us', 'privacy', 'privacy-policy', 'terms', 'terms-of-use', 'cookies', 'accessibility',
+  'careers', 'jobs', 'vacancies', 'login', 'sign-in', 'account', 'search', 'sitemap',
+])
+const GENERIC_NAVIGATION_LABELS = new Set([
+  'about', 'about us', 'who we are', 'our story', 'our mission', 'our team', 'contact', 'contact us',
+  'privacy', 'privacy policy', 'terms', 'terms of use', 'cookies', 'accessibility', 'careers', 'jobs', 'home', 'sitemap',
+])
+
+function isGenericSitePage(url: URL, label: string): boolean {
+  const segments = url.pathname.split('/').filter(Boolean).map(segment => {
+    try { return decodeURIComponent(segment).toLocaleLowerCase('en').replace(/\.(?:html?|php)$/i, '') }
+    catch { return segment.toLocaleLowerCase('en') }
+  })
+  const normalizedLabel = label.toLocaleLowerCase('en').replace(/\s+/g, ' ').trim()
+  return segments.length === 0 || segments.some(segment => GENERIC_PAGE_SEGMENTS.has(segment)) ||
+    GENERIC_NAVIGATION_LABELS.has(normalizedLabel)
+}
+
 function cleanText(value: string, maximumLength: number): string {
   const withoutControls = Array.from(value, character => {
     const codePoint = character.codePointAt(0) ?? 0
@@ -127,9 +147,7 @@ export async function parseHtmlSource(input: {
 
   const links: AnchorRecord[] = []
   const hosts = new Map<string, DiscoveredSourceHost>()
-  let pageTitle = ''
   let description = ''
-  let titleBuffer = ''
   const activeAnchors: AnchorRecord[] = []
 
   if (isSitemap(input.body, input.contentType)) {
@@ -149,6 +167,7 @@ export async function parseHtmlSource(input: {
         if (!input.policy.approvedHosts.includes(target.hostname.toLowerCase())) registerDiscoveredHost(hosts, target)
         continue
       }
+      if (isGenericSitePage(target, '')) continue
       links.push({ href: target.toString(), text: titleFromUrl(target), title: '' })
     }
     const candidates: SourceCandidate[] = []
@@ -172,10 +191,8 @@ export async function parseHtmlSource(input: {
   }
 
   const rewriter = new HTMLRewriter()
-    .on('title', { text(chunk) { titleBuffer += chunk.text } })
     .on('meta[name="description"]', { element(element) { description ||= element.getAttribute('content') ?? '' } })
     .on('meta[property="og:description"]', { element(element) { description ||= element.getAttribute('content') ?? '' } })
-    .on('meta[property="og:title"]', { element(element) { pageTitle ||= element.getAttribute('content') ?? '' } })
     .on('a[href]', {
       element(element) {
         const anchor: AnchorRecord = { href: element.getAttribute('href') ?? '', text: '', title: element.getAttribute('title') ?? '' }
@@ -192,7 +209,6 @@ export async function parseHtmlSource(input: {
     })
   try { await rewriter.transform(new Response(input.body, { headers: { 'Content-Type': 'text/html; charset=utf-8' } })).text() }
   catch { return { ok: false, reason: 'unsupported_xml' } }
-  pageTitle = cleanText(pageTitle || titleBuffer, 240)
   description = cleanText(description, 1_200)
 
   const candidates: SourceCandidate[] = []
@@ -203,6 +219,7 @@ export async function parseHtmlSource(input: {
     const anchorText = cleanText(link.text || link.title, 240)
     if (!target || uniqueUrls.has(target.toString())) { skippedCount += 1; continue }
     uniqueUrls.add(target.toString())
+    if (isGenericSitePage(target, anchorText)) { skippedCount += 1; continue }
     if (!checkSourceUrl(input.policy, target).allowed) {
       if (!input.policy.approvedHosts.includes(target.hostname.toLowerCase())) registerDiscoveredHost(hosts, target)
       // Keep the externally linked opportunity reviewable; its domain remains only a suggestion.
@@ -218,13 +235,6 @@ export async function parseHtmlSource(input: {
     })
     if (!candidate) { skippedCount += 1; continue }
     candidates.push(candidate)
-  }
-  if (candidates.length === 0 && pageTitle.length >= 4) {
-    const candidate = await buildCandidate({
-      sourceId: input.sourceId, sourcePageUrl: sourceUrl.toString(), itemUrl: sourceUrl.toString(),
-      title: pageTitle, summary: description || null, observedAt: input.observedAt,
-    })
-    if (candidate) candidates.push(candidate)
   }
   return {
     ok: true,

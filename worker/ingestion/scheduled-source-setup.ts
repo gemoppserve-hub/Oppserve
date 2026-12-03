@@ -54,12 +54,7 @@ export async function configureTrustedSourceNetwork(env: ScheduledSourceSetupEnv
     const permitted = discovery.endpoints.filter(endpoint => endpoint.robotsAllowed === true)
     const endpoint = permitted.find(item => item.fetchKind === 'rss' || item.fetchKind === 'api')
       ?? permitted.find(item => item.discoveredFrom === 'robots_sitemap' || item.discoveredFrom === 'common_path_probe')
-      ?? (discovery.homepageAllowed ? {
-        url: source.homepage_url,
-        fetchKind: 'html' as const,
-        robotsAllowed: true,
-      } : null)
-    if (!endpoint) { await recordSetupFailure('no_permitted_source_page'); continue }
+    if (!endpoint) { await recordSetupFailure('no_permitted_collection_endpoint'); continue }
 
     const endpointUrl = new URL(endpoint.url)
     const at = now.toISOString().replace(/\.\d{3}Z$/, 'Z')
