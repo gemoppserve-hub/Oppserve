@@ -431,7 +431,7 @@ export async function reviewSourceCandidate(
                 (d.review_state = 'needs_review' OR (d.review_state = 'promoted' AND EXISTS (
                   SELECT 1 FROM opportunities o WHERE o.opportunity_id = d.promoted_opportunity_id
                     AND o.editorial_state IN ('draft', 'in_review', 'published')
-                )))))))
+                ))))))
       `).bind(
         input.decision, reviewerId.data, input.reviewedAt, duplicateId, candidateId.data,
         reviewerId.data, input.decision, duplicateId, input.decision, duplicateId, duplicateId, duplicateId,
