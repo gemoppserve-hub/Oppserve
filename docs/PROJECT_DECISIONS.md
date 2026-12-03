@@ -1,6 +1,6 @@
 # Oppserve project decisions
 
-Last updated: 2026-12-03
+Last updated: 2026-12-04
 
 This is the project’s concise record of product, hosting, and research-pipeline decisions. Update it when a decision changes so future implementation work does not have to infer the intended direction from chat history.
 
@@ -47,10 +47,11 @@ This is the project’s concise record of product, hosting, and research-pipelin
 ## Current production record (2026-12-04)
 
 - Public site: **https://oppserve.pages.dev/**. The Worker API service is app.gemoppserve.workers.dev; the Pages app uses its service binding.
-- Current Pages deployment: commit 865b189848fdbba7dce58ee81d26b466554c602b, “Let Gemini judge feed candidate freshness”. Worker version 25 is deployed from that commit. D1 migration 0026_manual_discovery_runs.sql is applied.
+- Current Pages deployment: commit `bf3da5f768823d296bfc57d611953e9e8dcc1124`, “Show Gemini quota retry delay in run status”. Worker `app` version 30 is deployed; D1 migration 0026_manual_discovery_runs.sql is applied.
 - Google administrator sign-in was observed working during the live manual-run check.
 - The registry contains 12 trusted sources, eight enabled for monitoring. The live app catalogue was empty before this run.
 - Manual run 352c4ec8-207a-4725-a5e2-c0e15d108ae1 ended partial: AIC added 47 candidates and CIPEG added none; six sources were deferred by the daily scan safeguard. AI inference failed before publishing or triaging any candidate.
 - At that run’s end, the app-owned source counter was 8/12 scans and the inference counter was 3,447/8,500 units. These are exact D1 counters, separate from Cloudflare account usage and Google’s provider-side quota.
-- The Gemini provider failure was stored only as the generic provider_error; the HTTP status was not retained. The current source changes add status-only diagnostics, due-first manual scanning, and same-source batching. They have not yet been deployed.
+- Gemini is called through Google’s Generative Language API, not Cloudflare Workers AI. Oppserve’s D1 budgets are deterministic application guardrails and are separate from Google’s project/model quota. When Google returns an error, the Worker now safely records HTTP/provider status, a sanitized quota metric/id, and any retry delay Google supplied. The admin run status distinguishes daily request, per-minute request, token, and unidentified quota limits. It never stores the API key or raw provider error body.
+- The latest manual run `bee2717e-dea9-43cf-9663-60b0a1549ae0` stopped with `candidate_page_unavailable` before the Gemini request. Therefore it did not establish whether Google quota was reached. The provider-quota diagnostics are deployed; the next run that reaches Gemini will provide that evidence.
 - A successful Gemini extraction and an AI-published catalogue record remain unverified. Confirm the next provider result and resulting D1 state before calling the pipeline operational.

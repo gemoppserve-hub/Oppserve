@@ -33,7 +33,7 @@ This is a current implementation map. Product and hosting decisions are recorded
 - Staff APIs require Google identity authorization and server-side role checks. Source setup is limited to trusted registered hosts and robots-allowed URLs.
 - Full copyrighted page text is not stored as a lasting research archive; retain only useful metadata, structured facts and short evidence excerpts.
 
-## Production status (2026-12-03)
+## Earlier production status (2026-12-03)
 
 - Public site: **https://oppserve.pages.dev/**. Cloudflare Pages and Worker service `app` are connected by the `OPPSERVE_API` service binding. The `app.gemoppserve.workers.dev` host is a Worker endpoint, not the public app URL.
 - Pages and Worker deployments both show commit `e45cbdb` as Ready. Production D1 contains migration `0025_ai_triage_and_publication_origin.sql` structures.
@@ -43,7 +43,7 @@ This is a current implementation map. Product and hosting decisions are recorded
 - The first scheduled Gemini run and any resulting AI-published record are still unverified. Check the next scheduled run, admin candidate/review queues, catalogue and inference budget before calling the discovery pipeline live-operational.
 - The deployment build passed. Automated test suites were not run in that pass.
 
-## Live manual-run diagnosis (2026-12-04)
+## Earlier live manual-run diagnosis (2026-12-04)
 
 - Production Pages and Worker are at commit 865b189848fdbba7dce58ee81d26b466554c602b; D1 migration 0026 is applied. The public URL remains https://oppserve.pages.dev/.
 - The admin started run 352c4ec8-207a-4725-a5e2-c0e15d108ae1. AIC added 47 candidates, CIPEG added none, and six source checks were deferred. The run ended partial with a generic provider_error.
@@ -52,3 +52,11 @@ This is a current implementation map. Product and hosting decisions are recorded
 - The AI queue contained per-candidate D1 records, but the provider call batches up to seven candidates from one source. The first failed batch contained seven IAE candidates; 40 AIC candidate jobs remained queued. A queue record is not a provider request.
 - The Worker calls Google Gemini API directly at generativelanguage.googleapis.com; Cloudflare Workers AI is not used for this inference. The configured Gemini 3.5 Flash-Lite model is listed as supporting URL Context in [Google’s URL Context model list](https://ai.google.dev/gemini-api/docs/url-context#supported-models).
 - The failure status was discarded by the current error mapper, so its provider-side cause is not yet known. The source changes add status-only error reporting, due-first manual source checks, and source-grouped AI batching. They have passed a production build and lint; deployment and a new live Gemini result are still pending.
+
+## Latest production check (2026-12-04)
+
+- Repository commit `bf3da5f768823d296bfc57d611953e9e8dcc1124` is live on Pages deployment `11121d92-8d39-4492-8abb-c03bd5def88b`; `https://oppserve.pages.dev/` returns HTTP 200 and serves the updated frontend bundle.
+- Worker `app` version 30 is live at 100% on deployment `7bed93fa-52e4-42d9-8dae-8f233cf490d4`. The deployment replaced script content while preserving Worker configuration and bindings.
+- Admin run `bee2717e-dea9-43cf-9663-60b0a1549ae0` ended partial with `candidate_page_unavailable`; source-page retrieval stopped the batch before Google Gemini. No Google quota response was received during that run.
+- From this deployment, Gemini HTTP errors retain only safe diagnostic fields: HTTP status, normalized provider status, sanitized quota metric/id, and provider retry delay when supplied. Admin run status reports which known quota category was reached. Application D1 budgets remain independent and continue to stop work before their configured caps.
+- `npm run build` passed before deployment. No tests were run in this pass. A successful live Gemini request and resulting catalogue record remain unverified; the next run that reaches the provider is needed to distinguish Google quota from request/model/configuration failures.
