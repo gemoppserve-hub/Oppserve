@@ -22,6 +22,8 @@ type Candidate = {
   summary: string | null
   excerpt: string
   parserKind: string
+  publishedAt: string | null
+  sourceTrustRating: number
   observedAt: string
   createdAt: string
   possibleDuplicates: Array<{
@@ -37,7 +39,7 @@ type StaffMember = {
   active: boolean
   createdAt: string
 }
-type CandidateCursor = { observedAt: string; candidateId: string }
+type CandidateCursor = { trustRating: number; observedAt: string; candidateId: string }
 type StaffSectionHeading = { title: string; description: string }
 const staffSectionHeadings: Record<string, StaffSectionHeading> = {
   'staff-signin': { title: 'Staff workspace', description: 'Restricted tools for source review, publication, and administration.' },
@@ -178,6 +180,7 @@ type SourceRecord = {
   sourceCategory: SourceCategory
   sourceSpecialties: FieldId[]
   sourceProfileVersion: number
+  trustRating: number
   trustState: SourceTrustState
   sourceEnabled: boolean
   addedBy: string
@@ -310,6 +313,8 @@ export default function StaffConsole() {
   const [sources, setSources] = useState<SourceRecord[]>([])
   const [sourceError, setSourceError] = useState('')
   const [nextCursor, setNextCursor] = useState<CandidateCursor | null>(null)
+  const [olderCandidateCount, setOlderCandidateCount] = useState(0)
+  const [showOlderCandidates, setShowOlderCandidates] = useState(false)
   const [staff, setStaff] = useState<StaffMember[]>([])
   const [operations, setOperations] = useState<OperationsData | null>(null)
   const [operationsError, setOperationsError] = useState('')
@@ -343,10 +348,11 @@ export default function StaffConsole() {
       const identity = await api<StaffSession>('/api/editorial/session')
       if (!identity.staffPrincipalId || (identity.role !== 'editor' && identity.role !== 'administrator')) throw new Error('invalid_staff_session')
       setSession(identity)
-      const queue = await api<{ items: Candidate[]; nextCursor: CandidateCursor | null }>('/api/editorial/candidates?limit=25')
+      const queue = await api<{ items: Candidate[]; nextCursor: CandidateCursor | null; olderCount: number }>(`/api/editorial/candidates?limit=25${showOlderCandidates ? '&include_older=1' : ''}`)
       if (!Array.isArray(queue.items)) throw new Error('invalid_candidate_queue')
       setCandidates(queue.items)
       setNextCursor(queue.nextCursor ?? null)
+      setOlderCandidateCount(queue.olderCount ?? 0)
       try {
         const draftQueue = await api<{ items: EditorialDraft[] }>('/api/editorial/drafts')
         if (!Array.isArray(draftQueue.items)) throw new Error('invalid_editorial_drafts')
@@ -422,7 +428,7 @@ export default function StaffConsole() {
     } finally {
       setLoading(false)
     }
-  }, [])
+  }, [showOlderCandidates])
 
   useEffect(() => {
     void api<GoogleAuthConfiguration>('/api/auth/config').then(setAuthConfig).catch(() => setAuthConfig({ provider: null, googleClientId: null }))
@@ -549,18 +555,21 @@ export default function StaffConsole() {
     setBusy('load-more')
     setError('')
     try {
-      const page = await api<{ items: Candidate[]; nextCursor: CandidateCursor | null }>(
-        `/api/editorial/candidates?limit=25&cursor=${encodeURIComponent(cursorParam(nextCursor))}`,
+      const page = await api<{ items: Candidate[]; nextCursor: CandidateCursor | null; olderCount: number }>(
+        `/api/editorial/candidates?limit=25${showOlderCandidates ? '&include_older=1' : ''}&cursor=${encodeURIComponent(cursorParam(nextCursor))}`,
       )
       if (!Array.isArray(page.items)) throw new Error('invalid_candidate_queue')
       setCandidates(current => [...current, ...page.items])
       setNextCursor(page.nextCursor ?? null)
+      setOlderCandidateCount(page.olderCount ?? 0)
     } catch (reason) {
       setError(describeError(reason))
     } finally {
       setBusy('')
     }
   }
+
+  function toggleOlderCandidates() { setShowOlderCandidates(value => !value) }
 
   async function addStaff(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -769,6 +778,18 @@ export default function StaffConsole() {
     finally { setBusy('') }
   }
 
+  async function changeSourceTrustRating(source: SourceRecord, trustRating: number) {
+    setBusy(`source-rating:${source.sourceId}`)
+    setSourceError('')
+    setNotice('')
+    try {
+      await api(`/api/editorial/sources/${source.sourceId}/trust-rating`, { method: 'PUT', body: JSON.stringify({ trustRating }) })
+      setNotice(`Source priority set to ${trustRating} of 5.`)
+      await load()
+    } catch (reason) { setSourceError(describeError(reason)) }
+    finally { setBusy('') }
+  }
+
   useEffect(() => {
     const allowedSections = new Set([
       'staff-review', 'staff-drafts', 'staff-sources', 'staff-published', 'staff-archived',
@@ -876,9 +897,10 @@ export default function StaffConsole() {
         </nav>
         {activeSection === 'staff-review' && <section id="staff-review" className="staff-section" aria-labelledby="review-title">
           <div className="staff-section-head"><div><div className="staff-eyebrow">SOURCE REVIEW</div><h2 id="review-title" tabIndex={-1}>New candidate records</h2></div><span className="staff-count">{loading ? 'Loading…' : `${candidates.length}${nextCursor ? '+' : ''} shown`}</span></div>
-          <p className="staff-section-intro">Check each lead against its source, then create a private draft or close the review.</p>
+          <p className="staff-section-intro">Recent announcements first. Source ratings rank reliable publishers; clearly future-year notices stay visible.</p>
+          {olderCandidateCount > 0 && <button className="staff-load-more" type="button" onClick={() => void toggleOlderCandidates()} disabled={Boolean(busy)}>{showOlderCandidates ? 'Hide older announcements' : `Show ${olderCandidateCount} older announcements`}</button>}
           {loading ? <div className="staff-empty" role="status">Loading the review queue…</div> : candidates.length === 0 ? <div className="staff-empty"><span className="staff-empty-icon"><CheckIcon /></span><b>The review queue is clear</b><p>New feed candidates will appear here after collection is configured.</p></div> : <div className="staff-candidate-list">{candidates.map(candidate => <article className="staff-candidate" key={candidate.candidateId}>
-            <div className="staff-candidate-meta"><span className="staff-tag">{candidate.parserKind.toUpperCase()} · NEEDS REVIEW</span><time dateTime={candidate.observedAt}>{when(candidate.observedAt)}</time></div>
+            <div className="staff-candidate-meta"><span className="staff-tag">{candidate.parserKind.toUpperCase()} · NEEDS REVIEW · SOURCE TRUST {candidate.sourceTrustRating}/5</span><time dateTime={candidate.publishedAt ?? candidate.observedAt}>{candidate.publishedAt ? `Published ${when(candidate.publishedAt)}` : `Collected ${when(candidate.observedAt)}`}</time></div>
             <h3>{candidate.title}</h3><div className="staff-source-name">{candidate.sourceName}<span className="staff-source-category">{sourceCategoryLabels[candidate.sourceCategory]}</span></div>
             {candidate.sourceCategory === 'aggregator_newsletter' && <p className="staff-discovery-note">Discovery lead. Verify decision-critical details against the original organizer, publisher or funder page when available.</p>}
             {candidate.summary && <p className="staff-summary">{candidate.summary}</p>}
@@ -927,7 +949,7 @@ export default function StaffConsole() {
 
         {activeSection === 'staff-sources' && <section id="staff-sources" className="staff-section staff-source-registry" aria-labelledby="source-registry-title">
           <div className="staff-section-head"><div><div className="staff-eyebrow">TRUSTED SOURCE WORKSPACE</div><h2 id="source-registry-title" tabIndex={-1}>Source registry</h2></div><span className="staff-count">{sources.length}{sources.length >= 100 ? '+' : ''} shown · up to 100</span></div>
-          <p className="staff-section-intro">Suggest institutions and publications to monitor. Collection stays off until an administrator reviews a separate fetch policy.</p>
+          <p className="staff-section-intro">Ratings rank source authority, not an opportunity’s quality: 5 is an official organizer or professional body; 4 is a curated field-wide source. Collection stays off until an administrator reviews its fetch policy.</p>
           {sourceError && <div className="staff-inline-error" role="status">{sourceError}</div>}
           {sourceSuggestionHint && <p className="staff-admin-note" role="status">{sourceSuggestionHint}</p>}
           <details className="staff-disclosure staff-source-suggestion">
@@ -941,9 +963,10 @@ export default function StaffConsole() {
           </form>
           </details>
           {sources.length ? <div className="staff-source-registry-list">{sources.map(source => <article key={source.sourceId}>
-            <div className="staff-source-registry-main"><div><b>{source.name}</b><small>{sourceCategoryLabels[source.sourceCategory]} · {source.sourceSpecialties.length ? source.sourceSpecialties.map(id => fields.find(field => field.id === id)?.label ?? id).join(', ') : 'No field tags'} · {source.trustState} · suggested by {source.addedBy.replace('_', ' ')} · added {when(source.createdAt)}</small></div>{source.homepageUrl && <a href={source.homepageUrl} target="_blank" rel="noopener noreferrer">Official homepage <ExternalLinkIcon /></a>}</div>
+            <div className="staff-source-registry-main"><div><b>{source.name}</b><small>{sourceCategoryLabels[source.sourceCategory]} · {source.sourceSpecialties.length ? source.sourceSpecialties.map(id => fields.find(field => field.id === id)?.label ?? id).join(', ') : 'No field tags'} · priority {source.trustRating}/5 · {source.trustState} · suggested by {source.addedBy.replace('_', ' ')} · added {when(source.createdAt)}</small></div>{source.homepageUrl && <a href={source.homepageUrl} target="_blank" rel="noopener noreferrer">Official homepage <ExternalLinkIcon /></a>}</div>
             <div className="staff-source-registry-state"><span>{source.collectionConfigured ? source.policyEnabled ? source.collectionEnabled ? 'Policy enabled · collection active' : 'Policy enabled · source or global switch off' : 'Policy configured · collection off' : 'No collection policy'}</span><span>{source.latestRunState ? `Latest run: ${source.latestRunState}` : source.lastCheckedAt ? `Last checked ${when(source.lastCheckedAt)}` : 'Not collected'}</span></div>
             {session.role === 'administrator' && <div className="staff-source-registry-actions">
+              <label>Source trust rating<select aria-label={`Source trust rating for ${source.name}`} value={source.trustRating} onChange={event => void changeSourceTrustRating(source, Number(event.target.value))} disabled={Boolean(busy)}>{[5, 4, 3, 2, 1].map(rating => <option key={rating} value={rating}>{rating} of 5</option>)}</select></label>
               {(source.trustState === 'suggested' || source.trustState === 'pending' || source.trustState === 'paused') && <button type="button" onClick={() => void changeSourceTrust(source, 'trusted')} disabled={Boolean(busy)}>Trust source</button>}
               {(source.trustState === 'suggested' || source.trustState === 'pending' || source.trustState === 'trusted') && <button type="button" onClick={() => void changeSourceTrust(source, source.trustState === 'trusted' ? 'paused' : 'rejected')} disabled={Boolean(busy)}>{source.trustState === 'trusted' ? 'Pause trust' : 'Reject'}</button>}
               {source.trustState === 'rejected' && <button type="button" onClick={() => void changeSourceTrust(source, 'pending')} disabled={Boolean(busy)}>Restore to review</button>}

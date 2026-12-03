@@ -26,6 +26,7 @@ export const sourceCandidateSchema = z.object({
   summary: z.string().trim().max(1_200).nullable(),
   excerpt: z.string().trim().min(1).max(2_000),
   parserKind: z.enum(['rss', 'atom', 'json_api', 'html']),
+  publishedAt: utcTimestampSchema.nullable().optional().default(null),
   observedAt: utcTimestampSchema,
   fingerprint: z.string().regex(/^[a-f0-9]{64}$/),
 }).strict()

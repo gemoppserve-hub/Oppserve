@@ -28,14 +28,15 @@ function authFailure(reason: 'unauthenticated' | 'forbidden' | 'unavailable'): R
   return json({ error: 'service_unavailable' }, 503)
 }
 
-function decodeCursor(value: string | null): { observedAt: string; candidateId: string } | null | false {
+function decodeCursor(value: string | null): { trustRating: number; observedAt: string; candidateId: string } | null | false {
   if (!value) return null
   if (value.length > 512 || !/^[A-Za-z0-9_-]+$/.test(value)) return false
   try {
     const decoded = atob(value.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - value.length % 4) % 4))
     const parsed = JSON.parse(decoded) as Record<string, unknown>
-    if (typeof parsed.observedAt !== 'string' || typeof parsed.candidateId !== 'string') return false
-    return { observedAt: parsed.observedAt, candidateId: parsed.candidateId }
+    if (!Number.isInteger(parsed.trustRating) || (parsed.trustRating as number) < 1 || (parsed.trustRating as number) > 5 ||
+      typeof parsed.observedAt !== 'string' || typeof parsed.candidateId !== 'string') return false
+    return { trustRating: parsed.trustRating as number, observedAt: parsed.observedAt, candidateId: parsed.candidateId }
   } catch {
     return false
   }
@@ -122,7 +123,8 @@ export async function handleEditorialCandidatesRequest(
     const limit = rawLimit === null ? 25 : Number(rawLimit)
     const cursor = decodeCursor(url.searchParams.get('cursor'))
     if (!Number.isInteger(limit) || limit < 1 || limit > 50 || cursor === false) return json({ error: 'invalid_request' }, 400)
-    const result = await listSourceCandidatesForReview(env, { limit, cursor })
+    const includeOlder = url.searchParams.get('include_older') === '1'
+    const result = await listSourceCandidatesForReview(env, { limit, cursor, includeOlder, now: new Date().toISOString() })
     if (!result.ok) {
       const status = result.reason === 'invalid_cursor' ? 400
         : result.reason === 'database_unavailable' ? 503 : 500

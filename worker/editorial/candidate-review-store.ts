@@ -7,7 +7,7 @@ export interface CandidateReviewEnv {
 
 const candidateIdSchema = z.string().regex(/^candidate-[a-f0-9]{64}$/)
 const reviewerIdSchema = z.string().trim().min(1).max(128)
-const cursorSchema = z.object({ observedAt: z.string().min(20).max(40), candidateId: candidateIdSchema }).strict()
+const cursorSchema = z.object({ trustRating: z.number().int().min(1).max(5), observedAt: z.string().min(20).max(40), candidateId: candidateIdSchema }).strict()
 
 export type CandidateReviewRow = {
   candidateId: string
@@ -20,6 +20,8 @@ export type CandidateReviewRow = {
   summary: string | null
   excerpt: string
   parserKind: 'rss' | 'atom' | 'json_api' | 'html'
+  publishedAt: string | null
+  sourceTrustRating: number
   observedAt: string
   createdAt: string
   possibleDuplicates: Array<{
@@ -30,7 +32,7 @@ export type CandidateReviewRow = {
 }
 
 export type CandidateQueueResult =
-  | { ok: true; items: CandidateReviewRow[]; nextCursor: { observedAt: string; candidateId: string } | null }
+  | { ok: true; items: CandidateReviewRow[]; nextCursor: { trustRating: number; observedAt: string; candidateId: string } | null; olderCount: number }
   | { ok: false; reason: 'database_unavailable' | 'invalid_cursor' | 'database_error' }
 
 export type CandidateReviewResult =
@@ -168,7 +170,7 @@ export async function promoteSourceCandidateToDraft(
 /** Internal editor query. A public route must authenticate and authorize before calling this store. */
 export async function listSourceCandidatesForReview(
   env: CandidateReviewEnv,
-  input: { limit?: number; cursor?: { observedAt: string; candidateId: string } | null } = {},
+  input: { limit?: number; cursor?: { trustRating: number; observedAt: string; candidateId: string } | null; includeOlder?: boolean; now?: string } = {},
 ): Promise<CandidateQueueResult> {
   if (!env.CATALOGUE_DB) return { ok: false, reason: 'database_unavailable' }
   const limit = input.limit ?? 25
@@ -178,28 +180,43 @@ export async function listSourceCandidatesForReview(
 
   try {
     const value = cursor && cursor.success ? cursor.data : null
+    const now = input.now ?? new Date().toISOString()
+    const olderCutoff = new Date(Date.parse(now) - 180 * 86_400_000).toISOString().slice(0, 10)
+    const futureYears = Array.from({ length: 6 }, (_, index) => String(Number(now.slice(0, 4)) + index + 1))
+    const futureYearSql = futureYears.map(() => "instr(COALESCE(c.title, '') || ' ' || COALESCE(c.summary, '') || ' ' || c.excerpt, ?) > 0").join(' OR ')
+    const olderCount = input.includeOlder ? 0 : (await env.CATALOGUE_DB.prepare(`
+      SELECT count(*) AS count FROM source_candidates c JOIN sources s ON s.source_id = c.source_id
+      WHERE c.review_state = 'needs_review' AND c.published_at IS NOT NULL AND date(c.published_at) < date(?)
+        AND NOT (${futureYearSql})
+    `).bind(olderCutoff, ...futureYears).first<{ count: number }>())?.count ?? 0
+    const freshnessClause = input.includeOlder ? '' : `AND (c.published_at IS NULL OR date(c.published_at) >= date(?) OR (${futureYearSql}))`
+    const freshnessBindings = input.includeOlder ? [] : [olderCutoff, ...futureYears]
     const result = await env.CATALOGUE_DB.prepare(`
-      SELECT c.candidate_id, c.source_id, s.name AS source_name, s.source_category,
+      SELECT c.candidate_id, c.source_id, s.name AS source_name, s.source_category, s.trust_rating,
         c.source_page_url, c.item_url, c.title, c.summary, c.excerpt,
-        c.parser_kind, c.observed_at, c.created_at
+        c.parser_kind, c.published_at, c.observed_at, c.created_at
       FROM source_candidates c
       JOIN sources s ON s.source_id = c.source_id
       WHERE c.review_state = 'needs_review'
-        AND (? IS NULL OR c.observed_at < ? OR (c.observed_at = ? AND c.candidate_id < ?))
-      ORDER BY c.observed_at DESC, c.candidate_id DESC
+        ${freshnessClause}
+        AND (? IS NULL OR s.trust_rating < ? OR (s.trust_rating = ? AND (c.observed_at < ? OR (c.observed_at = ? AND c.candidate_id < ?))))
+      ORDER BY s.trust_rating DESC, c.observed_at DESC, c.candidate_id DESC
       LIMIT ?
-    `).bind(value?.observedAt ?? null, value?.observedAt ?? null, value?.observedAt ?? null, value?.candidateId ?? null, limit + 1)
+    `).bind(...freshnessBindings, value?.trustRating ?? null, value?.trustRating ?? null, value?.trustRating ?? null,
+      value?.observedAt ?? null, value?.observedAt ?? null, value?.candidateId ?? null, limit + 1)
       .all<{
         candidate_id: string
         source_id: string
         source_name: string
         source_category: SourceCategory
+        trust_rating: number
         source_page_url: string
         item_url: string | null
         title: string
         summary: string | null
         excerpt: string
         parser_kind: CandidateReviewRow['parserKind']
+        published_at: string | null
         observed_at: string
         created_at: string
       }>()
@@ -210,12 +227,14 @@ export async function listSourceCandidatesForReview(
       sourceId: row.source_id,
       sourceName: row.source_name,
       sourceCategory: row.source_category,
+      sourceTrustRating: row.trust_rating,
       sourcePageUrl: row.source_page_url,
       itemUrl: row.item_url,
       title: row.title,
       summary: row.summary,
       excerpt: row.excerpt,
       parserKind: row.parser_kind,
+      publishedAt: row.published_at,
       observedAt: row.observed_at,
       createdAt: row.created_at,
       possibleDuplicates: [] as CandidateReviewRow['possibleDuplicates'],
@@ -319,7 +338,8 @@ export async function listSourceCandidatesForReview(
     return {
       ok: true,
       items: page,
-      nextCursor: hasMore && last ? { observedAt: last.observedAt, candidateId: last.candidateId } : null,
+      nextCursor: hasMore && last ? { trustRating: last.sourceTrustRating, observedAt: last.observedAt, candidateId: last.candidateId } : null,
+      olderCount,
     }
   } catch {
     return { ok: false, reason: 'database_error' }

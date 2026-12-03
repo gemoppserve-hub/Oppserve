@@ -92,6 +92,13 @@ function rssLink(value: unknown, feedUrl: URL): string | null {
   } catch { return null }
 }
 
+function feedTimestamp(value: unknown): string | null {
+  const raw = cleanText(value, 120)
+  if (!raw) return null
+  const timestamp = Date.parse(raw)
+  return Number.isFinite(timestamp) ? new Date(timestamp).toISOString().replace(/\.\d{3}Z$/, 'Z') : null
+}
+
 /** Parses RSS 2.x or Atom into bounded, review-only candidates. It never follows item links. */
 export async function parseXmlFeed(input: {
   body: string
@@ -141,6 +148,9 @@ export async function parseXmlFeed(input: {
       ? atomAlternateLink(own(entry, 'link'), sourcePageUrl)
       : rssLink(own(entry, 'link'), sourcePageUrl)
     const rawIdentifier = cleanText(own(entry, 'guid') ?? own(entry, 'id'), 301)
+    const publishedAt = feedTimestamp(input.format === 'atom'
+      ? own(entry, 'published') ?? own(entry, 'updated')
+      : own(entry, 'pubDate') ?? own(entry, 'date'))
     const externalIdentifier = rawIdentifier.length <= 300 ? rawIdentifier || null : null
     let fingerprint: string
     try { fingerprint = await fingerprintSourceCandidate({ sourceId: input.sourceId, itemUrl, externalIdentifier, title }) }
@@ -154,6 +164,7 @@ export async function parseXmlFeed(input: {
       summary,
       excerpt: summary ?? title,
       parserKind: input.format,
+      publishedAt,
       observedAt: input.observedAt,
       fingerprint,
     })

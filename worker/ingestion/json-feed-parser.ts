@@ -76,6 +76,7 @@ export async function parseJsonFeed(input: {
       summary,
       excerpt: summary ?? title,
       parserKind: 'json_api',
+      publishedAt: typeof rawItem.date_published === 'string' ? normalizePublishedAt(rawItem.date_published) : null,
       observedAt: input.observedAt,
       fingerprint,
     })
@@ -90,4 +91,9 @@ export async function parseJsonFeed(input: {
     skippedCount: skippedCount + Math.max(0, parsed.items.length - MAX_CANDIDATES),
     truncated: parsed.items.length > MAX_CANDIDATES,
   }
+}
+
+function normalizePublishedAt(value: string): string | null {
+  const timestamp = Date.parse(value)
+  return Number.isFinite(timestamp) ? new Date(timestamp).toISOString().replace(/\.\d{3}Z$/, 'Z') : null
 }

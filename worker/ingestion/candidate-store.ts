@@ -138,12 +138,12 @@ export async function persistSourceCandidates(
     if (!activeRun) return { ok: false, reason: 'run_not_active' }
     if (candidates.length === 0) return { ok: true, added: 0, ignored: 0 }
 
-    const statements = candidates.map(candidate => db.prepare(`
+    const statements = candidates.flatMap(candidate => [db.prepare(`
       INSERT OR IGNORE INTO source_candidates (
         candidate_id, fingerprint, source_id, run_id, source_page_url, item_url,
-        external_identifier, title, summary, excerpt, parser_kind, observed_at, created_at
+        external_identifier, title, summary, excerpt, parser_kind, published_at, observed_at, created_at
       )
-      SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+      SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
       WHERE EXISTS (
         SELECT 1 FROM source_fetch_runs r
         JOIN sources s ON s.source_id = r.source_id
@@ -163,13 +163,18 @@ export async function persistSourceCandidates(
       candidate.summary,
       candidate.excerpt,
       candidate.parserKind,
+      candidate.publishedAt ?? null,
       candidate.observedAt,
       createdAt,
       runId,
       policy.sourceId,
-    ))
+    ), db.prepare(`
+      UPDATE source_candidates SET published_at = ?
+      WHERE fingerprint = ? AND published_at IS NULL AND ? IS NOT NULL
+        AND EXISTS (SELECT 1 FROM source_fetch_runs WHERE run_id = ? AND source_id = ? AND state = 'running')
+    `).bind(candidate.publishedAt ?? null, candidate.fingerprint, candidate.publishedAt ?? null, runId, policy.sourceId)])
     const results = await db.batch(statements)
-    const added = results.reduce((total, result) => total + result.meta.changes, 0)
+    const added = results.reduce((total, result, index) => total + (index % 2 === 0 ? result.meta.changes : 0), 0)
     return { ok: true, added, ignored: candidates.length - added }
   } catch {
     return { ok: false, reason: 'database_error' }

@@ -17,6 +17,7 @@ const createSchema = z.object({
   sourceSpecialties: sourceSpecialtiesSchema.optional().default([]),
 }).strict()
 const trustSchema = z.object({ trustState: z.enum(['pending', 'trusted', 'paused', 'rejected']) }).strict()
+const trustRatingSchema = z.object({ trustRating: z.number().int().min(1).max(5) }).strict()
 const sourceProfileSchema = z.object({
   expectedVersion: z.number().int().min(1).max(2_147_483_646),
   sourceCategory: z.enum(sourceCategories),
@@ -85,7 +86,7 @@ export async function handleSourceRegistryRequest(
   if (request.method === 'GET' && url.pathname === '/api/editorial/sources') {
     try {
       const result = await env.CATALOGUE_DB.prepare(`
-        SELECT s.source_id, s.name, s.homepage_url, s.source_category, s.source_profile_version, s.trust_state, s.added_by, s.created_at,
+        SELECT s.source_id, s.name, s.homepage_url, s.source_category, s.source_profile_version, s.trust_state, s.trust_rating, s.added_by, s.created_at,
           s.last_checked_at, s.enabled AS source_enabled, p.enabled AS policy_enabled, p.collection_url,
           (SELECT r.state FROM source_fetch_runs r WHERE r.source_id = s.source_id ORDER BY r.started_at DESC LIMIT 1) AS latest_run_state,
           (SELECT r.failure_code FROM source_fetch_runs r WHERE r.source_id = s.source_id ORDER BY r.started_at DESC LIMIT 1) AS latest_failure_code,
@@ -96,7 +97,7 @@ export async function handleSourceRegistryRequest(
         LIMIT 100
       `).all<{
         source_id: string; name: string; homepage_url: string | null; source_category: typeof sourceCategories[number]; source_profile_version: number; trust_state: string; added_by: string
-        created_at: string; last_checked_at: string | null; source_enabled: number; policy_enabled: number | null; collection_url: string | null
+        trust_rating: number; created_at: string; last_checked_at: string | null; source_enabled: number; policy_enabled: number | null; collection_url: string | null
         latest_run_state: string | null; latest_failure_code: string | null; latest_run_at: string | null
       }>()
       const sourceRows = result.results ?? []
@@ -116,6 +117,7 @@ export async function handleSourceRegistryRequest(
         sourceProfileVersion: row.source_profile_version,
         sourceSpecialties: specialtiesBySource.get(row.source_id) ?? [],
         trustState: row.trust_state,
+        trustRating: row.trust_rating,
         sourceEnabled: row.source_enabled === 1,
         addedBy: row.added_by,
         createdAt: row.created_at,
@@ -247,6 +249,31 @@ export async function handleSourceRegistryRequest(
       if (results[1].meta.changes !== 1) return json({ error: 'database_error' }, 500)
       if (results[2].meta.changes > 1) return json({ error: 'database_error' }, 500)
       return json({ ok: true, sourceId: match[1], trustState: parsed.data.trustState, collectionEnabled: false })
+    } catch { return json({ error: 'database_error' }, 500) }
+  }
+
+  const ratingMatch = url.pathname.match(/^\/api\/editorial\/sources\/([a-z0-9]+(?:-[a-z0-9]+)*)\/trust-rating$/)
+  if (request.method === 'PUT' && ratingMatch) {
+    if (auth.role !== 'administrator') return json({ error: 'forbidden' }, 403)
+    if (!originMatches(request)) return json({ error: 'invalid_request' }, 400)
+    const parsed = trustRatingSchema.safeParse(await readJson(request))
+    if (!parsed.success) return json({ error: 'invalid_request' }, 400)
+    const eventId = crypto.randomUUID()
+    const now = new Date().toISOString()
+    try {
+      const results = await env.CATALOGUE_DB.batch([
+        env.CATALOGUE_DB.prepare(`
+          UPDATE sources SET trust_rating = ? WHERE source_id = ?
+            AND EXISTS (SELECT 1 FROM staff_access a WHERE a.staff_principal_id = ? AND a.active = 1 AND a.role = 'administrator')
+        `).bind(parsed.data.trustRating, ratingMatch[1], auth.principalId),
+        env.CATALOGUE_DB.prepare(`
+          INSERT INTO administrative_audit (event_id, actor_staff_principal_id, action, target_type, target_id, details_json, occurred_at)
+          SELECT ?, ?, 'source_trust_rating_changed', 'source', ?, json_object('trust_rating', ?), ? WHERE changes() = 1
+        `).bind(eventId, auth.principalId, ratingMatch[1], parsed.data.trustRating, now),
+      ])
+      if (results[0].meta.changes !== 1) return json({ error: 'source_not_reviewable' }, 409)
+      if (results[1].meta.changes !== 1) return json({ error: 'database_error' }, 500)
+      return json({ ok: true, sourceId: ratingMatch[1], trustRating: parsed.data.trustRating })
     } catch { return json({ error: 'database_error' }, 500) }
   }
 

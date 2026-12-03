@@ -332,7 +332,24 @@ export async function handleCatalogueRequest(request: Request, env: CatalogueApi
     return json({ error: 'invalid_catalogue_query' }, 400)
   }
 
-  const conditions = ["o.editorial_state = 'published'", "o.record_mode = 'verified'"]
+  const conditions = [
+    "o.editorial_state = 'published'",
+    "o.record_mode = 'verified'",
+    `NOT EXISTS (
+      SELECT 1 FROM opportunity_claims expired_deadline
+      WHERE expired_deadline.opportunity_id = o.opportunity_id
+        AND expired_deadline.claim_kind = 'deadline'
+        AND expired_deadline.state IN ('confirmed', 'estimated')
+        AND expired_deadline.starts_on < date('now')
+    )`,
+    `NOT EXISTS (
+      SELECT 1 FROM opportunity_claims past_event
+      WHERE past_event.opportunity_id = o.opportunity_id
+        AND past_event.claim_kind = 'event_date'
+        AND past_event.state IN ('confirmed', 'estimated')
+        AND COALESCE(past_event.ends_on, past_event.starts_on) < date('now')
+    )`,
+  ]
   const bindings: unknown[] = []
   if (opportunityId) { conditions.push('o.opportunity_id = ?'); bindings.push(opportunityId) }
   if (kind && kind !== 'all') {
@@ -374,7 +391,7 @@ export async function handleCatalogueRequest(request: Request, env: CatalogueApi
       ? 'o.created_at DESC, o.opportunity_id'
     : sort === 'freshness'
       ? 'o.checked_at DESC, o.opportunity_id'
-      : "COALESCE((SELECT dc.starts_on FROM opportunity_claims dc WHERE dc.opportunity_id = o.opportunity_id AND dc.claim_kind = 'deadline'), '9999-12-31'), o.opportunity_id"
+      : "COALESCE((SELECT MAX(ts.trust_rating) FROM source_opportunities tso JOIN sources ts ON ts.source_id = tso.source_id WHERE tso.opportunity_id = o.opportunity_id), 0) DESC, COALESCE((SELECT dc.starts_on FROM opportunity_claims dc WHERE dc.opportunity_id = o.opportunity_id AND dc.claim_kind = 'deadline'), '9999-12-31'), o.opportunity_id"
   const sql = `SELECT o.opportunity_id, o.title, o.organizer, o.opportunity_type, o.summary, o.location_mode, o.location_label, o.open_state, o.editorial_state, o.record_mode, o.featured, o.created_at, o.updated_at, o.checked_at,
       o.admin_verified, (SELECT COUNT(*) FROM opportunity_interest_marks im WHERE im.opportunity_id = o.opportunity_id) AS interest_count
     FROM opportunities o WHERE ${conditions.join(' AND ')} ORDER BY ${ordering} LIMIT ? OFFSET ?`
