@@ -325,23 +325,10 @@
 .staff-google-signin { display: grid; justify-items: center; min-height: 48px; }
 .staff-google-signin-error, .staff-signin-error { color: #8b5b4a !important; }
 .staff-signin-unavailable { padding: 14px 17px; border: 1px solid #e2d9c7; border-radius: 12px; background: #f7f3e9; color: #766747; font-size: 14px; line-height: 1.5; }
-.staff-account-reference { display: grid; justify-items: center; gap: 10px; margin-top: 22px; padding: 17px; border: 1px solid #d6e0d3; border-radius: 14px; background: #fffefa; }
-.staff-account-reference b { color: #3f5847; font-size: 13px; }
-.staff-account-reference code { max-width: 100%; overflow-wrap: anywhere; color: #556958; font-size: 12px; }
-.staff-account-reference button { min-height: 42px; padding: 0 15px; border: 1px solid #b8c8b6; border-radius: 10px; background: #edf3ea; color: #45624d; font: 600 13px 'DM Sans',sans-serif; cursor: pointer; }
-.staff-bootstrap-form { display: grid; justify-items: stretch; gap: 10px; width: 100%; max-width: 420px; margin-top: 18px; padding-top: 18px; border-top: 1px solid #e3e8df; text-align: left; }
-.staff-bootstrap-form label { color: #3f5847; font-size: 14px; font-weight: 700; }
-.staff-bootstrap-form p { margin: 0; color: #69766d; font-size: 13px; line-height: 1.55; }
-.staff-bootstrap-form input { min-height: 46px; padding: 0 13px; border: 1px solid #cbd6ca; border-radius: 10px; background: #fffefa; color: #233a32; font: 500 15px 'DM Sans',sans-serif; }
-.staff-bootstrap-form input:focus-visible { outline: 3px solid #9db7a5; outline-offset: 2px; }
-.staff-bootstrap-form button { justify-self: start; min-height: 44px; padding: 0 16px; border: 0; border-radius: 10px; background: #456b5d; color: #fffefa; font: 700 14px 'DM Sans',sans-serif; cursor: pointer; }
-.staff-bootstrap-form button:disabled { cursor: not-allowed; opacity: .55; }
 .staff-signin-card > small { display: block; max-width: 460px; margin: 20px auto 0; color: #788276; font-size: 12px; line-height: 1.6; }
 @media (max-width: 700px) {
   .staff-signin-card { margin: 26px auto 54px; padding: 26px 19px; border-radius: 18px; }
   .staff-signin-card > p { font-size: 14px; }
-  .staff-account-reference { padding: 14px 12px; }
-  .staff-bootstrap-form { max-width: none; }
 }
 
 /* Focused workspace: navigation chooses one task area at a time. */
@@ -419,7 +406,7 @@
 .staff-console :where(button, a, input, select, textarea, summary):focus-visible { outline: 3px solid #a18448; outline-offset: 3px; }
 .staff-console .staff-section :where(button, a, summary) { min-height: 44px; }
 .staff-console .staff-section :where(button) { font-size: 14px; }
-.staff-console .staff-signout, .staff-console .staff-account-reference button { min-height: 44px; font-size: 14px; }
+.staff-console .staff-signout { min-height: 44px; font-size: 14px; }
 .staff-console h2[tabindex="-1"]:focus-visible { outline: 2px solid #a18448; outline-offset: 4px; border-radius: 3px; }
 
 @media (max-width: 760px) {

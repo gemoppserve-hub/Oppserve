@@ -289,9 +289,6 @@ function cursorParam(cursor: CandidateCursor): string {
 export default function StaffConsole() {
   const [session, setSession] = useState<StaffSession | null>(null)
   const [authConfig, setAuthConfig] = useState<GoogleAuthConfiguration | null>(null)
-  const [accountReference, setAccountReference] = useState('')
-  const [bootstrapToken, setBootstrapToken] = useState('')
-  const [bootstrapBusy, setBootstrapBusy] = useState(false)
   const [, setAuthRevision] = useState(0)
   const [activeSection, setActiveSection] = useState(() => {
     const requested = window.location.hash.slice(1)
@@ -346,7 +343,6 @@ export default function StaffConsole() {
       const identity = await api<StaffSession>('/api/editorial/session')
       if (!identity.staffPrincipalId || (identity.role !== 'editor' && identity.role !== 'administrator')) throw new Error('invalid_staff_session')
       setSession(identity)
-      setAccountReference('')
       const queue = await api<{ items: Candidate[]; nextCursor: CandidateCursor | null }>('/api/editorial/candidates?limit=25')
       if (!Array.isArray(queue.items)) throw new Error('invalid_candidate_queue')
       setCandidates(queue.items)
@@ -417,12 +413,10 @@ export default function StaffConsole() {
     } catch (reason) {
       setSession(null)
       setSources([])
-      const failure = reason as { code?: string; details?: { accountReference?: unknown } }
-      if (failure.code === 'staff_access_not_provisioned' && typeof failure.details?.accountReference === 'string') {
-        setAccountReference(failure.details.accountReference)
-        setError('This Google account has not been granted staff access yet.')
+      const failure = reason as { code?: string }
+      if (failure.code === 'staff_access_not_provisioned') {
+        setError('This Google account does not have staff access. Ask an Oppserve administrator to add it.')
       } else {
-        setAccountReference('')
         setError(describeError(reason))
       }
     } finally {
@@ -442,38 +436,10 @@ export default function StaffConsole() {
     void load()
   }, [load])
 
-  async function bootstrapFirstAdministrator(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault()
-    if (!bootstrapToken || !googleStaffIdToken || bootstrapBusy) return
-    setBootstrapBusy(true)
-    setError('')
-    try {
-      await api('/api/admin/bootstrap', {
-        method: 'POST',
-        headers: { 'x-initial-admin-token': bootstrapToken },
-      })
-      setBootstrapToken('')
-      setAccountReference('')
-      setNotice('Administrator access is active for this account.')
-      await load()
-    } catch (reason) {
-      const code = typeof reason === 'object' && reason !== null && 'code' in reason
-        ? String((reason as { code?: unknown }).code)
-        : ''
-      setError(code === 'already_bootstrapped'
-        ? 'The first administrator has already been set up. Ask an administrator to grant this account access.'
-        : 'Administrator setup could not be completed. Check the one-time setup token and try again.')
-    } finally {
-      setBootstrapToken('')
-      setBootstrapBusy(false)
-    }
-  }
-
   function signOut() {
     googleStaffIdToken = null
     window.google?.accounts.id.disableAutoSelect()
     setSession(null)
-    setAccountReference('')
     setError('')
     setAuthRevision(revision => revision + 1)
   }
@@ -889,17 +855,6 @@ export default function StaffConsole() {
             ? <GoogleSignInButton clientId={authConfig.googleClientId} onCredential={onGoogleCredential} />
             : <div className="staff-signin-unavailable" role="status">Sign-in is not available in this preview.</div>}
         {error && (session || authConfig?.googleClientId) && <p className="staff-signin-error" role="status">{error}</p>}
-        {accountReference && <div className="staff-account-reference">
-          <b>Share this account reference with an Oppserve administrator</b>
-          <code>{accountReference}</code>
-          <button type="button" onClick={() => { void navigator.clipboard?.writeText(accountReference).then(() => setNotice('Account reference copied.')) }}>Copy reference</button>
-        </div>}
-        {accountReference && <form className="staff-bootstrap-form" onSubmit={event => void bootstrapFirstAdministrator(event)}>
-          <label htmlFor="initial-admin-token">Set up the first administrator</label>
-          <p>For initial setup only. Enter the one-time token from deployment settings. Later staff access must be granted by an administrator.</p>
-          <input id="initial-admin-token" type="password" autoComplete="off" value={bootstrapToken} onChange={event => setBootstrapToken(event.currentTarget.value)} placeholder="One-time setup token" />
-          <button type="submit" disabled={!bootstrapToken || bootstrapBusy}>{bootstrapBusy ? 'Setting up…' : 'Set up first administrator'}</button>
-        </form>}
       </section>}
 
       {session && <>
