@@ -80,6 +80,7 @@ export async function runGeminiUrlBatch(
   env: GeminiUrlBatchEnv,
   candidateIds: string[],
   fetcher: typeof fetch = fetch,
+  now = new Date(),
 ): Promise<GeminiUrlBatchResult> {
   if (!env.CATALOGUE_DB || env.AI_EXTRACTION_ENABLED !== 'enabled' || env.GEMINI_URL_CONTEXT_ENABLED !== 'enabled' || !env.GEMINI_API_KEY || !env.GEMINI_URL_CONTEXT_MODEL) {
     return { ok: false, status: 503, error: 'ai_unavailable' }
@@ -94,6 +95,7 @@ export async function runGeminiUrlBatch(
       env.CATALOGUE_DB.prepare(`SELECT enabled FROM operational_feature_controls WHERE feature_key = 'ai_extraction' LIMIT 1`).first<{ enabled: number }>(),
       env.CATALOGUE_DB.prepare(`
         SELECT c.candidate_id, c.item_url, c.source_id, c.observed_at,
+          c.title, c.summary, c.excerpt, c.published_at,
           COALESCE((SELECT GROUP_CONCAT(h.hostname, ',') FROM source_allowed_hosts h WHERE h.source_id = s.source_id), '') AS approved_hosts
         FROM source_candidates c
         JOIN sources s ON s.source_id = c.source_id
@@ -101,7 +103,8 @@ export async function runGeminiUrlBatch(
         WHERE c.candidate_id IN (${placeholders}) AND c.review_state = 'needs_review'
           AND s.trust_state = 'trusted' AND s.enabled = 1 AND p.enabled = 1
       `).bind(...candidateIds).all<{
-        candidate_id: string; item_url: string | null; source_id: string; observed_at: string; approved_hosts: string
+        candidate_id: string; item_url: string | null; source_id: string; observed_at: string
+        title: string; summary: string | null; excerpt: string; published_at: string | null; approved_hosts: string
       }>(),
     ])
     if (control?.enabled !== 1) return { ok: false, status: 409, error: 'ai_paused' }
@@ -115,7 +118,7 @@ export async function runGeminiUrlBatch(
     }
     const reservationEstimateItems = candidateIds.map(candidateId => {
       const row = rowsById.get(candidateId)!
-      return { candidateId, url: row.item_url ?? '', sourceId: row.source_id, observedAt: row.observed_at, evidenceText: '' }
+      return { candidateId, url: row.item_url ?? '', sourceId: row.source_id, observedAt: row.observed_at, evaluatedAt: now.toISOString(), evidenceText: '' }
     })
     const estimate = provider.estimateMaximumUnits(reservationEstimateItems)
     const reservation = await reserveInferenceBudget(env, { config, estimatedUnits: estimate, administratorEnabled: true })
@@ -145,7 +148,14 @@ export async function runGeminiUrlBatch(
         url: page.finalUrl,
         sourceId: row.source_id,
         observedAt: row.observed_at,
+        evaluatedAt: now.toISOString(),
         evidenceText,
+        discoveryMetadata: {
+          title: row.title,
+          summary: row.summary ?? '',
+          excerpt: row.excerpt,
+          publishedAt: row.published_at,
+        },
       }
     }))
 

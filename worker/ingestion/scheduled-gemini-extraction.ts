@@ -28,9 +28,6 @@ export async function runScheduledGeminiExtraction(
     !env.GEMINI_API_KEY || !env.GEMINI_URL_CONTEXT_MODEL) return { state: 'disabled' }
   if (!env.CATALOGUE_DB || !Number.isFinite(now.getTime())) return { state: 'unavailable' }
   const nowIso = now.toISOString().replace(/\.\d{3}Z$/, 'Z')
-  const olderCutoff = new Date(now.getTime() - 180 * 86_400_000).toISOString().slice(0, 10)
-  const futureYears = Array.from({ length: 6 }, (_, index) => String(now.getUTCFullYear() + index + 1))
-  const futureYearSql = futureYears.map(() => "instr(COALESCE(c.title, '') || ' ' || COALESCE(c.summary, '') || ' ' || c.excerpt, ?) > 0").join(' OR ')
   const nextDay = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1, 0, 15)).toISOString().replace(/\.\d{3}Z$/, 'Z')
   const leaseToken = crypto.randomUUID()
   const leaseUntil = new Date(now.getTime() + LEASE_MINUTES * 60_000).toISOString().replace(/\.\d{3}Z$/, 'Z')
@@ -68,7 +65,6 @@ export async function runScheduledGeminiExtraction(
         JOIN source_collection_policies p ON p.source_id = s.source_id
         WHERE c.review_state = 'needs_review' AND c.item_url IS NOT NULL
           AND s.enabled = 1 AND s.trust_state = 'trusted' AND p.enabled = 1 AND p.fetch_kind != 'manual'
-          AND (date(COALESCE(c.published_at, c.observed_at)) >= date(?) OR (${futureYearSql}))
           AND EXISTS (
             SELECT 1 FROM source_allowed_hosts h WHERE h.source_id = s.source_id
               AND h.hostname = lower(substr(c.item_url, 9, instr(substr(c.item_url, 9) || '/', '/') - 1))
@@ -79,7 +75,7 @@ export async function runScheduledGeminiExtraction(
           SELECT COUNT(*) FROM source_candidate_ai_jobs WHERE state IN ('queued', 'processing')
         )))
       )
-    `).bind(nowIso, nowIso, nowIso, olderCutoff, ...futureYears, MAX_QUEUED_PER_SWEEP, MAX_ACTIVE_QUEUE).run()
+    `).bind(nowIso, nowIso, nowIso, MAX_QUEUED_PER_SWEEP, MAX_ACTIVE_QUEUE).run()
     if (!enqueued.success) return { state: 'unavailable' }
 
     await env.CATALOGUE_DB.prepare(`
@@ -91,16 +87,15 @@ export async function runScheduledGeminiExtraction(
       WHERE state = 'processing' AND lease_expires_at <= ?
     `).bind(MAX_ATTEMPTS, MAX_ATTEMPTS, nowIso, nowIso).run()
 
+    // Older queued feed items remain eligible: Gemini judges opportunity freshness
+    // from the linked source page against the current evaluation date.
     await env.CATALOGUE_DB.prepare(`
       UPDATE source_candidate_ai_jobs
-      SET state = 'failed', lease_token = NULL, lease_expires_at = NULL,
-          last_error = 'stale_candidate', updated_at = ?
-      WHERE state = 'queued' AND candidate_id IN (
-        SELECT c.candidate_id FROM source_candidates c
-        WHERE c.review_state = 'needs_review'
-          AND NOT (date(COALESCE(c.published_at, c.observed_at)) >= date(?) OR (${futureYearSql}))
-      )
-    `).bind(nowIso, olderCutoff, ...futureYears).run()
+      SET state = 'queued', attempt_count = 0, next_attempt_at = ?, lease_token = NULL,
+          lease_expires_at = NULL, last_error = NULL, updated_at = ?
+      WHERE state = 'failed' AND last_error = 'stale_candidate'
+        AND candidate_id IN (SELECT candidate_id FROM source_candidates WHERE review_state = 'needs_review')
+    `).bind(nowIso, nowIso).run()
 
     const claimed = await env.CATALOGUE_DB.prepare(`
       UPDATE source_candidate_ai_jobs
@@ -114,11 +109,10 @@ export async function runScheduledGeminiExtraction(
         WHERE j.state = 'queued' AND j.next_attempt_at <= ?
           AND c.review_state = 'needs_review' AND s.enabled = 1 AND s.trust_state = 'trusted'
           AND p.enabled = 1 AND p.fetch_kind != 'manual'
-          AND (date(COALESCE(c.published_at, c.observed_at)) >= date(?) OR (${futureYearSql}))
         ORDER BY s.trust_rating DESC, c.published_at DESC, c.observed_at DESC
         LIMIT ?
       ) AND state = 'queued'
-    `).bind(leaseToken, leaseUntil, nowIso, nowIso, olderCutoff, ...futureYears, MAX_ITEMS_PER_BATCH).run()
+    `).bind(leaseToken, leaseUntil, nowIso, nowIso, MAX_ITEMS_PER_BATCH).run()
     if (!claimed.success) return { state: 'unavailable' }
     if (claimed.meta.changes < 1) return { state: 'idle' }
 
@@ -148,7 +142,7 @@ export async function runScheduledGeminiExtraction(
     }
     if (!eligible.length) return { state: 'failed', candidates: ineligible.length, reason: 'item_url_outside_reviewed_paths' }
 
-    const result = await runGeminiUrlBatch(env, eligible, fetch)
+    const result = await runGeminiUrlBatch(env, eligible, fetch, now)
     if (result.ok) {
       if (!await storeGeminiUrlBatchResults(env, result, now)) {
         await reschedule(env, eligible, nowIso, leaseToken, 'result_persistence_failed', MAX_ATTEMPTS)
