@@ -1,0 +1,82 @@
+import { handleCatalogueRequest, handleDiscoveryRequest, type CatalogueApiEnv } from './catalogue-api.js'
+import { runScheduledSourceSweep, type SourceSchedulerEnv } from './ingestion/scheduler.js'
+import { withWorkerSecurityHeaders } from './security-headers.js'
+import type { Ai } from '@cloudflare/workers-types'
+import {
+  cleanupExpiredTelegramLinkChallenges,
+  handleTelegramOptInRequest,
+  handleTelegramWebhookRequest,
+  type TelegramOptInEnv,
+} from './notifications/telegram-opt-in.js'
+import { handleEditorialCandidatesRequest } from './editorial/routes.js'
+import { handleSourceRegistryRequest } from './editorial/source-registry.js'
+import { handleSourcePolicyRequest } from './editorial/source-policy-route.js'
+import { handleManualSourceCollectionRequest } from './editorial/manual-source-collection-route.js'
+import { handleStaffAdminRequest } from './identity/admin-routes.js'
+import { handleInitialAdminBootstrap } from './identity/initial-admin-bootstrap.js'
+import { handleAdminOperationsRequest } from './identity/operations-route.js'
+import { isConfiguredGoogleClientId, isConfiguredStaffIdentityKey } from './identity/google-id-token.js'
+import { runScheduledTelegramDigests, type TelegramDeliveryEnv } from './notifications/telegram-delivery.js'
+import { handleInterestRequest } from './interest-route.js'
+import { handleOpportunityVerificationRequest } from './identity/opportunity-verification.js'
+
+type AppEnv = CatalogueApiEnv & SourceSchedulerEnv & TelegramOptInEnv & TelegramDeliveryEnv & {
+  AI?: Ai
+  AI_EXTRACTION_ENABLED?: string
+  INFERENCE_DAILY_BUDGET_UNITS?: string
+  INFERENCE_PROVIDER_HARD_LIMIT_UNITS?: string
+  INITIAL_ADMIN_BOOTSTRAP_TOKEN?: string
+  GOOGLE_OAUTH_CLIENT_ID?: string
+  STAFF_IDENTITY_HMAC_KEY?: string
+  SHARED_INTEREST_DAILY_MARK_BUDGET?: string
+}
+
+export default {
+  async fetch(request, env: AppEnv, ctx: ExecutionContext) {
+    const url = new URL(request.url);
+
+    if (url.pathname === '/api/auth/config' && request.method === 'GET') {
+      const configured = isConfiguredGoogleClientId(env.GOOGLE_OAUTH_CLIENT_ID) &&
+        isConfiguredStaffIdentityKey(env.STAFF_IDENTITY_HMAC_KEY)
+      return withWorkerSecurityHeaders(Response.json({
+        provider: configured ? 'google' : null,
+        googleClientId: configured ? env.GOOGLE_OAUTH_CLIENT_ID : null,
+      }, { headers: { 'Cache-Control': 'no-store', 'Content-Type': 'application/json; charset=utf-8' } }))
+    }
+    if (url.pathname === '/api/catalogue') return withWorkerSecurityHeaders(await handleCatalogueRequest(request, env))
+    if (url.pathname === '/api/discovery') return withWorkerSecurityHeaders(await handleDiscoveryRequest(request, env))
+    if (url.pathname === '/api/interests') return withWorkerSecurityHeaders(await handleInterestRequest(request, env))
+    if (url.pathname.startsWith('/api/admin/opportunities/')) return withWorkerSecurityHeaders(await handleOpportunityVerificationRequest(request, env, ctx.access))
+    if (url.pathname === '/api/alerts/telegram/link') return withWorkerSecurityHeaders(await handleTelegramOptInRequest(request, env))
+    if (url.pathname === '/api/telegram/webhook') return withWorkerSecurityHeaders(await handleTelegramWebhookRequest(request, env))
+    if (url.pathname === '/api/admin/bootstrap') {
+      return withWorkerSecurityHeaders(await handleInitialAdminBootstrap(request, env, ctx.access))
+    }
+    if (url.pathname === '/api/admin/staff' || url.pathname.startsWith('/api/admin/staff/')) {
+      return withWorkerSecurityHeaders(await handleStaffAdminRequest(request, env, ctx.access))
+    }
+    if (url.pathname === '/api/admin/operations' || url.pathname.startsWith('/api/admin/operations/')) {
+      return withWorkerSecurityHeaders(await handleAdminOperationsRequest(request, env, ctx.access))
+    }
+    if (url.pathname === '/api/editorial/session' || url.pathname === '/api/editorial/candidates' ||
+      url.pathname === '/api/editorial/drafts' || url.pathname.startsWith('/api/editorial/drafts/') || url.pathname.startsWith('/api/editorial/candidates/')) {
+      return withWorkerSecurityHeaders(await handleEditorialCandidatesRequest(request, env, ctx.access))
+    }
+    if (url.pathname.startsWith('/api/editorial/sources/') && url.pathname.endsWith('/policy')) {
+      return withWorkerSecurityHeaders(await handleSourcePolicyRequest(request, env, ctx.access))
+    }
+    if (url.pathname.startsWith('/api/editorial/sources/') && url.pathname.endsWith('/collect')) {
+      return withWorkerSecurityHeaders(await handleManualSourceCollectionRequest(request, env, ctx.access))
+    }
+    if (url.pathname === '/api/editorial/sources' || url.pathname.startsWith('/api/editorial/sources/')) {
+      return withWorkerSecurityHeaders(await handleSourceRegistryRequest(request, env, ctx.access))
+    }
+    if (url.pathname.startsWith('/api/')) return withWorkerSecurityHeaders(Response.json({ error: 'not_found' }, { status: 404, headers: { 'Cache-Control': 'no-store' } }))
+    return withWorkerSecurityHeaders(new Response(null, { status: 404 }));
+  },
+  async scheduled(_controller, env: AppEnv) {
+    await cleanupExpiredTelegramLinkChallenges(env)
+    await runScheduledSourceSweep(env)
+    await runScheduledTelegramDigests(env)
+  },
+} satisfies ExportedHandler<AppEnv>;

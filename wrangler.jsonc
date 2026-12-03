@@ -1,0 +1,12 @@
+{
+	"$schema": "./node_modules/wrangler/config-schema.json",
+	"name": "oppserve",
+	"pages_build_output_dir": "./dist/client",
+	"compatibility_date": "2026-11-29",
+	"services": [
+		{
+			"binding": "OPPSERVE_API",
+			"service": "app"
+		}
+	]
+}
