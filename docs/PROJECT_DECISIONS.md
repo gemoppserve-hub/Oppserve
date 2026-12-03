@@ -47,7 +47,7 @@ This is the project’s concise record of product, hosting, and research-pipelin
 ## Current production record (2026-12-04)
 
 - Public site: **https://oppserve.pages.dev/**. The Worker API service is app.gemoppserve.workers.dev; the Pages app uses its service binding.
-- Current Pages deployment: commit `bf3da5f768823d296bfc57d611953e9e8dcc1124`, “Show Gemini quota retry delay in run status”. Worker `app` version 30 is deployed; D1 migration 0026_manual_discovery_runs.sql is applied.
+- Previous production checkpoint: commit `bf3da5f768823d296bfc57d611953e9e8dcc1124`, “Show Gemini quota retry delay in run status”. Worker `app` version 30 was live at that checkpoint; D1 migration 0026_manual_discovery_runs.sql is applied.
 - Google administrator sign-in was observed working during the live manual-run check.
 - The registry contains 12 trusted sources, eight enabled for monitoring. The live app catalogue was empty before this run.
 - Manual run 352c4ec8-207a-4725-a5e2-c0e15d108ae1 ended partial: AIC added 47 candidates and CIPEG added none; six sources were deferred by the daily scan safeguard. AI inference failed before publishing or triaging any candidate.
@@ -62,3 +62,5 @@ This is the project’s concise record of product, hosting, and research-pipelin
 - The OpenRouter account showed a $0.00 available balance and no payment method during setup. A strict $0 key ceiling would reject requests immediately in OpenRouter's key UI, so the dedicated key has no per-key credit limit. The application sends only model `openrouter/free`; it must never accept a model name from a request or user-controlled value. The free router currently advertises zero-cost models, but provider availability and free-tier limits can change.
 - OpenRouter fallback runs only after Gemini HTTP 429. It receives public source text or evidence already in the candidate record, plus stable candidate IDs and the taxonomy prompt. No preferences, shortlist, email, or staff identity are sent. OpenRouter's selected downstream model provider may have its own data-handling terms.
 - OpenRouter usage is measured from provider token metadata and settled against the same Oppserve daily and provider hard budgets. Provider throttle responses are deferred for a later scheduled run. No test inference or production extraction run was started as part of setup.
+- Commit `7f5aaa2e940431e2cd2135e88a1b976653e547b4` is deployed to Pages deployment `adaa2456-9f57-418a-86b1-583679e064d6`; its build and deploy stages succeeded. Worker `app` version 34 is at 100% and includes the encrypted `OPENROUTER_API_KEY` binding. The production page and client bundle return HTTP 200 and include the fallback status UI.
+- Production failover has not yet been observed because no Gemini 429 was intentionally triggered. The next genuine Gemini quota response will exercise the fallback; do not start an extra inference just to test it.
