@@ -100,10 +100,11 @@ function readGeminiErrorDetails(payload: unknown): {
 
 export function quotaDiagnosticCode(error: GeminiUrlContextError): string {
   const evidence = `${error.quotaMetric ?? ''} ${error.quotaId ?? ''}`
-  if (/requests?_per_day|requestsperday|rpd/.test(evidence)) return 'provider_quota_requests_per_day'
-  if (/requests?_per_minute|requestsperminute|rpm/.test(evidence)) return 'provider_quota_requests_per_minute'
-  if (/tokens?_per_minute|tokensperminute|input_tokens|output_tokens|tpm/.test(evidence)) return 'provider_quota_tokens_per_minute'
-  return error.providerStatus === 'resource_exhausted' ? 'provider_quota_exhausted_unspecified' : `provider_http_${error.status}`
+  const category = /requests?_per_day|requestsperday|rpd/.test(evidence) ? 'provider_quota_requests_per_day'
+    : /requests?_per_minute|requestsperminute|rpm/.test(evidence) ? 'provider_quota_requests_per_minute'
+      : /tokens?_per_minute|tokensperminute|input_tokens|output_tokens|tpm/.test(evidence) ? 'provider_quota_tokens_per_minute'
+        : error.providerStatus === 'resource_exhausted' ? 'provider_quota_exhausted_unspecified' : `provider_http_${error.status}`
+  return error.retryAfterSeconds === null ? category : `${category}_retry_after_${error.retryAfterSeconds}s`
 }
 
 /** Provider adapter for the Google Gemini URL Context API. No result is persisted. */

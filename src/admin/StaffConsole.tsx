@@ -80,10 +80,12 @@ type ManualDiscoveryRun = {
 }
 
 function discoveryRunFailureLabel(code: string): string {
-  if (code === 'provider_quota_requests_per_day') return 'Paused: Google Gemini daily request quota reached. Check the Gemini project quota and reset time in Google AI Studio.'
-  if (code === 'provider_quota_requests_per_minute') return 'Paused: Google Gemini request rate limit reached. The provider should allow another request after its cooldown.'
-  if (code === 'provider_quota_tokens_per_minute') return 'Paused: Google Gemini token rate limit reached. The next batch is waiting for provider capacity.'
-  if (code === 'provider_quota_exhausted_unspecified') return 'Paused: Google Gemini returned a quota limit, but did not identify which quota. Check the project and model usage in Google AI Studio.'
+  const retry = code.match(/_retry_after_(\d+)s$/)?.[1]
+  const baseCode = code.replace(/_retry_after_\d+s$/, '')
+  if (baseCode === 'provider_quota_requests_per_day') return `Paused: Google Gemini daily request quota reached.${retry ? ` Provider retry delay: ${retry} seconds.` : ' Check the Gemini project quota and reset time in Google AI Studio.'}`
+  if (baseCode === 'provider_quota_requests_per_minute') return `Paused: Google Gemini request rate limit reached.${retry ? ` Retry after ${retry} seconds.` : ' Google did not report a retry delay.'}`
+  if (baseCode === 'provider_quota_tokens_per_minute') return `Paused: Google Gemini token rate limit reached.${retry ? ` Retry after ${retry} seconds.` : ' Google did not report a retry delay.'}`
+  if (baseCode === 'provider_quota_exhausted_unspecified') return `Paused: Google Gemini returned a quota limit, but did not identify which quota.${retry ? ` Retry after ${retry} seconds.` : ' Check the project and model usage in Google AI Studio.'}`
   if (code.startsWith('provider_http_')) return `Paused: Google Gemini API returned ${code.replaceAll('_', ' ')}.`
   if (code === 'candidate_page_unavailable') return 'Paused before Gemini: an announcement page could not be fetched or read as HTML.'
   if (code === 'daily_scan_limit') return 'Paused by Oppserve: today’s source scan allowance is used.'
