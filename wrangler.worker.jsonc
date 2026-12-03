@@ -21,6 +21,13 @@
 	"observability": {
 		"enabled": true
 	},
+	"vars": {
+		"SOURCE_COLLECTION_ENABLED": "enabled",
+		"SOURCE_SCAN_DAILY_BUDGET": "12"
+	},
+	"triggers": {
+		"crons": ["0 */12 * * *"]
+	},
 	"upload_source_maps": true
 	/**
 	 * Smart Placement
