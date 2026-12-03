@@ -1,5 +1,6 @@
 import { configuredStaffIdentityVerifier, type AccessIdentityContext } from './cloudflare-access.js'
 import { authorizeStaffRequest } from './staff-access.js'
+import { isAiExtractionProviderConfigured } from '../ingestion/ai-provider-config.js'
 import { z } from 'zod'
 import type { Ai } from '@cloudflare/workers-types'
 
@@ -21,6 +22,9 @@ export interface OperationsRouteEnv {
   TELEGRAM_LINK_ACTIVE_CHALLENGE_CAP?: string
   AI_EXTRACTION_ENABLED?: string
   AI?: Ai
+  GEMINI_URL_CONTEXT_ENABLED?: string
+  GEMINI_URL_CONTEXT_MODEL?: string
+  GEMINI_API_KEY?: string
 }
 
 const headers = { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' }
@@ -156,7 +160,13 @@ export async function handleAdminOperationsRequest(
         typeof env.TELEGRAM_RETENTION_POLICY_VERSION === 'string' && /^[a-zA-Z0-9._-]{1,80}$/.test(env.TELEGRAM_RETENTION_POLICY_VERSION)
       const masterGateEnabled = featureKey === 'source_collection' ? env.SOURCE_COLLECTION_ENABLED === 'enabled'
         : featureKey === 'telegram_linking' ? telegramConfigured
-          : featureKey === 'ai_extraction' ? env.AI_EXTRACTION_ENABLED === 'enabled' && Boolean(env.AI)
+          : featureKey === 'ai_extraction' ? isAiExtractionProviderConfigured({
+            masterEnabled: env.AI_EXTRACTION_ENABLED,
+            workersAiBinding: env.AI,
+            geminiEnabled: env.GEMINI_URL_CONTEXT_ENABLED,
+            geminiApiKey: env.GEMINI_API_KEY,
+            geminiModel: env.GEMINI_URL_CONTEXT_MODEL,
+          })
             : telegramConfigured && typeof env.TELEGRAM_BOT_TOKEN === 'string' && env.TELEGRAM_BOT_TOKEN.length >= 10 &&
             env.TELEGRAM_BOT_TOKEN.length <= 256 && env.TELEGRAM_BOT_TOKEN.includes(':') && /^[A-Za-z0-9:_-]+$/.test(env.TELEGRAM_BOT_TOKEN) &&
             typeof env.TELEGRAM_ENCRYPTION_KEY_V1 === 'string' && typeof env.TELEGRAM_LOOKUP_KEY_V1 === 'string' &&
@@ -351,7 +361,13 @@ export async function handleAdminOperationsRequest(
           catch { return false }
         })(),
       aiExtractionConfiguredEnabled: aiControl?.enabled === 1,
-      aiExtractionEnabled: aiControl?.enabled === 1 && env.AI_EXTRACTION_ENABLED === 'enabled' && Boolean(env.AI),
+      aiExtractionEnabled: aiControl?.enabled === 1 && isAiExtractionProviderConfigured({
+        masterEnabled: env.AI_EXTRACTION_ENABLED,
+        workersAiBinding: env.AI,
+        geminiEnabled: env.GEMINI_URL_CONTEXT_ENABLED,
+        geminiApiKey: env.GEMINI_API_KEY,
+        geminiModel: env.GEMINI_URL_CONTEXT_MODEL,
+      }),
       telegramDelivery: {
         queue: {
           pendingEvents: delivery?.pending_events ?? 0,

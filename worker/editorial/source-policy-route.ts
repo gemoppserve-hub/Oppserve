@@ -1,6 +1,7 @@
 import { checkSourceUrl, sourceCollectionPolicyFieldsSchema, sourceCollectionPolicySchema } from '../../src/domain/source.js'
 import { configuredStaffIdentityVerifier, type AccessIdentityContext } from '../identity/cloudflare-access.js'
 import { authorizeStaffRequest } from '../identity/staff-access.js'
+import { discoverSourceCollectionEndpoints } from '../ingestion/discover-source-policy.js'
 import { z } from 'zod'
 
 const headers = { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' }
@@ -54,6 +55,23 @@ export async function handleSourcePolicyRequest(
   access: AccessIdentityContext | undefined,
 ): Promise<Response> {
   const url = new URL(request.url)
+  const discoveryMatch = url.pathname.match(/^\/api\/editorial\/sources\/([a-z0-9]+(?:-[a-z0-9]+)*)\/discover-policy$/)
+  if (discoveryMatch) {
+    const auth = await authorizeStaffRequest(request, env, configuredStaffIdentityVerifier(access, env), 'sources.manage')
+    if (!auth.ok) return json({ error: auth.reason }, auth.reason === 'unauthenticated' ? 401 : auth.reason === 'forbidden' ? 403 : 503)
+    if (auth.role !== 'administrator') return json({ error: 'forbidden' }, 403)
+    if (!env.CATALOGUE_DB) return json({ error: 'service_unavailable' }, 503)
+    if (request.method !== 'POST') return json({ error: 'method_not_allowed' }, 405)
+    if (!sameOrigin(request)) return json({ error: 'invalid_request' }, 400)
+    try {
+      const source = await env.CATALOGUE_DB.prepare(`
+        SELECT homepage_url FROM sources WHERE source_id = ? AND trust_state = 'trusted' LIMIT 1
+      `).bind(discoveryMatch[1]).first<{ homepage_url: string | null }>()
+      if (!source?.homepage_url) return json({ error: 'trusted_source_homepage_required' }, 409)
+      const result = await discoverSourceCollectionEndpoints(source.homepage_url)
+      return result.ok ? json({ discovery: result }) : json({ error: result.reason }, 422)
+    } catch { return json({ error: 'policy_discovery_failed' }, 502) }
+  }
   const match = url.pathname.match(/^\/api\/editorial\/sources\/([a-z0-9]+(?:-[a-z0-9]+)*)\/policy$/)
   if (!match) return json({ error: 'not_found' }, 404)
   const auth = await authorizeStaffRequest(request, env, configuredStaffIdentityVerifier(access, env), 'sources.manage')
@@ -119,7 +137,7 @@ export async function handleSourcePolicyRequest(
   })
   if (!policy.success) return json({ error: 'invalid_policy', issues: policy.error.issues.map(issue => ({ path: issue.path, message: issue.message })) }, 400)
   if (!checkSourceUrl(policy.data, policy.data.collectionUrl).allowed) return json({ error: 'collection_url_outside_allowlist' }, 400)
-  if (policy.data.enabled && policy.data.fetchKind !== 'rss' && policy.data.fetchKind !== 'api') return json({ error: 'fetch_kind_not_connected' }, 400)
+  if (policy.data.enabled && policy.data.fetchKind !== 'rss' && policy.data.fetchKind !== 'api' && policy.data.fetchKind !== 'html') return json({ error: 'fetch_kind_not_connected' }, 400)
 
   const db = env.CATALOGUE_DB
   const eventId = crypto.randomUUID()
@@ -153,12 +171,18 @@ export async function handleSourcePolicyRequest(
         AND EXISTS (SELECT 1 FROM sources WHERE source_id = ? AND trust_state = 'trusted')`)
         .bind(Number(policy.data.enabled), match[1], match[1]),
       db.prepare(`
+        UPDATE source_candidate_ai_jobs SET state = 'queued', attempt_count = 0, next_attempt_at = ?,
+          lease_token = NULL, lease_expires_at = NULL, last_error = NULL, updated_at = ?
+        WHERE last_error = 'item_url_outside_reviewed_paths'
+          AND candidate_id IN (SELECT candidate_id FROM source_candidates WHERE source_id = ? AND review_state = 'needs_review')
+      `).bind(now, now, match[1]),
+      db.prepare(`
         INSERT INTO administrative_audit (event_id, actor_staff_principal_id, action, target_type, target_id, details_json, occurred_at)
         VALUES (?, ?, 'source_collection_policy_changed', 'source', ?, json_object('enabled', ?, 'fetch_kind', ?), ?)
       `).bind(eventId, auth.principalId, match[1], Number(policy.data.enabled), policy.data.fetchKind, now),
     ]
     const results = await db.batch(statements)
-    if (results[0].meta.changes !== 1 || results[1].meta.changes !== 1 || results.at(-2)?.meta.changes !== 1 || results.at(-1)?.meta.changes !== 1) {
+    if (results[0].meta.changes !== 1 || results[1].meta.changes !== 1 || results.at(-3)?.meta.changes !== 1 || results.at(-1)?.meta.changes !== 1) {
       return json({ error: 'source_policy_save_failed' }, 500)
     }
     return json({ ok: true, sourceId: match[1], configuredEnabled: policy.data.enabled })

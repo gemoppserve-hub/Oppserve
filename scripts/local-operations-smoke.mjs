@@ -5,6 +5,7 @@ import { resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createServer } from 'vite'
 import { getPlatformProxy } from 'wrangler'
+import { localMigrationCount } from './local-smoke-utils.mjs'
 
 const projectRoot = fileURLToPath(new URL('../', import.meta.url))
 const runtimeTemp = resolve(projectRoot, '.wrangler', 'runtime-tmp')
@@ -70,7 +71,7 @@ async function main() {
     const { handleCatalogueRequest } = await vite.ssrLoadModule('/worker/catalogue-api.ts')
     const db = platform.env.CATALOGUE_DB
     assert.ok(db, 'local D1 binding is available')
-    assert.equal((await db.prepare('SELECT COUNT(*) AS count FROM d1_migrations').first()).count, 19)
+    assert.equal((await db.prepare('SELECT COUNT(*) AS count FROM d1_migrations').first()).count, localMigrationCount(projectRoot))
 
     const editorAccess = { getIdentity: async () => ({ user_uuid: editorSubject }) }
     const adminAccess = { getIdentity: async () => ({ user_uuid: adminSubject }) }
@@ -81,6 +82,15 @@ async function main() {
       TELEGRAM_LINK_DAILY_BUDGET: '50',
       TELEGRAM_DELIVERY_DAILY_BUDGET: '30',
     }
+
+    // The migrations seed the real source registry. Disable those sources for
+    // this isolated operations fixture, while still accounting for them in the
+    // dashboard's total source count.
+    await db.batch([
+      db.prepare('UPDATE sources SET enabled = 0'),
+      db.prepare('UPDATE source_collection_policies SET enabled = 0'),
+    ])
+    const migratedSourceCount = (await db.prepare('SELECT COUNT(*) AS count FROM sources').first()).count
 
     await db.batch([
       db.prepare(`INSERT INTO staff_access
@@ -124,13 +134,13 @@ async function main() {
         VALUES (1, ?, 1000, 700, ?)`)
         .bind(today, timestamp),
     ])
-    log('19 migrations and synthetic editor, administrator, source, run, and budget records prepared')
+    log(`${localMigrationCount(projectRoot)} migrations and synthetic editor, administrator, source, run, and budget records prepared`)
 
     await expectStatus(await handleAdminOperationsRequest(makeRequest('/api/admin/operations'), {}), 401, 'anonymous dashboard read')
     await expectStatus(await handleAdminOperationsRequest(makeRequest('/api/admin/operations'), env, editorAccess), 403, 'editor dashboard read')
     await expectStatus(await handleAdminOperationsRequest(makeRequest('/api/admin/operations'), {}, adminAccess), 503, 'missing database fails closed')
     const dashboard = await expectStatus(await handleAdminOperationsRequest(makeRequest('/api/admin/operations'), env, adminAccess), 200, 'administrator dashboard read')
-    assert.equal(dashboard.catalogue.trackedSources, 1)
+    assert.equal(dashboard.catalogue.trackedSources, migratedSourceCount + 1)
     assert.equal(dashboard.catalogue.trustedEnabledSources, 1)
     assert.equal(dashboard.catalogue.overdueSources, 1)
     assert.equal(dashboard.sourceRunsToday.total, 1)

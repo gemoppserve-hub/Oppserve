@@ -6,6 +6,7 @@ import { resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createServer } from 'vite'
 import { getPlatformProxy } from 'wrangler'
+import { localMigrationCount } from './local-smoke-utils.mjs'
 
 const projectRoot = fileURLToPath(new URL('../', import.meta.url))
 const runtimeTemp = resolve(projectRoot, '.wrangler', 'runtime-tmp')
@@ -73,8 +74,8 @@ async function main() {
     const db = platform.env.CATALOGUE_DB
     assert.ok(db, 'local D1 binding is available')
     const migrationCount = await db.prepare('SELECT COUNT(*) AS count FROM d1_migrations').first()
-    assert.equal(migrationCount.count, 19, 'all 19 migrations applied to the disposable database')
-    log('19 migrations applied to a disposable local D1 database')
+    assert.equal(migrationCount.count, localMigrationCount(projectRoot), 'all local migrations applied to the disposable database')
+    log(`${localMigrationCount(projectRoot)} migrations applied to a disposable local D1 database`)
     const { handleEditorialCandidatesRequest } = await vite.ssrLoadModule('/worker/editorial/routes.ts')
     const { handleAdminOperationsRequest } = await vite.ssrLoadModule('/worker/identity/operations-route.ts')
     const { handleCatalogueRequest } = await vite.ssrLoadModule('/worker/catalogue-api.ts')

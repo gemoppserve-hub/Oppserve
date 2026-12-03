@@ -5,6 +5,7 @@ import { archivePublishedOpportunity, createManualEditorialDraft, getEditorialDr
 import type { Ai } from '@cloudflare/workers-types'
 import { WorkersAiExtractionAdapter, type WorkersAiExtractionCandidate } from '../ingestion/workers-ai-adapter.js'
 import { runReviewExtraction } from '../ingestion/run-extraction.js'
+import { claimManualGeminiBatch, releaseManualGeminiBatch, runGeminiUrlBatch, storeGeminiUrlBatchResults } from '../ingestion/gemini-url-batch-service.js'
 
 const responseHeaders = { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' }
 
@@ -16,6 +17,9 @@ export interface EditorialRouteEnv {
   STAFF_IDENTITY_HMAC_KEY?: string
   INFERENCE_DAILY_BUDGET_UNITS?: string
   INFERENCE_PROVIDER_HARD_LIMIT_UNITS?: string
+  GEMINI_URL_CONTEXT_ENABLED?: string
+  GEMINI_API_KEY?: string
+  GEMINI_URL_CONTEXT_MODEL?: string
 }
 
 function json(body: unknown, status = 200): Response {
@@ -116,6 +120,41 @@ export async function handleEditorialCandidatesRequest(
 
   if (request.method === 'GET' && url.pathname === '/api/editorial/session') {
     return json({ staffPrincipalId: auth.principalId, role: auth.role, identityProvider: auth.identityProvider })
+  }
+
+  if (request.method === 'POST' && url.pathname === '/api/editorial/extract-url-batch') {
+    if (request.headers.get('origin') !== url.origin) return json({ error: 'invalid_request' }, 400)
+    const body = await readReviewBody(request)
+    const ids = typeof body === 'object' && body !== null && !Array.isArray(body) &&
+      Object.keys(body).length === 1 && Array.isArray((body as Record<string, unknown>).candidateIds)
+      ? (body as { candidateIds: unknown[] }).candidateIds
+      : null
+    if (!ids || ids.length < 1 || ids.length > 10 || ids.some(id => typeof id !== 'string' || !/^candidate-[a-f0-9]{64}$/.test(id)) || new Set(ids).size !== ids.length) {
+      return json({ error: 'invalid_request' }, 400)
+    }
+    if (!env.CATALOGUE_DB || env.AI_EXTRACTION_ENABLED !== 'enabled' || env.GEMINI_URL_CONTEXT_ENABLED !== 'enabled' || !env.GEMINI_API_KEY || !env.GEMINI_URL_CONTEXT_MODEL) {
+      return json({ error: 'ai_unavailable' }, 503)
+    }
+    const aiControl = await env.CATALOGUE_DB.prepare(`SELECT enabled FROM operational_feature_controls WHERE feature_key = 'ai_extraction' LIMIT 1`).first<{ enabled: number }>().catch(() => null)
+    if (aiControl?.enabled !== 1) return json({ error: 'ai_paused' }, 409)
+    const claim = await claimManualGeminiBatch(env, ids as string[])
+    if (!claim.ok) return json({ error: 'candidate_already_queued_or_processing' }, 409)
+    const result = await runGeminiUrlBatch(env, ids as string[])
+    if (!result.ok) {
+      if (result.state === 'deferred') {
+        const tomorrow = new Date()
+        const cooldownUntil = new Date(Date.UTC(tomorrow.getUTCFullYear(), tomorrow.getUTCMonth(), tomorrow.getUTCDate() + 1, 0, 15)).toISOString().replace(/\.\d{3}Z$/, 'Z')
+        await releaseManualGeminiBatch(env, claim.leaseToken, result.reason ?? 'budget_cooldown', new Date(), cooldownUntil)
+        return json({ state: result.state, reason: result.reason, provider: 'gemini-url-context' })
+      }
+      await releaseManualGeminiBatch(env, claim.leaseToken, result.error)
+      return json({ error: result.error }, result.status)
+    }
+    if (!await storeGeminiUrlBatchResults(env, result)) {
+      await releaseManualGeminiBatch(env, claim.leaseToken, 'result_persistence_failed')
+      return json({ error: 'extraction_storage_failed' }, 503)
+    }
+    return json({ state: 'ready_for_review', provider: result.provider, model: result.model, usageUnits: result.usageUnits, results: result.results })
   }
 
   if (request.method === 'GET' && url.pathname === '/api/editorial/candidates') {

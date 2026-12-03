@@ -5,6 +5,7 @@ import { resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createServer } from 'vite'
 import { getPlatformProxy } from 'wrangler'
+import { localMigrationCount } from './local-smoke-utils.mjs'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
 const tempRoot = resolve(root, '.wrangler', 'runtime-tmp')
@@ -48,7 +49,7 @@ try {
   vite = await createServer({ configFile: false, root, logLevel: 'error', server: { middlewareMode: true }, appType: 'custom' })
   const db = platform.env.CATALOGUE_DB
   assert.ok(db)
-  assert.equal((await db.prepare('SELECT COUNT(*) AS count FROM d1_migrations').first()).count, 19)
+  assert.equal((await db.prepare('SELECT COUNT(*) AS count FROM d1_migrations').first()).count, localMigrationCount(root))
   const seededAt = new Date().toISOString().replace(/\.\d{3}Z$/, 'Z')
   await db.batch([
     db.prepare(`INSERT INTO sources (source_id, name, homepage_url, trust_state, added_by, enabled, created_at, last_checked_at)

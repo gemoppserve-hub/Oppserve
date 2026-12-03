@@ -16,6 +16,12 @@ type Policy = {
   policyReviewedAt: string | null
   robotsReviewedAt: string | null
 }
+type DiscoveredEndpoint = {
+  url: string
+  fetchKind: 'rss' | 'api' | 'html'
+  discoveredFrom: 'robots_sitemap' | 'html_alternate' | 'common_path_probe'
+  robotsAllowed: boolean | null
+}
 
 type Draft = Omit<Policy, 'approvedHosts' | 'allowedPathPrefixes' | 'robotsAllowedPathPrefixes' | 'policyReviewedAt' | 'robotsReviewedAt' | 'cadenceMinutes' | 'timeoutMs' | 'maxResponseBytes' | 'maxRedirects'> & {
   approvedHostsText: string
@@ -54,6 +60,10 @@ export default function SourcePolicyEditor({ sourceId, homepageUrl, onSaved }: {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
+  const [discovering, setDiscovering] = useState(false)
+  const [discoveryError, setDiscoveryError] = useState('')
+  const [discoveryNotice, setDiscoveryNotice] = useState('')
+  const [endpoints, setEndpoints] = useState<DiscoveredEndpoint[]>([])
 
   useEffect(() => {
     let active = true
@@ -94,6 +104,40 @@ export default function SourcePolicyEditor({ sourceId, homepageUrl, onSaved }: {
     })
   }
 
+  async function discoverEndpoints() {
+    setDiscovering(true)
+    setDiscoveryError('')
+    setDiscoveryNotice('')
+    setEndpoints([])
+    try {
+      const response = await fetch(`/api/editorial/sources/${sourceId}/discover-policy`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, cache: 'no-store', body: '{}',
+      })
+      const body = await response.json() as { discovery?: { endpoints: DiscoveredEndpoint[]; notice: string | null }; error?: string }
+      if (!response.ok) throw new Error(body.error ?? 'Could not check this source homepage.')
+      setEndpoints(body.discovery?.endpoints ?? [])
+      setDiscoveryNotice(body.discovery?.notice ?? '')
+    } catch (reason) {
+      setDiscoveryError(reason instanceof Error ? reason.message : 'Could not check this source homepage.')
+    } finally { setDiscovering(false) }
+  }
+
+  function copyEndpointToDraft(endpoint: DiscoveredEndpoint) {
+    const endpointUrl = new URL(endpoint.url)
+    setDraft(current => ({
+      ...current,
+      collectionUrl: endpoint.url,
+      fetchKind: endpoint.fetchKind,
+      approvedHostsText: endpointUrl.hostname,
+      allowedPathsText: endpointUrl.pathname || '/',
+      robotsPathsText: endpoint.robotsAllowed ? endpointUrl.pathname || '/' : '',
+      enabled: false,
+      confirmPolicyReview: false,
+      confirmRobotsReview: false,
+    }))
+    setNotice('Endpoint copied into the form. Add the announcement page paths it links to, then review source terms and robots.txt before saving.')
+  }
+
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     setBusy(true)
@@ -123,7 +167,7 @@ export default function SourcePolicyEditor({ sourceId, homepageUrl, onSaved }: {
       if (!response.ok) {
         const details = body.issues?.map(issue => issue.message).filter(Boolean).join(' ')
         const message = body.error === 'collection_url_outside_allowlist' ? 'The collection URL must match an approved hostname and both allowed path lists.'
-          : body.error === 'fetch_kind_not_connected' ? 'Scheduled collection currently supports RSS and Atom feeds only.'
+          : body.error === 'fetch_kind_not_connected' ? 'This collection type is not connected yet.'
             : details || body.error || 'Could not save this collection policy.'
         throw new Error(message)
       }
@@ -137,21 +181,33 @@ export default function SourcePolicyEditor({ sourceId, homepageUrl, onSaved }: {
   return <form className="source-policy-editor" onSubmit={event => void save(event)}>
     {error && <div className="source-policy-message error" role="alert">{error}</div>}
     {notice && <div className="source-policy-message" role="status">{notice}</div>}
-    <label>Feed URL<input required type="url" maxLength={2048} value={draft.collectionUrl} onChange={event => update('collectionUrl', event.target.value)} /></label>
+    <div className="source-policy-discovery">
+      <button type="button" disabled={discovering || !homepageUrl} onClick={() => void discoverEndpoints()}>{discovering ? 'Checking source…' : 'Find feeds and sitemaps'}</button>
+      <small>Checks this trusted source’s homepage and robots.txt for declared feeds or sitemaps. It does not enable collection.</small>
+      {discoveryError && <div className="source-policy-message error" role="alert">{discoveryError}</div>}
+      {discoveryNotice && <div className="source-policy-message" role="status">{discoveryNotice}</div>}
+      {endpoints.map(endpoint => <div className="source-policy-endpoint" key={endpoint.url}>
+        <div><strong>{endpoint.fetchKind === 'html' ? 'Sitemap' : endpoint.fetchKind === 'api' ? 'JSON feed' : 'RSS / Atom'}</strong>
+          <span>{endpoint.discoveredFrom === 'robots_sitemap' ? 'Declared in robots.txt' : endpoint.discoveredFrom === 'html_alternate' ? 'Linked from homepage' : 'Found at a common sitemap path'} · robots {endpoint.robotsAllowed === null ? 'not checked' : endpoint.robotsAllowed ? 'allows path' : 'disallows path'}</span>
+          <code>{endpoint.url}</code></div>
+        <button type="button" onClick={() => copyEndpointToDraft(endpoint)}>Use this endpoint</button>
+      </div>)}
+    </div>
+    <label>Collection URL<input required type="url" maxLength={2048} value={draft.collectionUrl} onChange={event => update('collectionUrl', event.target.value)} /></label>
     <div className="source-policy-grid">
-      <label>Feed type<select value={draft.fetchKind} onChange={event => update('fetchKind', event.target.value as FetchKind)}><option value="rss">RSS / Atom</option><option value="api">JSON Feed</option><option value="html">HTML (not yet collected)</option><option value="manual">Manual only</option></select><small>JSON collection currently accepts JSON Feed 1.0 or 1.1 only; it does not call arbitrary APIs.</small></label>
+      <label>Source page type<select value={draft.fetchKind} onChange={event => update('fetchKind', event.target.value as FetchKind)}><option value="rss">RSS / Atom</option><option value="api">JSON Feed</option><option value="html">HTML page or sitemap</option><option value="manual">Manual only</option></select><small>HTML pages contribute linked page titles and URLs; sitemap XML contributes direct page URLs. JSON collection accepts JSON Feed 1.0 or 1.1.</small></label>
       <label>Check interval (minutes)<input required type="number" min="60" max="43200" step="1" value={draft.cadenceMinutes} onChange={event => update('cadenceMinutes', event.target.value)} /></label>
       <label>Timeout (milliseconds)<input required type="number" min="1000" max="20000" step="1000" value={draft.timeoutMs} onChange={event => update('timeoutMs', event.target.value)} /></label>
       <label>Response limit (bytes)<input required type="number" min="1024" max="2000000" step="1024" value={draft.maxResponseBytes} onChange={event => update('maxResponseBytes', event.target.value)} /></label>
       <label>Redirect limit<input required type="number" min="0" max="3" step="1" value={draft.maxRedirects} onChange={event => update('maxRedirects', event.target.value)} /></label>
     </div>
     <label>Approved hostnames <small>One exact hostname per line. No wildcards.</small><textarea required rows={2} value={draft.approvedHostsText} onChange={event => update('approvedHostsText', event.target.value)} /></label>
-    <label>Allowed URL paths <small>One path prefix per line, such as /feeds.</small><textarea required rows={2} value={draft.allowedPathsText} onChange={event => update('allowedPathsText', event.target.value)} /></label>
-    <label>Robots.txt permitted paths <small>One reviewed path prefix per line. Leave blank until checked.</small><textarea rows={2} value={draft.robotsPathsText} onChange={event => update('robotsPathsText', event.target.value)} /></label>
+    <label>Allowed URL paths <small>Include the feed or sitemap path and the announcement page paths it links to. The endpoint finder only identifies collection URLs; it does not guess item-page paths.</small><textarea required rows={2} value={draft.allowedPathsText} onChange={event => update('allowedPathsText', event.target.value)} /></label>
+    <label>Robots.txt permitted paths <small>Include the permitted feed/sitemap path and item-page paths after checking current robots.txt rules.</small><textarea rows={2} value={draft.robotsPathsText} onChange={event => update('robotsPathsText', event.target.value)} /></label>
     <label className="source-policy-check"><input type="checkbox" checked={draft.confirmPolicyReview} onChange={event => update('confirmPolicyReview', event.target.checked)} />I reviewed this source's published terms and the host/path limits above.</label>
     {draft.fetchKind !== 'manual' && <label className="source-policy-check"><input type="checkbox" checked={draft.confirmRobotsReview} onChange={event => update('confirmRobotsReview', event.target.checked)} />I checked robots.txt and the permitted paths match its current rules.</label>}
     <label className="source-policy-check"><input type="checkbox" checked={draft.enabled} onChange={event => update('enabled', event.target.checked)} />Enable scheduled collection for this policy</label>
-    <p>Only RSS/Atom is connected to the collector today. Other feed types stay blocked. Scheduled collection also requires the global deployment and administrator switches.</p>
+    <p>New domains found through approved sources appear as suggestions for an administrator. Their links remain candidates until reviewed.</p>
     <button type="submit" disabled={busy}>{busy ? 'Saving…' : 'Save collection policy'}</button>
   </form>
 }

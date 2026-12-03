@@ -26,6 +26,21 @@ type Candidate = {
   sourceTrustRating: number
   observedAt: string
   createdAt: string
+  aiExtraction: {
+    providerId: string
+    modelId: string
+    usageUnits: number
+    updatedAt: string
+    result: {
+      retrievedUrl: string | null
+      retrievalStatus: string
+      evidenceCheck: string
+      dates: { eventDate: string; deadline: string }
+      suggestion: Record<string, { state: string; values: Array<{ text: string; quote: string }> }>
+    }
+  } | null
+  aiProcessingState: 'queued' | 'processing' | 'ready_for_review' | 'failed' | null
+  aiProcessingError: string | null
   possibleDuplicates: Array<{
     candidateId: string; sourceName: string; observedAt: string; matchReason: 'exact_title' | 'exact_item_url'
     existingOpportunity?: { opportunityId: string; title: string; editorialState: 'draft' | 'in_review' | 'published' }
@@ -57,6 +72,40 @@ type AiExtractionResult = {
   reason?: string
   usageUnits?: number
   extraction?: { sourceId: string; sourcePageUrl: string; observedAt: string; evidenceCheck: string; claims: Record<string, { state: string; values: Array<{ text: string; quote: string }> }> }
+}
+type GeminiBatchExtraction = {
+  state: 'ready_for_review' | 'deferred' | 'failed'
+  provider?: string
+  reason?: string
+  usageUnits?: number
+  results?: Array<{
+    candidateId: string
+    retrievedUrl: string | null
+    retrievalStatus: string
+    evidenceCheck: string
+    dates: { eventDate: string; deadline: string }
+    suggestion: Record<string, { state: string; values: Array<{ text: string; quote: string }> }>
+  }>
+}
+type ReviewClaim = { state: string; values: Array<{ text: string; quote: string }> }
+
+function claimFieldLabel(field: string): string {
+  if (field === 'actionability') return 'Opportunity assessment'
+  if (field === 'fields') return 'Research fields'
+  return field.replace(/[A-Z]/g, letter => ` ${letter.toLowerCase()}`)
+}
+
+function claimValueLabel(field: string, value: string): string {
+  if (field === 'actionability') return value === 'actionable_opportunity' ? 'Actionable opportunity' : 'Not an opportunity'
+  if (field === 'fields') return fields.find(item => item.id === value)?.label ?? value
+  return value
+}
+
+function renderExtractionClaims(claims: Record<string, ReviewClaim>) {
+  return <div>{Object.entries(claims).map(([field, claim]) => <article key={field}>
+    <b>{claimFieldLabel(field)} · {claim.state}</b>
+    {claim.values.map((value, index) => <p key={`${field}-${index}`}>{claimValueLabel(field, value.text)}<q>{value.quote}</q></p>)}
+  </article>)}</div>
 }
 
 declare global {
@@ -149,6 +198,19 @@ function extractionOutcomeCopy(result: AiExtractionResult): string {
     case 'invalid_model_output': return 'The model response did not fit the review format. No fields were accepted.'
     default: return 'The suggestion could not be used. The candidate is still available for manual review.'
   }
+}
+
+function aiDateReviewLabel(
+  status: string,
+  claim: { state: string; values: Array<{ text: string; quote: string }> },
+  kind: 'eventDate' | 'deadline',
+): string {
+  if (status !== 'iso_date' || claim.state !== 'supported' || claim.values.length !== 1) return status.replaceAll('_', ' ')
+  const value = claim.values[0].text
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value) || !Number.isFinite(Date.parse(`${value}T00:00:00.000Z`))) return 'needs review'
+  const today = new Date().toISOString().slice(0, 10)
+  if (value >= today) return 'verified date'
+  return kind === 'deadline' ? 'deadline passed · verify no extension' : 'event date passed'
 }
 
 type DraftSuggestions = { model: string; extraction: NonNullable<AiExtractionResult['extraction']> }
@@ -276,6 +338,7 @@ function describeError(error: unknown): string {
   if (error instanceof Error && error.message === 'invalid_homepage_url') return 'Use an official HTTPS homepage with a public domain and no custom port.'
   if (error instanceof Error && error.message === 'source_not_reviewable') return 'The source could not be changed. Refresh the registry and try again.'
   if (error instanceof Error && error.message === 'candidate_not_promotable') return 'This candidate has already been reviewed or its source is no longer trusted. Refresh the queue.'
+  if (error instanceof Error && error.message === 'candidate_not_reviewable_or_unauthorized') return 'This candidate was already reviewed or is no longer available. Refresh the review queue.'
   if (error instanceof Error && error.message === 'last_active_administrator_required') return 'Keep at least one active administrator. Add another administrator before changing this role.'
   return 'The request could not be completed. Please try again later.'
 }
@@ -321,6 +384,7 @@ export default function StaffConsole() {
   const [staffAdminError, setStaffAdminError] = useState('')
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
+  const [errorHeading, setErrorHeading] = useState('Could not load the staff workspace')
   const [notice, setNotice] = useState('')
   const [busy, setBusy] = useState('')
   const [newProviderSubject, setNewProviderSubject] = useState('')
@@ -329,6 +393,9 @@ export default function StaffConsole() {
   const [extractionModels, setExtractionModels] = useState<Record<string, string>>({})
   const [extractionResults, setExtractionResults] = useState<Record<string, AiExtractionResult>>({})
   const [extractionErrors, setExtractionErrors] = useState<Record<string, string>>({})
+  const [selectedGeminiCandidates, setSelectedGeminiCandidates] = useState<string[]>([])
+  const [geminiBatch, setGeminiBatch] = useState<GeminiBatchExtraction | null>(null)
+  const [geminiBatchError, setGeminiBatchError] = useState('')
   const [roleEdits, setRoleEdits] = useState<Record<string, StaffRole>>({})
   const [sourceName, setSourceName] = useState('')
   const [sourceHomepage, setSourceHomepage] = useState('')
@@ -341,18 +408,23 @@ export default function StaffConsole() {
   const [manualExcerpt, setManualExcerpt] = useState('')
   const [manualDraftError, setManualDraftError] = useState('')
 
+  const refreshCandidateQueue = useCallback(async () => {
+    const queue = await api<{ items: Candidate[]; nextCursor: CandidateCursor | null; olderCount: number }>(`/api/editorial/candidates?limit=25${showOlderCandidates ? '&include_older=1' : ''}`)
+    if (!Array.isArray(queue.items)) throw new Error('invalid_candidate_queue')
+    setCandidates(queue.items)
+    setNextCursor(queue.nextCursor ?? null)
+    setOlderCandidateCount(queue.olderCount ?? 0)
+  }, [showOlderCandidates])
+
   const load = useCallback(async () => {
     setLoading(true)
     setError('')
+    setErrorHeading('Could not load the staff workspace')
     try {
       const identity = await api<StaffSession>('/api/editorial/session')
       if (!identity.staffPrincipalId || (identity.role !== 'editor' && identity.role !== 'administrator')) throw new Error('invalid_staff_session')
       setSession(identity)
-      const queue = await api<{ items: Candidate[]; nextCursor: CandidateCursor | null; olderCount: number }>(`/api/editorial/candidates?limit=25${showOlderCandidates ? '&include_older=1' : ''}`)
-      if (!Array.isArray(queue.items)) throw new Error('invalid_candidate_queue')
-      setCandidates(queue.items)
-      setNextCursor(queue.nextCursor ?? null)
-      setOlderCandidateCount(queue.olderCount ?? 0)
+      await refreshCandidateQueue()
       try {
         const draftQueue = await api<{ items: EditorialDraft[] }>('/api/editorial/drafts')
         if (!Array.isArray(draftQueue.items)) throw new Error('invalid_editorial_drafts')
@@ -428,7 +500,7 @@ export default function StaffConsole() {
     } finally {
       setLoading(false)
     }
-  }, [showOlderCandidates])
+  }, [refreshCandidateQueue])
 
   useEffect(() => {
     void api<GoogleAuthConfiguration>('/api/auth/config').then(setAuthConfig).catch(() => setAuthConfig({ provider: null, googleClientId: null }))
@@ -464,10 +536,19 @@ export default function StaffConsole() {
         method: 'POST',
         body: JSON.stringify(decision === 'duplicate' ? { decision, duplicateOf } : { decision }),
       })
-      setNotice(decision === 'dismissed' ? 'Candidate dismissed and recorded.' : 'Duplicate recorded.')
-      await load()
     } catch (reason) {
+      setErrorHeading(decision === 'dismissed' ? 'Could not dismiss this candidate' : 'Could not mark this candidate as a duplicate')
       setError(describeError(reason))
+      setBusy('')
+      return
+    }
+    setNotice(decision === 'dismissed' ? 'Candidate dismissed and recorded.' : 'Duplicate recorded.')
+    setCandidates(current => current.filter(item => item.candidateId !== candidate.candidateId))
+    try {
+      await refreshCandidateQueue()
+    } catch {
+      setErrorHeading('Review saved; candidate list did not refresh')
+      setError('The review action was recorded. Refresh the staff workspace to update the candidate list.')
     } finally {
       setBusy('')
     }
@@ -699,14 +780,72 @@ export default function StaffConsole() {
       setExtractionResults(current => ({ ...current, [resultKey]: result }))
     } catch (reason) {
       const code = reason instanceof Error ? reason.message : ''
-      setExtractionErrors(current => ({ ...current, [resultKey]: code === 'ai_paused' ? 'AI suggestions are paused by an administrator.' : code === 'ai_unavailable' ? 'AI is unavailable until the deployment gate and Workers AI binding are enabled.' : code === 'candidate_not_reviewable' ? 'This candidate or its source is no longer available for extraction.' : 'The extraction could not run. The candidate remains available for manual review.' }))
+      setExtractionErrors(current => ({ ...current, [resultKey]: code === 'ai_paused' ? 'AI suggestions are paused by an administrator.' : code === 'ai_unavailable' ? 'AI suggestions are unavailable until a provider is configured and enabled for this deployment.' : code === 'candidate_not_reviewable' ? 'This candidate or its source is no longer available for extraction.' : 'The extraction could not run. The candidate remains available for manual review.' }))
     } finally { setBusy('') }
+  }
+
+  async function extractSelectedUrlsWithGemini() {
+    if (!selectedGeminiCandidates.length || selectedGeminiCandidates.length > 10) return
+    setBusy('gemini-url-batch'); setGeminiBatchError(''); setGeminiBatch(null)
+    try {
+      setGeminiBatch(await api<GeminiBatchExtraction>('/api/editorial/extract-url-batch', {
+        method: 'POST', body: JSON.stringify({ candidateIds: selectedGeminiCandidates }),
+      }))
+      await load()
+    } catch (reason) {
+      const code = reason instanceof Error ? reason.message : ''
+      setGeminiBatchError(code === 'ai_paused'
+        ? 'AI suggestions are paused by an administrator.'
+        : code === 'ai_unavailable'
+          ? 'Gemini URL extraction is not configured for this deployment.'
+          : code === 'candidate_not_reviewable'
+            ? 'One or more selected candidates are no longer reviewable.'
+          : code === 'candidate_url_not_approved'
+              ? 'One or more item URLs are outside their approved source domains.'
+              : code === 'candidate_page_unavailable'
+                ? 'An item page could not be fetched under its approved policy, is not HTML, or exceeds the 128 KB review limit.'
+              : code === 'candidate_already_queued_or_processing'
+                ? 'An automatic or staff extraction is already queued or running for one of these items.'
+              : 'The batch could not be processed. Candidates remain available for manual review.')
+    } finally { setBusy('') }
+  }
+
+  function renderGeminiBatch() {
+    if (!geminiBatch && !geminiBatchError) return null
+    return <section className="staff-ai-suggestions staff-gemini-batch" aria-label="Gemini URL extraction results">
+      <h3>URL review suggestions</h3>
+      <p>These suggestions are not verified. Open each source and check every quote and date before creating a draft. Usage: {geminiBatch?.usageUnits ?? 0} budget units.</p>
+      {geminiBatchError && <div className="staff-inline-error" role="status">{geminiBatchError}</div>}
+      {geminiBatch?.results?.map(result => {
+        const candidate = candidates.find(item => item.candidateId === result.candidateId)
+        return <details key={result.candidateId}>
+          <summary>{candidate?.title ?? result.candidateId} · {result.retrievalStatus.replaceAll('_', ' ').toLowerCase()}</summary>
+          {result.retrievedUrl && <a href={result.retrievedUrl} target="_blank" rel="noopener noreferrer">Open retrieved page <ExternalLinkIcon /></a>}
+          <p>Evidence: {result.evidenceCheck.replaceAll('_', ' ')}. Event date: {aiDateReviewLabel(result.dates.eventDate, result.suggestion.eventDate, 'eventDate')}. Deadline: {aiDateReviewLabel(result.dates.deadline, result.suggestion.deadline, 'deadline')}.</p>
+          {renderExtractionClaims(result.suggestion)}
+        </details>
+      })}
+    </section>
   }
 
   function renderExtractionResults(candidateId: string) {
     const matches = Object.entries(extractionResults).filter(([key]) => key.startsWith(`${candidateId}:`))
     if (!matches.length) return null
-    return matches.map(([key, result]) => <details className="staff-ai-suggestions" open key={key}><summary>AI suggestions · not verified · {result.model} · {result.usageUnits ?? 0} budget units</summary>{result.state === 'ready_for_review' && result.extraction ? <><p>Evidence quote check: {result.extraction.evidenceCheck.replaceAll('_', ' ')}</p><div>{Object.entries(result.extraction.claims).map(([field, claim]) => <article key={field}><b>{field.replace(/[A-Z]/g, letter => ` ${letter.toLowerCase()}`)} · {claim.state}</b>{claim.values.map((value, index) => <p key={`${field}-${index}`}>{value.text}<q>{value.quote}</q></p>)}</article>)}</div></> : <p role="status">{extractionOutcomeCopy(result)}</p>}</details>)
+    return matches.map(([key, result]) => <details className="staff-ai-suggestions" open key={key}><summary>AI suggestions · not verified · {result.model} · {result.usageUnits ?? 0} budget units</summary>{result.state === 'ready_for_review' && result.extraction ? <><p>Evidence quote check: {result.extraction.evidenceCheck.replaceAll('_', ' ')}</p>{renderExtractionClaims(result.extraction.claims)}</> : <p role="status">{extractionOutcomeCopy(result)}</p>}</details>)
+  }
+
+  function renderStoredGeminiExtraction(candidate: Candidate) {
+    const analysis = candidate.aiExtraction
+    if (analysis) return <details className="staff-ai-suggestions" open>
+      <summary>AI suggestions · human review required · {analysis.providerId} / {analysis.modelId} · {analysis.usageUnits} budget units</summary>
+      <p>Evidence: {analysis.result.evidenceCheck.replaceAll('_', ' ')}. Event date: {aiDateReviewLabel(analysis.result.dates.eventDate, analysis.result.suggestion.eventDate, 'eventDate')}. Deadline: {aiDateReviewLabel(analysis.result.dates.deadline, analysis.result.suggestion.deadline, 'deadline')}.</p>
+      {analysis.result.retrievedUrl && <a href={analysis.result.retrievedUrl} target="_blank" rel="noopener noreferrer">Open retrieved page <ExternalLinkIcon /></a>}
+      {renderExtractionClaims(analysis.result.suggestion)}
+    </details>
+    if (candidate.aiProcessingError === 'stale_candidate') return <p className="staff-ai-queue-state" role="status">Automatic review skipped: this announcement is over 180 days old. You can still select it for a manual review.</p>
+    if (candidate.aiProcessingState === 'queued' || candidate.aiProcessingState === 'processing') return <p className="staff-ai-queue-state" role="status">AI review {candidate.aiProcessingState}. The source text will be checked before suggestions are shown.</p>
+    if (candidate.aiProcessingState === 'failed') return <p className="staff-ai-queue-state" role="status">Automatic AI review needs attention{candidate.aiProcessingError ? `: ${candidate.aiProcessingError.replaceAll('_', ' ')}` : '.'}</p>
+    return null
   }
 
   async function suggestSource(event: FormEvent<HTMLFormElement>) {
@@ -863,7 +1002,7 @@ export default function StaffConsole() {
       <div className={`staff-heading-row ${session ? '' : 'staff-heading-compact'}`}><div><h1>{currentSectionHeading.title}</h1>{session && <p>{currentSectionHeading.description}</p>}</div>
         <button className="staff-refresh" type="button" onClick={() => void load()} disabled={loading || Boolean(busy)}><Glyph>↻</Glyph> Refresh</button></div>
 
-      {error && session && <div className="staff-alert staff-alert-error" role="alert"><span aria-hidden="true">!</span><div><b>Could not load the staff workspace</b><p>{error}</p></div><button type="button" onClick={() => void load()}>Try again</button></div>}
+      {error && session && <div className="staff-alert staff-alert-error" role="alert"><span aria-hidden="true">!</span><div><b>{errorHeading}</b><p>{error}</p></div><button type="button" onClick={() => void load()}>Try again</button></div>}
       {notice && <div className="staff-alert staff-alert-success" role="status"><span aria-hidden="true">✓</span>{notice}<button type="button" aria-label="Dismiss message" onClick={() => setNotice('')}>×</button></div>}
 
       {!session && !loading && <section className="staff-signin-card" aria-labelledby="staff-signin-title">
@@ -898,9 +1037,12 @@ export default function StaffConsole() {
         {activeSection === 'staff-review' && <section id="staff-review" className="staff-section" aria-labelledby="review-title">
           <div className="staff-section-head"><div><div className="staff-eyebrow">SOURCE REVIEW</div><h2 id="review-title" tabIndex={-1}>New candidate records</h2></div><span className="staff-count">{loading ? 'Loading…' : `${candidates.length}${nextCursor ? '+' : ''} shown`}</span></div>
           <p className="staff-section-intro">Recent announcements first. Source ratings rank reliable publishers; clearly future-year notices stay visible.</p>
+          <div className="staff-url-batch-actions"><span>{selectedGeminiCandidates.length} of 10 selected</span><button type="button" className="staff-secondary-action" onClick={() => void extractSelectedUrlsWithGemini()} disabled={Boolean(busy) || selectedGeminiCandidates.length === 0}>{busy === 'gemini-url-batch' ? 'Reading approved URLs…' : 'Review selected URLs with Gemini'}</button><button type="button" className="staff-text-action" onClick={() => setSelectedGeminiCandidates([])} disabled={Boolean(busy) || !selectedGeminiCandidates.length}>Clear selection</button></div>
+          {renderGeminiBatch()}
           {olderCandidateCount > 0 && <button className="staff-load-more" type="button" onClick={() => void toggleOlderCandidates()} disabled={Boolean(busy)}>{showOlderCandidates ? 'Hide older announcements' : `Show ${olderCandidateCount} older announcements`}</button>}
-          {loading ? <div className="staff-empty" role="status">Loading the review queue…</div> : candidates.length === 0 ? <div className="staff-empty"><span className="staff-empty-icon"><CheckIcon /></span><b>The review queue is clear</b><p>New feed candidates will appear here after collection is configured.</p></div> : <div className="staff-candidate-list">{candidates.map(candidate => <article className="staff-candidate" key={candidate.candidateId}>
+          {loading ? <div className="staff-empty" role="status">Loading the review queue…</div> : candidates.length === 0 ? <div className="staff-empty"><span className="staff-empty-icon"><CheckIcon /></span><b>The review queue is clear</b><p>New source candidates will appear here after collection is configured.</p></div> : <div className="staff-candidate-list">{candidates.map(candidate => <article className="staff-candidate" key={candidate.candidateId}>
             <div className="staff-candidate-meta"><span className="staff-tag">{candidate.parserKind.toUpperCase()} · NEEDS REVIEW · SOURCE TRUST {candidate.sourceTrustRating}/5</span><time dateTime={candidate.publishedAt ?? candidate.observedAt}>{candidate.publishedAt ? `Published ${when(candidate.publishedAt)}` : `Collected ${when(candidate.observedAt)}`}</time></div>
+            <label className="staff-batch-select"><input type="checkbox" aria-label={`Select ${candidate.title} for Gemini review`} checked={selectedGeminiCandidates.includes(candidate.candidateId)} disabled={!candidate.itemUrl || Boolean(candidate.aiExtraction) || candidate.aiProcessingState === 'processing' || candidate.aiProcessingState === 'ready_for_review' || candidate.aiProcessingError === 'item_url_outside_reviewed_paths' || Boolean(busy) || (!selectedGeminiCandidates.includes(candidate.candidateId) && selectedGeminiCandidates.length >= 10)} onChange={event => setSelectedGeminiCandidates(current => event.target.checked ? [...current, candidate.candidateId] : current.filter(id => id !== candidate.candidateId))} /> Select for batch</label>
             <h3>{candidate.title}</h3><div className="staff-source-name">{candidate.sourceName}<span className="staff-source-category">{sourceCategoryLabels[candidate.sourceCategory]}</span></div>
             {candidate.sourceCategory === 'aggregator_newsletter' && <p className="staff-discovery-note">Discovery lead. Verify decision-critical details against the original organizer, publisher or funder page when available.</p>}
             {candidate.summary && <p className="staff-summary">{candidate.summary}</p>}
@@ -916,6 +1058,7 @@ export default function StaffConsole() {
             <div className="staff-review-actions"><label>Model<select value={extractionModels[candidate.candidateId] ?? ''} onChange={event => setExtractionModels(current => ({ ...current, [candidate.candidateId]: event.target.value }))}><option value="">Choose for comparison</option><option value="glm47Flash">GLM 4.7 Flash</option><option value="gemma4">Gemma 4 26B A4B</option></select></label><button className="staff-secondary-action" type="button" onClick={() => void extractCandidate(candidate)} disabled={Boolean(busy)}>{busy === `extract-${candidate.candidateId}` ? 'Reviewing…' : 'Suggest with AI'}</button><button type="button" onClick={() => void promoteCandidate(candidate)} disabled={Boolean(busy)}>{busy === candidate.candidateId ? 'Creating…' : 'Create private draft'}</button><button className="staff-secondary-action" type="button" onClick={() => void review(candidate, 'dismissed')} disabled={Boolean(busy)}>Dismiss</button><label>Duplicate of ID<input value={duplicateTargets[candidate.candidateId] ?? ''} onChange={event => setDuplicateTargets(current => ({ ...current, [candidate.candidateId]: event.target.value }))} placeholder="candidate-…" /></label><button className="staff-secondary-action" type="button" onClick={() => void review(candidate, 'duplicate')} disabled={Boolean(busy)}>Mark duplicate</button></div>
             {extractionErrors[`${candidate.candidateId}:${extractionModels[candidate.candidateId] ?? ''}`] && <div className="staff-inline-error" role="status">{extractionErrors[`${candidate.candidateId}:${extractionModels[candidate.candidateId] ?? ''}`]}</div>}
             {renderExtractionResults(candidate.candidateId)}
+            {renderStoredGeminiExtraction(candidate)}
           </article>)}</div>}
           {!loading && nextCursor && <button className="staff-load-more" type="button" onClick={() => void loadMore()} disabled={Boolean(busy)}>{busy === 'load-more' ? 'Loading…' : 'Load more candidates'}</button>}
         </section>}
@@ -970,7 +1113,7 @@ export default function StaffConsole() {
               {(source.trustState === 'suggested' || source.trustState === 'pending' || source.trustState === 'paused') && <button type="button" onClick={() => void changeSourceTrust(source, 'trusted')} disabled={Boolean(busy)}>Trust source</button>}
               {(source.trustState === 'suggested' || source.trustState === 'pending' || source.trustState === 'trusted') && <button type="button" onClick={() => void changeSourceTrust(source, source.trustState === 'trusted' ? 'paused' : 'rejected')} disabled={Boolean(busy)}>{source.trustState === 'trusted' ? 'Pause trust' : 'Reject'}</button>}
               {source.trustState === 'rejected' && <button type="button" onClick={() => void changeSourceTrust(source, 'pending')} disabled={Boolean(busy)}>Restore to review</button>}
-              {source.collectionEnabled && <button type="button" onClick={() => void runSourceCheck(source)} disabled={Boolean(busy) || !operations?.sourceCollectionEnabled} title={!operations?.sourceCollectionEnabled ? 'Resume source collection in Operations first.' : 'Runs one safe, budgeted check of this approved feed.'}>{busy === `source-check:${source.sourceId}` ? 'Checking…' : 'Check feed now'}</button>}
+              {source.collectionEnabled && <button type="button" onClick={() => void runSourceCheck(source)} disabled={Boolean(busy) || !operations?.sourceCollectionEnabled} title={!operations?.sourceCollectionEnabled ? 'Resume source collection in Operations first.' : 'Runs one safe, budgeted check of this approved source.'}>{busy === `source-check:${source.sourceId}` ? 'Checking…' : 'Check source now'}</button>}
             </div>}
             {session.role === 'administrator' && <details className="staff-source-policy"><summary>Edit source classification</summary><SourceProfileEditor sourceId={source.sourceId} sourceCategory={source.sourceCategory} sourceSpecialties={source.sourceSpecialties} profileVersion={source.sourceProfileVersion} onSaved={() => void load()} /></details>}
             {session.role === 'administrator' && source.trustState === 'trusted' && <details className="staff-source-policy"><summary>{source.collectionConfigured ? 'Edit fetch policy' : 'Configure fetch policy'}</summary><SourcePolicyEditor sourceId={source.sourceId} homepageUrl={source.homepageUrl} onSaved={() => void load()} /></details>}
@@ -1062,7 +1205,7 @@ export default function StaffConsole() {
                 <div className="staff-feature-control"><FeatureStatus label="Telegram opt-ins" enabled={operations.telegramLinkingEnabled} detail={!operations.telegramLinkingEnabled && operations.telegramLinkingConfiguredEnabled ? 'Service or retention gate is off' : 'Controls new private-chat setup; /stop remains available'} /><button type="button" onClick={() => void setTelegramLinking(!operations.telegramLinkingConfiguredEnabled)} disabled={Boolean(busy)}>{operations.telegramLinkingConfiguredEnabled ? 'Pause' : 'Resume'}</button></div>
                 <div className="staff-feature-control"><FeatureStatus label="Telegram digest delivery" enabled={operations.telegramDeliveryEnabled} detail={!operations.telegramDeliveryEnabled && operations.telegramDeliveryConfiguredEnabled ? 'Deployment, credentials, URL or retention gate is off' : `${operations.telegramDelivery.queue.queuedDigests} queued · ${operations.telegramDelivery.queue.retryDigests} retry · ${operations.telegramDelivery.queue.uncertainDigests} uncertain`} /><button type="button" onClick={() => void setTelegramDelivery(!operations.telegramDeliveryConfiguredEnabled)} disabled={Boolean(busy)}>{operations.telegramDeliveryConfiguredEnabled ? 'Pause' : 'Resume'}</button></div>
                 <div className="staff-feature-status"><div><b>Telegram queue</b><small>{operations.telegramDelivery.queue.pendingEvents} pending items · {operations.telegramDelivery.queue.blockedDigests} blocked · {operations.telegramDelivery.queue.sentToday} sent today</small></div></div>
-                <div className="staff-feature-control"><FeatureStatus label="AI extraction" enabled={operations.aiExtractionEnabled} detail={!operations.aiExtractionEnabled && operations.aiExtractionConfiguredEnabled ? 'Deployment gate or Workers AI binding is off' : 'One-off, evidence-checked suggestions; editors must review every result'} /><button type="button" onClick={() => void setAiExtraction(!operations.aiExtractionConfiguredEnabled)} disabled={Boolean(busy)}>{operations.aiExtractionConfiguredEnabled ? 'Pause' : 'Resume'}</button></div>
+                <div className="staff-feature-control"><FeatureStatus label="AI extraction" enabled={operations.aiExtractionEnabled} detail={!operations.aiExtractionEnabled && operations.aiExtractionConfiguredEnabled ? 'Deployment safety setting or provider configuration is off' : 'Evidence-checked suggestions; editors must review every result'} /><button type="button" onClick={() => void setAiExtraction(!operations.aiExtractionConfiguredEnabled)} disabled={Boolean(busy)}>{operations.aiExtractionConfiguredEnabled ? 'Pause' : 'Resume'}</button></div>
                 <FeatureStatus label="Cloudflare account metrics" enabled={false} detail="Check the Cloudflare dashboard for authoritative account usage" />
                 <p className="staff-ops-caveat">Administrators can pause or resume optional automation here. Resume also requires its deployment safety setting and usage budget. Provider-level telemetry is not connected.</p>
               </section>

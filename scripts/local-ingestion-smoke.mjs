@@ -5,6 +5,7 @@ import { resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createServer } from 'vite'
 import { getPlatformProxy } from 'wrangler'
+import { localMigrationCount } from './local-smoke-utils.mjs'
 
 const projectRoot = fileURLToPath(new URL('../', import.meta.url))
 const runtimeTemp = resolve(projectRoot, '.wrangler', 'runtime-tmp')
@@ -102,7 +103,7 @@ async function main() {
     const db = platform.env.CATALOGUE_DB
     assert.ok(db, 'local D1 binding is available')
     const migrations = await db.prepare('SELECT COUNT(*) AS count FROM d1_migrations').first()
-    assert.equal(migrations.count, 19)
+    assert.equal(migrations.count, localMigrationCount(projectRoot))
     const { collectConfiguredSource } = await vite.ssrLoadModule('/worker/ingestion/collect-source.ts')
     const { runScheduledSourceSweep } = await vite.ssrLoadModule('/worker/ingestion/scheduler.ts')
     const { handleEditorialCandidatesRequest } = await vite.ssrLoadModule('/worker/editorial/routes.ts')
@@ -120,6 +121,12 @@ async function main() {
       [blockedSourceId, 'blocked.example.org', 'rss', 'professional_association'],
       [redirectSourceId, 'redirect.example.org', 'rss', 'professional_association'],
     ]
+    // Migrations seed real review sources; keep this scheduler fixture limited
+    // to its three synthetic sources so it never attempts a real network fetch.
+    await db.batch([
+      db.prepare('UPDATE sources SET enabled = 0'),
+      db.prepare('UPDATE source_collection_policies SET enabled = 0'),
+    ])
     await db.batch([
       db.prepare(`INSERT INTO staff_access
         (staff_principal_id, identity_provider, provider_subject, role, active, created_at)

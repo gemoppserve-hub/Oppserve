@@ -27,8 +27,10 @@
 		"enabled": true
 	},
 	"vars": {
-		// AI runs only on an explicit staff request; suggestions remain editor-reviewed.
+		// AI remains gated by provider configuration and the administrator control; suggestions stay editor-reviewed.
 		"AI_EXTRACTION_ENABLED": "enabled",
+		"GEMINI_URL_CONTEXT_ENABLED": "disabled",
+		"GEMINI_URL_CONTEXT_MODEL": "gemini-3.5-flash-lite",
 		"GOOGLE_OAUTH_CLIENT_ID": "846928484969-sa4381ob1vrhft86ltbs5lrg8e7cuugt.apps.googleusercontent.com",
 		"INFERENCE_DAILY_BUDGET_UNITS": "8500",
 		"INFERENCE_PROVIDER_HARD_LIMIT_UNITS": "10000",

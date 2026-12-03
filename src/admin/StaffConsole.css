@@ -163,6 +163,19 @@
 .staff-ai-suggestions article { padding: 13px; border: 1px solid #dfe6dc; border-radius: 10px; }
 .staff-ai-suggestions article b, .staff-ai-suggestions article p { font-size: 13px; }
 .staff-ai-suggestions q { color: #4f5e53; font-size: 13px; line-height: 1.5; }
+.staff-url-batch-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin: 14px 0; padding: 13px 15px; border: 1px solid #d8e0d6; border-radius: 12px; background: #f7f8f4; color: #526359; font-size: 13px; }
+.staff-url-batch-actions span { margin-right: auto; font-weight: 600; }
+.staff-batch-select { display: flex; align-items: center; gap: 9px; width: fit-content; margin: 8px 0 4px; color: #536458; font-size: 13px; }
+.staff-batch-select input { width: 18px; height: 18px; margin: 0; accent-color: #557763; }
+.staff-url-batch-actions .staff-secondary-action, .staff-url-batch-actions .staff-text-action { min-height: 42px; padding: 0 14px; border: 1px solid #cbd7c9; border-radius: 9px; background: #fff; color: #42664d; font: 600 13px/1.3 'DM Sans', sans-serif; cursor: pointer; }
+.staff-url-batch-actions .staff-text-action { border-color: transparent; background: transparent; }
+.staff-url-batch-actions button:disabled { opacity: .5; cursor: not-allowed; }
+.staff-gemini-batch h3 { margin: 0 0 8px; color: #2f4938; font-size: 16px; }
+.staff-gemini-batch > details { margin-top: 10px; padding-top: 10px; border-top: 1px solid #dfe6dc; }
+.staff-gemini-batch > details > summary { display: block; padding: 6px 0; }
+.staff-gemini-batch > details > a { display: inline-flex; align-items: center; gap: 6px; color: #3d6749; font-size: 13px; }
+.staff-ai-queue-state { margin: 12px 0 0; padding: 10px 12px; border-radius: 9px; background: #f4f5ee; color: #536458; font-size: 13px; line-height: 1.5; }
+@media (max-width: 520px) { .staff-url-batch-actions { align-items: stretch; }.staff-url-batch-actions span { flex-basis: 100%; }.staff-url-batch-actions button { width: 100%; }.staff-batch-select { min-height: 44px; } }
 .staff-duplicate-hints { gap: 8px; padding: 14px; border-radius: 12px; }
 .staff-duplicate-hints strong { color: #615534; font-size: 13px; }
 .staff-duplicate-hints p, .staff-duplicate-hints button, .staff-existing-match { color: #534f40; font-size: 13px; line-height: 1.5; }

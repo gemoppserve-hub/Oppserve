@@ -13,7 +13,7 @@ export type SafeFetchResult =
 function contentTypeAllowed(fetchKind: SourceCollectionPolicy['fetchKind'], contentType: string): boolean {
   const mediaType = contentType.split(';', 1)[0].trim().toLowerCase()
   if (fetchKind === 'manual') return false
-  if (fetchKind === 'html') return mediaType === 'text/html' || mediaType === 'application/xhtml+xml'
+  if (fetchKind === 'html') return mediaType === 'text/html' || mediaType === 'application/xhtml+xml' || mediaType === 'application/xml' || mediaType === 'text/xml'
   if (fetchKind === 'rss') return ['application/rss+xml', 'application/atom+xml', 'application/xml', 'text/xml'].includes(mediaType)
   return ['application/feed+json', 'application/json'].includes(mediaType)
 }

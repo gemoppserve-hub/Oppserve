@@ -1,4 +1,5 @@
 import type { SourceCollectionEnv } from './collect-source.js'
+import type { GeminiUrlBatchEnv } from './gemini-url-batch-service.js'
 import { collectConfiguredSource, type SourceCollectionResult } from './collect-source.js'
 import {
   reserveSourceScan,
@@ -7,7 +8,7 @@ import {
   type SourceScanBudgetStoreEnv,
 } from './source-scan-budget.js'
 
-export interface SourceSchedulerEnv extends SourceCollectionEnv, SourceScanBudgetStoreEnv {
+export interface SourceSchedulerEnv extends SourceCollectionEnv, SourceScanBudgetStoreEnv, GeminiUrlBatchEnv {
   /** Must be explicitly set to "enabled" after source and retention gates are cleared. */
   SOURCE_COLLECTION_ENABLED?: string
   /** App-level daily cap; keep well below account-wide provider limits. */
@@ -22,7 +23,7 @@ export type SourceSweepResult =
 
 const MAX_SOURCES_PER_SWEEP = 3
 
-/** Selects only trusted, enabled, due RSS policies; active runs are left to their owner. */
+/** Selects only trusted, enabled, due feed or reviewed HTML/sitemap policies. */
 export async function listDueTrustedFeedSourceIds(
   env: SourceSchedulerEnv,
   now = new Date(),
@@ -37,7 +38,7 @@ export async function listDueTrustedFeedSourceIds(
       FROM sources s
       JOIN source_collection_policies p ON p.source_id = s.source_id
       WHERE s.enabled = 1 AND s.trust_state = 'trusted'
-        AND p.enabled = 1 AND p.fetch_kind IN ('rss', 'api')
+        AND p.enabled = 1 AND p.fetch_kind IN ('rss', 'api', 'html')
         AND (s.last_checked_at IS NULL OR
           datetime(s.last_checked_at, '+' || p.cadence_minutes || ' minutes') <= datetime(?))
         AND NOT EXISTS (

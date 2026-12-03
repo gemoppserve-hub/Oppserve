@@ -10,7 +10,12 @@ The included opportunity examples are fictional UI previews. They are not curren
 - Keeps preferences and saved opportunity IDs in the visitor's browser. No reader account is required.
 - Offers shared save counts only after a separate opt-in. The server receives a random device token and stores a keyed digest with an opportunity ID.
 - Lets authorized editors review source evidence and publish records. Administrators can add a green verification mark after checking a listing against its linked source; the mark is not an endorsement of the opportunity.
-- Keeps crawling, model inference, and Telegram delivery disabled until an operator configures and reviews those services.
+- Monitors explicitly trusted sources through RSS/Atom, JSON Feed, HTML listing pages, and sitemaps. Collection is bounded by reviewed host/path rules and robots.txt; newly discovered domains enter the administrator source-review queue.
+- Seeds a high-priority registry for ICOM, CIPEG, AIC, IIC, CRE, E-RIHS, EEF NEWS, Heritage Research Hub, AHA Calls, and the International Association of Egyptologists. ICE XIV has its own official event source entry and a disabled RSS policy prefill; an administrator still must review its terms, robots.txt, and item-page paths before enabling collection.
+- Schedules one budgeted Gemini URL Context batch of up to 10 newly discovered item URLs per 12-hour run when both the provider and administrator gates are enabled. Editors can also request a batch. The Worker fetches each page under its approved source policy, caps URL Context pages at 128 KB, keeps full text transient for exact-quote checks, validates date formats, and stores only the structured suggestions and short quotes for review. Nothing from inference is published automatically.
+- Keeps the scheduled AI backlog to at most 100 active items, skips stale announcements already hidden from editorial review, reserves the inference budget before fetching candidate pages, and defers provider rate-limit responses until the next UTC day.
+- Keeps inference behind a provider adapter so a later OpenRouter chat adapter can be added without changing candidate review or catalogue data.
+- Keeps scheduled crawling, model inference, and Telegram delivery behind operator and administrator controls. Finding an endpoint does not enable crawling or certify its terms/robots policy.
 
 ## Development
 

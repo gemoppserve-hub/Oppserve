@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { fields, type FieldId } from '../../src/domain/taxonomy.js'
 
 /** Provider-neutral suggestions only: a model cannot make editorial decisions. */
 const claimValueSchema = z.object({
@@ -24,11 +25,48 @@ const claimSchema = z.object({
   }
 })
 
+const fieldIds = fields.map(field => field.id) as [FieldId, ...FieldId[]]
+const fieldTagSchema = z.object({
+  text: z.enum(fieldIds),
+  quote: z.string().trim().min(1).max(500),
+}).strict()
+const researchFieldsClaimSchema = z.object({
+  state: z.enum(['supported', 'unknown']),
+  values: z.array(fieldTagSchema).max(fields.length),
+}).strict().superRefine((claim, context) => {
+  if (claim.state === 'supported' && claim.values.length === 0) {
+    context.addIssue({ code: 'custom', path: ['values'], message: 'A supported field classification needs at least one field' })
+  }
+  if (claim.state === 'unknown' && claim.values.length !== 0) {
+    context.addIssue({ code: 'custom', path: ['values'], message: 'An unknown field classification cannot contain a field' })
+  }
+  if (new Set(claim.values.map(value => value.text)).size !== claim.values.length) {
+    context.addIssue({ code: 'custom', path: ['values'], message: 'Research fields must be unique' })
+  }
+})
+
+const actionabilityClaimSchema = z.object({
+  state: z.enum(['supported', 'unknown']),
+  values: z.array(z.object({
+    text: z.enum(['actionable_opportunity', 'not_an_opportunity']),
+    quote: z.string().trim().min(1).max(500),
+  }).strict()).max(1),
+}).strict().superRefine((claim, context) => {
+  if (claim.state === 'supported' && claim.values.length !== 1) {
+    context.addIssue({ code: 'custom', path: ['values'], message: 'A supported actionability assessment needs one quoted value' })
+  }
+  if (claim.state === 'unknown' && claim.values.length !== 0) {
+    context.addIssue({ code: 'custom', path: ['values'], message: 'An unknown actionability assessment cannot contain a value' })
+  }
+})
+
 /** Exact keys keep provider output bounded and exclude model-supplied metadata. */
 export const extractionSuggestionSchema = z.object({
   title: claimSchema,
   organizer: claimSchema,
   opportunityType: claimSchema,
+  actionability: actionabilityClaimSchema,
+  fields: researchFieldsClaimSchema,
   summary: claimSchema,
   participationFormat: claimSchema,
   location: claimSchema,
@@ -79,7 +117,15 @@ export function bindExtractionEvidence(input: {
 
   for (const field of Object.keys(suggestion) as Array<keyof ExtractionSuggestion>) {
     const claim = suggestion[field]
-    if (!claim.values.every(value => normalizedSource.includes(normalizeEvidenceText(value.quote)))) {
+    const matchedValues = claim.values.filter(value => normalizedSource.includes(normalizeEvidenceText(value.quote)))
+    if (field === 'fields' && claim.state === 'supported') {
+      if (matchedValues.length !== claim.values.length) missingQuote = true
+      claims[field] = matchedValues.length
+        ? { state: 'supported', values: matchedValues.map(value => ({ text: value.text, quote: value.quote.trim() })) }
+        : { state: 'unknown', values: [] }
+      continue
+    }
+    if (matchedValues.length !== claim.values.length) {
       missingQuote = true
       claims[field] = { state: 'unknown', values: [] }
       continue

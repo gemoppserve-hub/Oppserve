@@ -1,5 +1,6 @@
 import { handleCatalogueRequest, handleDiscoveryRequest, type CatalogueApiEnv } from './catalogue-api.js'
 import { runScheduledSourceSweep, type SourceSchedulerEnv } from './ingestion/scheduler.js'
+import { runScheduledGeminiExtraction } from './ingestion/scheduled-gemini-extraction.js'
 import { withWorkerSecurityHeaders } from './security-headers.js'
 import type { Ai } from '@cloudflare/workers-types'
 import {
@@ -23,6 +24,9 @@ import { handleOpportunityVerificationRequest } from './identity/opportunity-ver
 type AppEnv = CatalogueApiEnv & SourceSchedulerEnv & TelegramOptInEnv & TelegramDeliveryEnv & {
   AI?: Ai
   AI_EXTRACTION_ENABLED?: string
+  GEMINI_URL_CONTEXT_ENABLED?: string
+  GEMINI_API_KEY?: string
+  GEMINI_URL_CONTEXT_MODEL?: string
   INFERENCE_DAILY_BUDGET_UNITS?: string
   INFERENCE_PROVIDER_HARD_LIMIT_UNITS?: string
   INITIAL_ADMIN_BOOTSTRAP_TOKEN?: string
@@ -58,11 +62,11 @@ export default {
     if (url.pathname === '/api/admin/operations' || url.pathname.startsWith('/api/admin/operations/')) {
       return withWorkerSecurityHeaders(await handleAdminOperationsRequest(request, env, ctx.access))
     }
-    if (url.pathname === '/api/editorial/session' || url.pathname === '/api/editorial/candidates' ||
+    if (url.pathname === '/api/editorial/session' || url.pathname === '/api/editorial/candidates' || url.pathname === '/api/editorial/extract-url-batch' ||
       url.pathname === '/api/editorial/drafts' || url.pathname.startsWith('/api/editorial/drafts/') || url.pathname.startsWith('/api/editorial/candidates/')) {
       return withWorkerSecurityHeaders(await handleEditorialCandidatesRequest(request, env, ctx.access))
     }
-    if (url.pathname.startsWith('/api/editorial/sources/') && url.pathname.endsWith('/policy')) {
+    if (url.pathname.startsWith('/api/editorial/sources/') && (url.pathname.endsWith('/policy') || url.pathname.endsWith('/discover-policy'))) {
       return withWorkerSecurityHeaders(await handleSourcePolicyRequest(request, env, ctx.access))
     }
     if (url.pathname.startsWith('/api/editorial/sources/') && url.pathname.endsWith('/collect')) {
@@ -77,6 +81,7 @@ export default {
   async scheduled(_controller, env: AppEnv) {
     await cleanupExpiredTelegramLinkChallenges(env)
     await runScheduledSourceSweep(env)
+    await runScheduledGeminiExtraction(env)
     await runScheduledTelegramDigests(env)
   },
 } satisfies ExportedHandler<AppEnv>;

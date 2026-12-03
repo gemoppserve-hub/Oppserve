@@ -24,6 +24,15 @@ export type CandidateReviewRow = {
   sourceTrustRating: number
   observedAt: string
   createdAt: string
+  aiExtraction: {
+    providerId: string
+    modelId: string
+    usageUnits: number
+    updatedAt: string
+    result: Record<string, unknown>
+  } | null
+  aiProcessingState: 'queued' | 'processing' | 'ready_for_review' | 'failed' | null
+  aiProcessingError: string | null
   possibleDuplicates: Array<{
     candidateId: string; sourceName: string; observedAt: string; matchReason: 'exact_title' | 'exact_item_url'
     existingOpportunity?: { opportunityId: string; title: string; editorialState: 'draft' | 'in_review' | 'published' }
@@ -184,25 +193,37 @@ export async function listSourceCandidatesForReview(
     const olderCutoff = new Date(Date.parse(now) - 180 * 86_400_000).toISOString().slice(0, 10)
     const futureYears = Array.from({ length: 6 }, (_, index) => String(Number(now.slice(0, 4)) + index + 1))
     const futureYearSql = futureYears.map(() => "instr(COALESCE(c.title, '') || ' ' || COALESCE(c.summary, '') || ' ' || c.excerpt, ?) > 0").join(' OR ')
+    const futureDeadlineSql = "COALESCE(json_extract(ai.result_json, '$.dates.deadline') = 'iso_date' AND date(json_extract(ai.result_json, '$.suggestion.deadline.values[0].text')) >= date(?), 0)"
+    const futureEventSql = "COALESCE(json_extract(ai.result_json, '$.dates.eventDate') = 'iso_date' AND date(json_extract(ai.result_json, '$.suggestion.eventDate.values[0].text')) >= date(?), 0)"
+    const pastDeadlineSql = "COALESCE(json_extract(ai.result_json, '$.dates.deadline') = 'iso_date' AND date(json_extract(ai.result_json, '$.suggestion.deadline.values[0].text')) < date(?), 0)"
+    const pastEventSql = "COALESCE(json_extract(ai.result_json, '$.dates.eventDate') = 'iso_date' AND date(json_extract(ai.result_json, '$.suggestion.eventDate.values[0].text')) < date(?), 0)"
+    const staleDateSql = `(${pastDeadlineSql} OR (${pastEventSql} AND NOT ${futureDeadlineSql}))`
+    const freshCandidateSql = `(date(COALESCE(c.published_at, c.observed_at)) >= date(?) OR (${futureYearSql}) OR ${futureDeadlineSql} OR ${futureEventSql}) AND NOT ${staleDateSql}`
+    const freshnessBindings = [olderCutoff, ...futureYears, now.slice(0, 10), now.slice(0, 10), now.slice(0, 10), now.slice(0, 10), now.slice(0, 10)]
     const olderCount = input.includeOlder ? 0 : (await env.CATALOGUE_DB.prepare(`
-      SELECT count(*) AS count FROM source_candidates c JOIN sources s ON s.source_id = c.source_id
-      WHERE c.review_state = 'needs_review' AND c.published_at IS NOT NULL AND date(c.published_at) < date(?)
-        AND NOT (${futureYearSql})
-    `).bind(olderCutoff, ...futureYears).first<{ count: number }>())?.count ?? 0
-    const freshnessClause = input.includeOlder ? '' : `AND (c.published_at IS NULL OR date(c.published_at) >= date(?) OR (${futureYearSql}))`
-    const freshnessBindings = input.includeOlder ? [] : [olderCutoff, ...futureYears]
+      SELECT count(*) AS count FROM source_candidates c
+      JOIN sources s ON s.source_id = c.source_id
+      LEFT JOIN source_candidate_ai_jobs ai ON ai.candidate_id = c.candidate_id
+      WHERE c.review_state = 'needs_review' AND NOT (${freshCandidateSql})
+    `).bind(...freshnessBindings).first<{ count: number }>())?.count ?? 0
+    const freshnessClause = input.includeOlder ? '' : `AND (${freshCandidateSql})`
+    const queueFreshnessBindings = input.includeOlder ? [] : freshnessBindings
     const result = await env.CATALOGUE_DB.prepare(`
       SELECT c.candidate_id, c.source_id, s.name AS source_name, s.source_category, s.trust_rating,
         c.source_page_url, c.item_url, c.title, c.summary, c.excerpt,
-        c.parser_kind, c.published_at, c.observed_at, c.created_at
+        c.parser_kind, c.published_at, c.observed_at, c.created_at,
+        ai.state AS ai_state, ai.provider_id AS ai_provider_id, ai.model_id AS ai_model_id,
+        ai.result_json AS ai_result_json, ai.usage_units AS ai_usage_units,
+        ai.updated_at AS ai_updated_at, ai.last_error AS ai_last_error
       FROM source_candidates c
       JOIN sources s ON s.source_id = c.source_id
+      LEFT JOIN source_candidate_ai_jobs ai ON ai.candidate_id = c.candidate_id
       WHERE c.review_state = 'needs_review'
         ${freshnessClause}
         AND (? IS NULL OR s.trust_rating < ? OR (s.trust_rating = ? AND (c.observed_at < ? OR (c.observed_at = ? AND c.candidate_id < ?))))
       ORDER BY s.trust_rating DESC, c.observed_at DESC, c.candidate_id DESC
       LIMIT ?
-    `).bind(...freshnessBindings, value?.trustRating ?? null, value?.trustRating ?? null, value?.trustRating ?? null,
+    `).bind(...queueFreshnessBindings, value?.trustRating ?? null, value?.trustRating ?? null, value?.trustRating ?? null,
       value?.observedAt ?? null, value?.observedAt ?? null, value?.candidateId ?? null, limit + 1)
       .all<{
         candidate_id: string
@@ -219,6 +240,13 @@ export async function listSourceCandidatesForReview(
         published_at: string | null
         observed_at: string
         created_at: string
+        ai_state: CandidateReviewRow['aiProcessingState']
+        ai_provider_id: string | null
+        ai_model_id: string | null
+        ai_result_json: string | null
+        ai_usage_units: number | null
+        ai_updated_at: string | null
+        ai_last_error: string | null
       }>()
     const rows = result.results ?? []
     const hasMore = rows.length > limit
@@ -237,6 +265,9 @@ export async function listSourceCandidatesForReview(
       publishedAt: row.published_at,
       observedAt: row.observed_at,
       createdAt: row.created_at,
+      aiExtraction: parseCandidateAiExtraction(row),
+      aiProcessingState: row.ai_state,
+      aiProcessingError: row.ai_last_error,
       possibleDuplicates: [] as CandidateReviewRow['possibleDuplicates'],
       possibleOpportunityMatches: [] as CandidateReviewRow['possibleOpportunityMatches'],
     }))
@@ -346,6 +377,21 @@ export async function listSourceCandidatesForReview(
   }
 }
 
+function parseCandidateAiExtraction(row: {
+  ai_provider_id: string | null
+  ai_model_id: string | null
+  ai_usage_units: number | null
+  ai_updated_at: string | null
+  ai_result_json: string | null
+}): CandidateReviewRow['aiExtraction'] {
+  if (!row.ai_provider_id || !row.ai_model_id || row.ai_usage_units === null || !row.ai_updated_at || !row.ai_result_json) return null
+  try {
+    const result = JSON.parse(row.ai_result_json) as unknown
+    if (typeof result !== 'object' || result === null || Array.isArray(result)) return null
+    return { providerId: row.ai_provider_id, modelId: row.ai_model_id, usageUnits: row.ai_usage_units, updatedAt: row.ai_updated_at, result: result as Record<string, unknown> }
+  } catch { return null }
+}
+
 /** Review actions require an active editor/admin principal and leave a minimal audit event. */
 export async function reviewSourceCandidate(
   env: CandidateReviewEnv,
@@ -395,7 +441,11 @@ export async function reviewSourceCandidate(
           event_id, actor_staff_principal_id, action, target_type, target_id, details_json, occurred_at
         )
         SELECT ?, ?, ?, 'source_candidate', ?, json_object('review_state', ?, 'duplicate_of', ?), ?
-        WHERE changes() = 1
+        WHERE EXISTS (
+          SELECT 1 FROM source_candidates
+          WHERE candidate_id = ? AND review_state = ? AND reviewed_by = ?
+            AND reviewed_at = ? AND duplicate_of IS ?
+        )
       `).bind(
         eventId,
         reviewerId.data,
@@ -404,6 +454,11 @@ export async function reviewSourceCandidate(
         input.decision,
         duplicateId,
         input.reviewedAt,
+        candidateId.data,
+        input.decision,
+        reviewerId.data,
+        input.reviewedAt,
+        duplicateId,
       ),
     ])
     if (results[0].meta.changes !== 1) return { ok: false, reason: 'candidate_not_reviewable_or_unauthorized' }

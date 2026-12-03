@@ -5,6 +5,7 @@ import { resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createServer } from 'vite'
 import { getPlatformProxy } from 'wrangler'
+import { localMigrationCount } from './local-smoke-utils.mjs'
 
 const projectRoot = fileURLToPath(new URL('../', import.meta.url))
 const runtimeTemp = resolve(projectRoot, '.wrangler', 'runtime-tmp')
@@ -22,6 +23,8 @@ function suggestion({ quote = '12 March 2027', text = '2027-03-12' } = {}) {
     title: { state: 'supported', values: [{ text: 'Local symposium', quote: 'LOCAL FIXTURE ONLY.' }] },
     organizer: unknown,
     opportunityType: unknown,
+    actionability: { state: 'unknown', values: [] },
+    fields: { state: 'unknown', values: [] },
     summary: unknown,
     participationFormat: unknown,
     location: unknown,
@@ -59,7 +62,7 @@ async function main() {
     const { reserveInferenceBudget, settleInferenceReservation } = await vite.ssrLoadModule('/worker/ingestion/inference-budget-store.ts')
     const db = platform.env.CATALOGUE_DB
     assert.ok(db, 'local D1 binding is available')
-    assert.equal((await db.prepare('SELECT COUNT(*) AS count FROM d1_migrations').first()).count, 19)
+    assert.equal((await db.prepare('SELECT COUNT(*) AS count FROM d1_migrations').first()).count, localMigrationCount(projectRoot))
     const env = { CATALOGUE_DB: db }
     const provider = {
       estimateMaximumUnits: () => 100,
