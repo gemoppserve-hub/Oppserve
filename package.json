@@ -1,0 +1,48 @@
+{
+	"name": "oppserve",
+	"private": true,
+	"version": "0.0.0",
+	"type": "module",
+	"scripts": {
+		"dev": "vite",
+		"dev:d1": "node scripts/run-local-runtime.mjs vite --mode local-d1",
+		"dev:ui": "vite --config vite.ui-preview.config.ts",
+		"db:migrate:local": "node scripts/run-local-runtime.mjs wrangler d1 migrations apply oppserve-local --local --persist-to .wrangler/local-d1 --config wrangler.local.jsonc",
+		"db:fixture:local": "node scripts/local-d1-fixture.mjs seed",
+		"db:fixture:local:clear": "node scripts/local-d1-fixture.mjs clear",
+		"smoke:editorial:local": "node scripts/local-editorial-smoke.mjs",
+		"smoke:ingestion:local": "node scripts/local-ingestion-smoke.mjs",
+		"smoke:ai:local": "node scripts/local-ai-smoke.mjs",
+		"smoke:telegram:local": "node scripts/local-telegram-smoke.mjs",
+		"smoke:operations:local": "node scripts/local-operations-smoke.mjs",
+		"smoke:interest-verification:local": "node scripts/local-interest-verification-smoke.mjs",
+		"build": "tsc -b && vite build",
+		"lint": "oxlint",
+		"preview": "npm run build && vite preview",
+		"deploy": "npm run build && wrangler deploy --config wrangler.worker.jsonc",
+		"deploy:pages": "npm run build && node scripts/prepare-pages-build.mjs && wrangler pages deploy dist/client --config wrangler.jsonc",
+		"cf-typegen": "wrangler types --config wrangler.worker.jsonc"
+	},
+	"dependencies": {
+		"fast-xml-parser": "5.12.1",
+		"jose": "^6.2.19",
+		"react": "^19.3.1",
+		"react-dom": "^19.3.1",
+		"zod": "^4.6.7"
+	},
+	"devDependencies": {
+		"@cloudflare/vite-plugin": "^1.70.2",
+		"@cloudflare/workers-types": "^5.20261129.1",
+		"@types/node": "^26.6.6",
+		"@types/react": "^19.3.0",
+		"@types/react-dom": "^19.3.0",
+		"@vitejs/plugin-react": "^6.3.0",
+		"oxlint": "^1.94.0",
+		"typescript": "~7.0.2",
+		"vite": "^8.4.0",
+		"wrangler": "^4.170.0"
+	},
+	"overrides": {
+		"ws": "8.23.0"
+	}
+}

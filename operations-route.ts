@@ -1,0 +1,444 @@
+import { configuredStaffIdentityVerifier, type AccessIdentityContext } from './cloudflare-access.js'
+import { authorizeStaffRequest } from './staff-access.js'
+import { z } from 'zod'
+import type { Ai } from '@cloudflare/workers-types'
+
+export interface OperationsRouteEnv {
+  CATALOGUE_DB?: D1Database
+  GOOGLE_OAUTH_CLIENT_ID?: string
+  STAFF_IDENTITY_HMAC_KEY?: string
+  SOURCE_COLLECTION_ENABLED?: string
+  SOURCE_SCAN_DAILY_BUDGET?: string
+  SHARED_INTEREST_DAILY_MARK_BUDGET?: string
+  TELEGRAM_ALERTS_ENABLED?: string
+  TELEGRAM_RETENTION_POLICY_VERSION?: string
+  TELEGRAM_BOT_TOKEN?: string
+  TELEGRAM_ENCRYPTION_KEY_V1?: string
+  TELEGRAM_LOOKUP_KEY_V1?: string
+  PUBLIC_APP_URL?: string
+  TELEGRAM_DELIVERY_DAILY_BUDGET?: string
+  TELEGRAM_LINK_DAILY_BUDGET?: string
+  TELEGRAM_LINK_ACTIVE_CHALLENGE_CAP?: string
+  AI_EXTRACTION_ENABLED?: string
+  AI?: Ai
+}
+
+const headers = { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' }
+
+function json(body: unknown, status = 200): Response {
+  return Response.json(body, { status, headers })
+}
+
+function readScanBudget(value: string | undefined): number {
+  if (value === undefined) return 12
+  const parsed = Number(value)
+  return Number.isInteger(parsed) && parsed >= 1 && parsed <= 10_000 ? parsed : 12
+}
+
+function readSharedInterestBudget(value: string | undefined): number {
+  if (value === undefined) return 1_000
+  const parsed = Number(value)
+  return Number.isInteger(parsed) && parsed >= 10 && parsed <= 10_000 ? parsed : 1_000
+}
+
+function readDeliveryBudget(value: string | undefined): number {
+  if (value === undefined) return 30
+  const parsed = Number(value)
+  return Number.isInteger(parsed) && parsed >= 1 && parsed <= 10_000 ? parsed : 30
+}
+
+function readLinkBudget(value: string | undefined): number {
+  if (value === undefined) return 50
+  const parsed = Number(value)
+  return Number.isInteger(parsed) && parsed >= 2 && parsed <= 10_000 ? parsed : 50
+}
+
+function readActiveChallengeCap(value: string | undefined): number {
+  if (value === undefined) return 12
+  const parsed = Number(value)
+  return Number.isInteger(parsed) && parsed >= 1 && parsed <= 1_000 ? parsed : 12
+}
+
+function resourceMode(percent: number): 'normal' | 'notice' | 'protect' | 'cooldown' | 'core_only' {
+  return percent >= 95 ? 'core_only'
+    : percent >= 85 ? 'cooldown'
+      : percent >= 70 ? 'protect'
+        : percent >= 50 ? 'notice' : 'normal'
+}
+
+function usage(used: number, reserved: number, budget: number, now = new Date()) {
+  const total = used + reserved
+  const percent = budget > 0 ? Math.min(100, Math.round(total / budget * 100)) : 0
+  const utcDayStart = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate())
+  const elapsedMs = Math.max(60 * 60 * 1_000, now.getTime() - utcDayStart)
+  const projectedTotal = total === 0 ? 0 : Math.ceil(total * 24 * 60 * 60 * 1_000 / elapsedMs)
+  const projectedPercent = budget > 0 ? Math.round(projectedTotal / budget * 100) : 0
+  return {
+    used, reserved, total, budget, percent, mode: resourceMode(percent),
+    projectedTotal, projectedPercent, projectedMode: resourceMode(projectedPercent),
+  }
+}
+
+async function readJson(request: Request): Promise<unknown | null> {
+  if (!request.headers.get('content-type')?.toLowerCase().startsWith('application/json')) return null
+  const contentLength = Number(request.headers.get('content-length'))
+  if (Number.isFinite(contentLength) && contentLength > 1_024) return null
+  if (!request.body) return null
+  const reader = request.body.getReader()
+  const chunks: Uint8Array[] = []
+  let size = 0
+  try {
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) break
+      if (!value) continue
+      size += value.byteLength
+      if (size > 1_024) { await reader.cancel(); return null }
+      chunks.push(value)
+    }
+    const bytes = new Uint8Array(size)
+    let offset = 0
+    for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength }
+    return JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(bytes)) as unknown
+  } catch { return null }
+}
+
+function sameOrigin(request: Request): boolean {
+  return request.headers.get('origin') === new URL(request.url).origin
+}
+
+/** Admin-only aggregate service status. These are project meters, not provider account metrics. */
+export async function handleAdminOperationsRequest(
+  request: Request,
+  env: OperationsRouteEnv,
+  access: AccessIdentityContext | undefined,
+): Promise<Response> {
+  const url = new URL(request.url)
+  const featureKey = url.pathname === '/api/admin/operations/source-collection' ? 'source_collection'
+    : url.pathname === '/api/admin/operations/telegram-linking' ? 'telegram_linking'
+      : url.pathname === '/api/admin/operations/telegram-delivery' ? 'telegram_delivery'
+        : url.pathname === '/api/admin/operations/ai-extraction' ? 'ai_extraction' : null
+  const controlAction = featureKey === 'source_collection' ? 'source_collection_control_changed'
+    : featureKey === 'telegram_linking' ? 'telegram_linking_control_changed'
+      : featureKey === 'telegram_delivery' ? 'telegram_delivery_control_changed' : 'ai_extraction_control_changed'
+  const controlLabel = featureKey === 'source_collection' ? 'Source collection'
+    : featureKey === 'telegram_linking' ? 'Telegram opt-ins'
+      : featureKey === 'telegram_delivery' ? 'Telegram delivery' : 'AI extraction'
+  const isFeatureControl = featureKey !== null
+  if (isFeatureControl && request.method === 'PUT') {
+    if (!sameOrigin(request)) return json({ error: 'invalid_request' }, 400)
+    const payload = await readJson(request)
+    const parsed = z.object({ enabled: z.boolean() }).strict().safeParse(payload)
+    if (!parsed.success) return json({ error: 'invalid_request' }, 400)
+    const auth = await authorizeStaffRequest(request, env, configuredStaffIdentityVerifier(access, env), 'operations.control')
+    if (!auth.ok) {
+      const status = auth.reason === 'unauthenticated' ? 401 : auth.reason === 'forbidden' ? 403 : 503
+      return json({ error: auth.reason === 'unauthenticated' ? 'authentication_required' : auth.reason }, status)
+    }
+    if (!env.CATALOGUE_DB) return json({ error: 'service_unavailable' }, 503)
+    const now = new Date().toISOString()
+    const eventId = crypto.randomUUID()
+    try {
+      const results = await env.CATALOGUE_DB.batch([
+        env.CATALOGUE_DB.prepare(`
+          INSERT INTO operational_feature_controls (feature_key, enabled, updated_by, updated_at)
+          VALUES (?, ?, ?, ?)
+          ON CONFLICT(feature_key) DO UPDATE SET
+            enabled = excluded.enabled, updated_by = excluded.updated_by, updated_at = excluded.updated_at
+        `).bind(featureKey, Number(parsed.data.enabled), auth.principalId, now),
+        env.CATALOGUE_DB.prepare(`
+          INSERT INTO administrative_audit (event_id, actor_staff_principal_id, action, target_type, target_id, details_json, occurred_at)
+          VALUES (?, ?, ?, 'feature_control', ?, json_object('enabled', ?), ?)
+        `).bind(eventId, auth.principalId, controlAction, featureKey, Number(parsed.data.enabled), now),
+      ])
+      if (results[0].meta.changes !== 1 || results[1].meta.changes !== 1) return json({ error: 'database_error' }, 500)
+      const telegramConfigured = env.TELEGRAM_ALERTS_ENABLED === 'enabled' &&
+        typeof env.TELEGRAM_RETENTION_POLICY_VERSION === 'string' && /^[a-zA-Z0-9._-]{1,80}$/.test(env.TELEGRAM_RETENTION_POLICY_VERSION)
+      const masterGateEnabled = featureKey === 'source_collection' ? env.SOURCE_COLLECTION_ENABLED === 'enabled'
+        : featureKey === 'telegram_linking' ? telegramConfigured
+          : featureKey === 'ai_extraction' ? env.AI_EXTRACTION_ENABLED === 'enabled' && Boolean(env.AI)
+            : telegramConfigured && typeof env.TELEGRAM_BOT_TOKEN === 'string' && env.TELEGRAM_BOT_TOKEN.length >= 10 &&
+            env.TELEGRAM_BOT_TOKEN.length <= 256 && env.TELEGRAM_BOT_TOKEN.includes(':') && /^[A-Za-z0-9:_-]+$/.test(env.TELEGRAM_BOT_TOKEN) &&
+            typeof env.TELEGRAM_ENCRYPTION_KEY_V1 === 'string' && typeof env.TELEGRAM_LOOKUP_KEY_V1 === 'string' &&
+            typeof env.PUBLIC_APP_URL === 'string' && (() => {
+              try { const appUrl = new URL(env.PUBLIC_APP_URL); return appUrl.protocol === 'https:' && !appUrl.username && !appUrl.password && !appUrl.search && !appUrl.hash }
+              catch { return false }
+            })()
+      return json({ feature: controlLabel, configuredEnabled: parsed.data.enabled, enabled: parsed.data.enabled && masterGateEnabled })
+    } catch { return json({ error: 'database_error' }, 500) }
+  }
+  if (isFeatureControl) return json({ error: 'method_not_allowed' }, 405)
+  if (url.pathname !== '/api/admin/operations') return json({ error: 'not_found' }, 404)
+  if (request.method !== 'GET') return json({ error: 'method_not_allowed' }, 405)
+  const auth = await authorizeStaffRequest(request, env, configuredStaffIdentityVerifier(access, env), 'operations.view')
+  if (!auth.ok) {
+    const status = auth.reason === 'unauthenticated' ? 401 : auth.reason === 'forbidden' ? 403 : 503
+    return json({ error: auth.reason === 'unauthenticated' ? 'authentication_required' : auth.reason }, status)
+  }
+  if (!env.CATALOGUE_DB) return json({ error: 'service_unavailable' }, 503)
+
+  const now = new Date()
+  const nowIso = now.toISOString()
+  const today = nowIso.slice(0, 10)
+  const dayStart = `${today}T00:00:00.000Z`
+  const scanBudget = readScanBudget(env.SOURCE_SCAN_DAILY_BUDGET)
+  const sharedInterestBudget = readSharedInterestBudget(env.SHARED_INTEREST_DAILY_MARK_BUDGET)
+
+  try {
+    const activitySince = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000).toISOString()
+    const [summaryResult, scanResult, aiResult, runResult, sourcesResult, controlResult, telegramControlResult, deliveryControlResult, aiControlResult, deliveryResult, linkBudgetResult, interestBudgetResult, activityResult] = await env.CATALOGUE_DB.batch([
+      env.CATALOGUE_DB.prepare(`
+        SELECT
+          (SELECT COUNT(*) FROM sources WHERE trust_state = 'trusted' AND enabled = 1) AS trusted_enabled_sources,
+          (SELECT COUNT(*) FROM sources WHERE trust_state NOT IN ('rejected')) AS tracked_sources,
+          (SELECT COUNT(*) FROM sources s JOIN source_collection_policies p ON p.source_id = s.source_id
+            WHERE s.trust_state = 'trusted' AND s.enabled = 1 AND p.enabled = 1
+              AND (s.last_checked_at IS NULL OR datetime(s.last_checked_at) <= datetime(?, '-' || p.cadence_minutes || ' minutes'))
+          ) AS overdue_sources,
+          (SELECT COUNT(*) FROM source_candidates WHERE review_state = 'needs_review') AS pending_candidates,
+          (SELECT COUNT(*) FROM opportunities WHERE editorial_state = 'published') AS published_opportunities,
+          (SELECT COUNT(*) FROM opportunities WHERE editorial_state IN ('draft', 'in_review')) AS unpublished_opportunities
+      `).bind(nowIso),
+      env.CATALOGUE_DB.prepare(`
+        SELECT daily_budget_scans, used_scans, reserved_scans, updated_at
+        FROM source_scan_budget_windows WHERE window_start = ? LIMIT 1
+      `).bind(today),
+      env.CATALOGUE_DB.prepare(`
+        SELECT daily_budget_units, used_units, reserved_units, updated_at
+        FROM resource_budget_windows WHERE window_start = ? LIMIT 1
+      `).bind(today),
+      env.CATALOGUE_DB.prepare(`
+        SELECT COUNT(*) AS total,
+          SUM(CASE WHEN state = 'succeeded' THEN 1 ELSE 0 END) AS succeeded,
+          SUM(CASE WHEN state = 'blocked' THEN 1 ELSE 0 END) AS blocked,
+          SUM(CASE WHEN state = 'failed' THEN 1 ELSE 0 END) AS failed,
+          SUM(CASE WHEN state = 'running' THEN 1 ELSE 0 END) AS running
+        FROM source_fetch_runs WHERE started_at >= ?
+      `).bind(dayStart),
+      env.CATALOGUE_DB.prepare(`
+        SELECT s.source_id, s.name, s.trust_state, s.enabled AS source_enabled,
+          s.last_checked_at, p.enabled AS collection_enabled, p.cadence_minutes,
+          (SELECT r.state FROM source_fetch_runs r WHERE r.source_id = s.source_id ORDER BY r.started_at DESC LIMIT 1) AS latest_run_state,
+          (SELECT r.failure_code FROM source_fetch_runs r WHERE r.source_id = s.source_id ORDER BY r.started_at DESC LIMIT 1) AS latest_failure_code,
+          (SELECT r.finished_at FROM source_fetch_runs r WHERE r.source_id = s.source_id ORDER BY r.started_at DESC LIMIT 1) AS latest_run_at
+        FROM sources s LEFT JOIN source_collection_policies p ON p.source_id = s.source_id
+        WHERE s.trust_state != 'rejected'
+        ORDER BY CASE WHEN s.enabled = 1 AND p.enabled = 1 THEN 0 ELSE 1 END,
+          s.last_checked_at IS NULL DESC, s.last_checked_at ASC, s.name ASC
+        LIMIT 50
+      `),
+      env.CATALOGUE_DB.prepare(`
+        SELECT enabled FROM operational_feature_controls WHERE feature_key = 'source_collection' LIMIT 1
+      `),
+      env.CATALOGUE_DB.prepare(`
+        SELECT enabled FROM operational_feature_controls WHERE feature_key = 'telegram_linking' LIMIT 1
+      `),
+      env.CATALOGUE_DB.prepare(`
+        SELECT enabled FROM operational_feature_controls WHERE feature_key = 'telegram_delivery' LIMIT 1
+      `),
+      env.CATALOGUE_DB.prepare(`
+        SELECT enabled FROM operational_feature_controls WHERE feature_key = 'ai_extraction' LIMIT 1
+      `),
+      env.CATALOGUE_DB.prepare(`
+        SELECT
+          (SELECT COUNT(*) FROM telegram_alert_events WHERE state = 'pending') AS pending_events,
+          (SELECT COUNT(*) FROM telegram_digest_jobs WHERE state = 'queued') AS queued_digests,
+          (SELECT COUNT(*) FROM telegram_digest_jobs WHERE state = 'retry') AS retry_digests,
+          (SELECT COUNT(*) FROM telegram_digest_jobs WHERE state = 'uncertain') AS uncertain_digests,
+          (SELECT COUNT(*) FROM telegram_digest_jobs WHERE state = 'blocked') AS blocked_digests,
+          (SELECT COUNT(*) FROM telegram_digest_jobs WHERE state = 'sent' AND sent_at >= ?) AS sent_today,
+          (SELECT used_messages FROM telegram_delivery_budget_windows WHERE window_start = ? LIMIT 1) AS used_messages,
+          (SELECT reserved_messages FROM telegram_delivery_budget_windows WHERE window_start = ? LIMIT 1) AS reserved_messages,
+          (SELECT daily_budget_messages FROM telegram_delivery_budget_windows WHERE window_start = ? LIMIT 1) AS daily_budget_messages
+      `).bind(dayStart, today, today, today),
+      env.CATALOGUE_DB.prepare(`
+        SELECT
+          (SELECT daily_budget_links FROM telegram_link_budget_windows WHERE window_start = ? LIMIT 1) AS daily_budget_links,
+          (SELECT used_links FROM telegram_link_budget_windows WHERE window_start = ? LIMIT 1) AS used_links,
+          (SELECT active_link_cap FROM telegram_link_budget_windows WHERE window_start = ? LIMIT 1) AS active_link_cap,
+          (SELECT COUNT(*) FROM telegram_link_challenges WHERE expires_at > ?) AS active_links
+      `).bind(today, today, today, nowIso),
+      env.CATALOGUE_DB.prepare(`
+        SELECT daily_budget_marks, used_marks, updated_at
+        FROM opportunity_interest_budget WHERE singleton = 1 AND utc_day = ? LIMIT 1
+      `).bind(today),
+      env.CATALOGUE_DB.prepare(`
+        SELECT
+          COUNT(*) AS total,
+          SUM(CASE WHEN action = 'opportunity_published' THEN 1 ELSE 0 END) AS published,
+          SUM(CASE WHEN action = 'opportunity_archived' THEN 1 ELSE 0 END) AS archived,
+          SUM(CASE WHEN action = 'opportunity_reopened_for_review' THEN 1 ELSE 0 END) AS reopened_for_review,
+          SUM(CASE WHEN action = 'editorial_draft_saved' THEN 1 ELSE 0 END) AS drafts_saved,
+          SUM(CASE WHEN action IN ('candidate_dismissed', 'candidate_marked_duplicate', 'candidate_promoted_to_draft') THEN 1 ELSE 0 END) AS candidate_reviews,
+          SUM(CASE WHEN action IN ('source_suggested', 'source_trust_changed', 'source_collection_policy_changed') THEN 1 ELSE 0 END) AS source_changes,
+          SUM(CASE WHEN action = 'source_collection_manually_triggered' THEN 1 ELSE 0 END) AS manual_source_checks,
+          SUM(CASE WHEN action IN ('staff_access_upserted', 'staff_access_updated') THEN 1 ELSE 0 END) AS staff_changes,
+          SUM(CASE WHEN action IN ('source_collection_control_changed', 'telegram_linking_control_changed', 'telegram_delivery_control_changed', 'ai_extraction_control_changed') THEN 1 ELSE 0 END) AS control_changes
+        FROM administrative_audit WHERE occurred_at >= ?
+      `).bind(activitySince),
+    ])
+
+    const summary = summaryResult.results?.[0] as {
+      trusted_enabled_sources: number
+      tracked_sources: number
+      overdue_sources: number
+      pending_candidates: number
+      published_opportunities: number
+      unpublished_opportunities: number
+    } | undefined
+    const scan = scanResult.results?.[0] as {
+      daily_budget_scans: number
+      used_scans: number
+      reserved_scans: number
+      updated_at: string
+    } | undefined
+    const ai = aiResult.results?.[0] as {
+      daily_budget_units: number
+      used_units: number
+      reserved_units: number
+      updated_at: string
+    } | undefined
+    const runs = runResult.results?.[0] as {
+      total: number
+      succeeded: number | null
+      blocked: number | null
+      failed: number | null
+      running: number | null
+    } | undefined
+    const control = controlResult.results?.[0] as { enabled: number } | undefined
+    const telegramControl = telegramControlResult.results?.[0] as { enabled: number } | undefined
+    const deliveryControl = deliveryControlResult.results?.[0] as { enabled: number } | undefined
+    const aiControl = aiControlResult.results?.[0] as { enabled: number } | undefined
+    const delivery = deliveryResult.results?.[0] as {
+      pending_events: number; queued_digests: number; retry_digests: number; uncertain_digests: number
+      blocked_digests: number; sent_today: number; used_messages: number | null
+      reserved_messages: number | null; daily_budget_messages: number | null
+    } | undefined
+    const linkBudget = linkBudgetResult.results?.[0] as {
+      daily_budget_links: number | null
+      used_links: number | null
+      active_link_cap: number | null
+      active_links: number
+    } | undefined
+    const interestBudget = interestBudgetResult.results?.[0] as {
+      daily_budget_marks: number
+      used_marks: number
+      updated_at: string
+    } | undefined
+    const activity = activityResult.results?.[0] as {
+      total: number; published: number | null; archived: number | null; reopened_for_review: number | null
+      drafts_saved: number | null; candidate_reviews: number | null
+      source_changes: number | null; manual_source_checks: number | null; staff_changes: number | null; control_changes: number | null
+    } | undefined
+    if (!summary || !runs || !activity) return json({ error: 'database_error' }, 500)
+
+    return json({
+      asOf: nowIso,
+      windowStartUtc: today,
+      sourceCollectionConfiguredEnabled: control?.enabled === 1,
+      sourceCollectionEnabled: control?.enabled === 1 && env.SOURCE_COLLECTION_ENABLED === 'enabled',
+      telegramLinkingConfiguredEnabled: telegramControl?.enabled === 1,
+      telegramLinkingEnabled: telegramControl?.enabled === 1 && env.TELEGRAM_ALERTS_ENABLED === 'enabled' &&
+        typeof env.TELEGRAM_RETENTION_POLICY_VERSION === 'string' && /^[a-zA-Z0-9._-]{1,80}$/.test(env.TELEGRAM_RETENTION_POLICY_VERSION),
+      telegramDeliveryConfiguredEnabled: deliveryControl?.enabled === 1,
+      telegramDeliveryEnabled: deliveryControl?.enabled === 1 && env.TELEGRAM_ALERTS_ENABLED === 'enabled' &&
+        typeof env.TELEGRAM_RETENTION_POLICY_VERSION === 'string' && /^[a-zA-Z0-9._-]{1,80}$/.test(env.TELEGRAM_RETENTION_POLICY_VERSION) &&
+        typeof env.TELEGRAM_BOT_TOKEN === 'string' && env.TELEGRAM_BOT_TOKEN.length >= 10 &&
+        env.TELEGRAM_BOT_TOKEN.length <= 256 && env.TELEGRAM_BOT_TOKEN.includes(':') && /^[A-Za-z0-9:_-]+$/.test(env.TELEGRAM_BOT_TOKEN) &&
+        typeof env.TELEGRAM_ENCRYPTION_KEY_V1 === 'string' && typeof env.TELEGRAM_LOOKUP_KEY_V1 === 'string' &&
+        typeof env.PUBLIC_APP_URL === 'string' && (() => {
+          try { const appUrl = new URL(env.PUBLIC_APP_URL); return appUrl.protocol === 'https:' && !appUrl.username && !appUrl.password && !appUrl.search && !appUrl.hash }
+          catch { return false }
+        })(),
+      aiExtractionConfiguredEnabled: aiControl?.enabled === 1,
+      aiExtractionEnabled: aiControl?.enabled === 1 && env.AI_EXTRACTION_ENABLED === 'enabled' && Boolean(env.AI),
+      telegramDelivery: {
+        queue: {
+          pendingEvents: delivery?.pending_events ?? 0,
+          queuedDigests: delivery?.queued_digests ?? 0,
+          retryDigests: delivery?.retry_digests ?? 0,
+          uncertainDigests: delivery?.uncertain_digests ?? 0,
+          blockedDigests: delivery?.blocked_digests ?? 0,
+          sentToday: delivery?.sent_today ?? 0,
+        },
+        budget: usage(delivery?.used_messages ?? 0, delivery?.reserved_messages ?? 0,
+          Math.min(readDeliveryBudget(env.TELEGRAM_DELIVERY_DAILY_BUDGET), delivery?.daily_budget_messages ?? readDeliveryBudget(env.TELEGRAM_DELIVERY_DAILY_BUDGET))),
+        budgetWindowInitialized: delivery?.daily_budget_messages !== null && delivery?.daily_budget_messages !== undefined,
+      },
+      telegramLinkSetup: {
+        budget: usage(linkBudget?.used_links ?? 0, 0,
+          Math.min(readLinkBudget(env.TELEGRAM_LINK_DAILY_BUDGET), linkBudget?.daily_budget_links ?? readLinkBudget(env.TELEGRAM_LINK_DAILY_BUDGET))),
+        activeChallenges: linkBudget?.active_links ?? 0,
+        activeChallengeCap: Math.min(readActiveChallengeCap(env.TELEGRAM_LINK_ACTIVE_CHALLENGE_CAP), linkBudget?.active_link_cap ?? readActiveChallengeCap(env.TELEGRAM_LINK_ACTIVE_CHALLENGE_CAP)),
+        budgetWindowInitialized: linkBudget?.daily_budget_links !== null && linkBudget?.daily_budget_links !== undefined,
+        resetsAt: new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1)).toISOString(),
+      },
+      catalogue: {
+        trackedSources: summary.tracked_sources,
+        trustedEnabledSources: summary.trusted_enabled_sources,
+        overdueSources: summary.overdue_sources,
+        pendingCandidates: summary.pending_candidates,
+        publishedOpportunities: summary.published_opportunities,
+        unpublishedOpportunities: summary.unpublished_opportunities,
+      },
+      activity: {
+        since: activitySince,
+        total: activity.total,
+        published: activity.published ?? 0,
+        archived: activity.archived ?? 0,
+        reopenedForReview: activity.reopened_for_review ?? 0,
+        draftsSaved: activity.drafts_saved ?? 0,
+        candidateReviews: activity.candidate_reviews ?? 0,
+        sourceChanges: activity.source_changes ?? 0,
+        manualSourceChecks: activity.manual_source_checks ?? 0,
+        staffChanges: activity.staff_changes ?? 0,
+        controlChanges: activity.control_changes ?? 0,
+      },
+      sourceScans: usage(scan?.used_scans ?? 0, scan?.reserved_scans ?? 0, Math.min(scanBudget, scan?.daily_budget_scans ?? scanBudget)),
+      sourceScanWindowInitialized: Boolean(scan),
+      sharedInterestMarks: usage(interestBudget?.used_marks ?? 0, 0,
+        Math.min(sharedInterestBudget, interestBudget?.daily_budget_marks ?? sharedInterestBudget)),
+      sharedInterestMarkWindowInitialized: Boolean(interestBudget),
+      inference: ai ? {
+        configured: true,
+        ...usage(ai.used_units, ai.reserved_units, ai.daily_budget_units),
+        updatedAt: ai.updated_at,
+      } : { configured: false },
+      sourceRunsToday: {
+        total: runs.total ?? 0,
+        succeeded: runs.succeeded ?? 0,
+        blocked: runs.blocked ?? 0,
+        failed: runs.failed ?? 0,
+        running: runs.running ?? 0,
+      },
+      sources: (sourcesResult.results ?? []).map(row => {
+        const source = row as {
+          source_id: string
+          name: string
+          trust_state: string
+          source_enabled: number
+          last_checked_at: string | null
+          collection_enabled: number | null
+          cadence_minutes: number | null
+          latest_run_state: string | null
+          latest_failure_code: string | null
+          latest_run_at: string | null
+        }
+        return {
+          sourceId: source.source_id,
+          name: source.name,
+          trustState: source.trust_state,
+          sourceEnabled: source.source_enabled === 1,
+          collectionEnabled: source.collection_enabled === 1,
+          cadenceMinutes: source.cadence_minutes,
+          lastCheckedAt: source.last_checked_at,
+          latestRunState: source.latest_run_state,
+          latestFailureCode: source.latest_failure_code,
+          latestRunAt: source.latest_run_at,
+        }
+      }),
+    })
+  } catch {
+    return json({ error: 'database_error' }, 500)
+  }
+}

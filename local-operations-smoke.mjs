@@ -1,0 +1,221 @@
+import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { mkdirSync, rmSync } from 'node:fs'
+import { resolve, sep } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { createServer } from 'vite'
+import { getPlatformProxy } from 'wrangler'
+
+const projectRoot = fileURLToPath(new URL('../', import.meta.url))
+const runtimeTemp = resolve(projectRoot, '.wrangler', 'runtime-tmp')
+mkdirSync(runtimeTemp, { recursive: true })
+for (const key of ['TEMP', 'TMP', 'TMPDIR', 'LOCALAPPDATA']) process.env[key] = runtimeTemp
+
+const testStateDirectory = resolve(runtimeTemp, `operations-smoke-${crypto.randomUUID()}`)
+const baseUrl = 'https://local.test'
+const editorSubject = '00000000-0000-4000-8000-000000000301'
+const adminSubject = '00000000-0000-4000-8000-000000000302'
+const editorPrincipal = '00000000-0000-4000-8000-000000000401'
+const adminPrincipal = '00000000-0000-4000-8000-000000000402'
+const sourceId = 'local-operations-smoke-source'
+const now = new Date()
+const today = now.toISOString().slice(0, 10)
+const timestamp = now.toISOString()
+const log = message => console.log(`[local operations smoke] ${message}`)
+
+function makeRequest(path, { method = 'GET', body, origin = baseUrl } = {}) {
+  const headers = new Headers({ origin })
+  if (body !== undefined) headers.set('content-type', 'application/json')
+  return new Request(new URL(path, baseUrl), {
+    method,
+    headers,
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  })
+}
+
+async function expectStatus(response, status, label) {
+  const body = await response.json()
+  assert.equal(response.status, status, `${label}: expected HTTP ${status}; received ${response.status}: ${JSON.stringify(body)}`)
+  return body
+}
+
+async function main() {
+  assert.ok(testStateDirectory.startsWith(`${runtimeTemp}${sep}`), 'disposable database stays inside ignored runtime folder')
+  assert.match(testStateDirectory.split(sep).at(-1), /^operations-smoke-[0-9a-f-]{36}$/)
+  let platform
+  let vite
+  try {
+    const migration = spawnSync(process.execPath, [
+      resolve(projectRoot, 'scripts', 'run-local-runtime.mjs'), 'wrangler',
+      'd1', 'migrations', 'apply', 'oppserve-local', '--local',
+      '--persist-to', testStateDirectory, '--config', 'wrangler.local.jsonc',
+    ], { cwd: projectRoot, encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 })
+    if (migration.error) throw migration.error
+    if (migration.status !== 0) {
+      console.error(migration.stdout, migration.stderr)
+      throw new Error('Migrations failed on disposable local D1')
+    }
+
+    platform = await getPlatformProxy({
+      configPath: resolve(projectRoot, 'wrangler.local.jsonc'),
+      envFiles: [],
+      persist: { path: resolve(testStateDirectory, 'v3') },
+      remoteBindings: false,
+    })
+    vite = await createServer({
+      configFile: false, root: projectRoot, logLevel: 'error',
+      server: { middlewareMode: true }, appType: 'custom',
+    })
+    const { handleAdminOperationsRequest } = await vite.ssrLoadModule('/worker/identity/operations-route.ts')
+    const { handleCatalogueRequest } = await vite.ssrLoadModule('/worker/catalogue-api.ts')
+    const db = platform.env.CATALOGUE_DB
+    assert.ok(db, 'local D1 binding is available')
+    assert.equal((await db.prepare('SELECT COUNT(*) AS count FROM d1_migrations').first()).count, 19)
+
+    const editorAccess = { getIdentity: async () => ({ user_uuid: editorSubject }) }
+    const adminAccess = { getIdentity: async () => ({ user_uuid: adminSubject }) }
+    const env = {
+      CATALOGUE_DB: db,
+      SOURCE_SCAN_DAILY_BUDGET: '10',
+      SHARED_INTEREST_DAILY_MARK_BUDGET: '1000',
+      TELEGRAM_LINK_DAILY_BUDGET: '50',
+      TELEGRAM_DELIVERY_DAILY_BUDGET: '30',
+    }
+
+    await db.batch([
+      db.prepare(`INSERT INTO staff_access
+        (staff_principal_id, identity_provider, provider_subject, role, active, created_at)
+        VALUES (?, 'cloudflare.access', ?, 'editor', 1, ?)`)
+        .bind(editorPrincipal, editorSubject, timestamp),
+      db.prepare(`INSERT INTO staff_access
+        (staff_principal_id, identity_provider, provider_subject, role, active, created_at)
+        VALUES (?, 'cloudflare.access', ?, 'administrator', 1, ?)`)
+        .bind(adminPrincipal, adminSubject, timestamp),
+      db.prepare(`INSERT INTO sources
+        (source_id, name, homepage_url, trust_state, added_by, enabled, created_at, last_checked_at, source_category)
+        VALUES (?, 'Synthetic operations source', 'https://example.org', 'trusted', 'editor', 1, ?, NULL, 'other')`)
+        .bind(sourceId, timestamp),
+      db.prepare(`INSERT INTO source_collection_policies
+        (source_id, collection_url, fetch_kind, cadence_minutes, timeout_ms, max_response_bytes, enabled, robots_reviewed_at, policy_reviewed_at)
+        VALUES (?, 'https://example.org/feed.xml', 'rss', 1440, 5000, 100000, 1, ?, ?)`)
+        .bind(sourceId, timestamp, timestamp),
+      db.prepare(`INSERT INTO source_fetch_runs
+        (run_id, source_id, started_at, finished_at, state, failure_code)
+        VALUES ('local-operations-blocked-run', ?, ?, ?, 'blocked', 'policy_disabled')`)
+        .bind(sourceId, timestamp, timestamp),
+      db.prepare(`INSERT INTO source_scan_budget_windows
+        (window_start, daily_budget_scans, used_scans, reserved_scans, updated_at)
+        VALUES (?, 10, 7, 0, ?)`)
+        .bind(today, timestamp),
+      db.prepare(`INSERT INTO resource_budget_windows
+        (window_start, daily_budget_units, used_units, reserved_units, updated_at)
+        VALUES (?, 1000, 700, 0, ?)`)
+        .bind(today, timestamp),
+      db.prepare(`INSERT INTO telegram_delivery_budget_windows
+        (window_start, daily_budget_messages, used_messages, reserved_messages, updated_at)
+        VALUES (?, 30, 21, 0, ?)`)
+        .bind(today, timestamp),
+      db.prepare(`INSERT INTO telegram_link_budget_windows
+        (window_start, daily_budget_links, used_links, active_link_cap, updated_at)
+        VALUES (?, 50, 35, 12, ?)`)
+        .bind(today, timestamp),
+      db.prepare(`INSERT INTO opportunity_interest_budget
+        (singleton, utc_day, daily_budget_marks, used_marks, updated_at)
+        VALUES (1, ?, 1000, 700, ?)`)
+        .bind(today, timestamp),
+    ])
+    log('19 migrations and synthetic editor, administrator, source, run, and budget records prepared')
+
+    await expectStatus(await handleAdminOperationsRequest(makeRequest('/api/admin/operations'), {}), 401, 'anonymous dashboard read')
+    await expectStatus(await handleAdminOperationsRequest(makeRequest('/api/admin/operations'), env, editorAccess), 403, 'editor dashboard read')
+    await expectStatus(await handleAdminOperationsRequest(makeRequest('/api/admin/operations'), {}, adminAccess), 503, 'missing database fails closed')
+    const dashboard = await expectStatus(await handleAdminOperationsRequest(makeRequest('/api/admin/operations'), env, adminAccess), 200, 'administrator dashboard read')
+    assert.equal(dashboard.catalogue.trackedSources, 1)
+    assert.equal(dashboard.catalogue.trustedEnabledSources, 1)
+    assert.equal(dashboard.catalogue.overdueSources, 1)
+    assert.equal(dashboard.sourceRunsToday.total, 1)
+    assert.equal(dashboard.sourceRunsToday.blocked, 1)
+    assert.equal(dashboard.sourceScans.percent, 70)
+    assert.equal(dashboard.sourceScans.mode, 'protect')
+    assert.equal(dashboard.sharedInterestMarks.percent, 70)
+    assert.equal(dashboard.sharedInterestMarks.mode, 'protect')
+    assert.equal(dashboard.sharedInterestMarkWindowInitialized, true)
+    assert.equal(dashboard.inference.percent, 70)
+    assert.equal(dashboard.inference.mode, 'protect')
+    assert.equal(dashboard.telegramDelivery.budget.percent, 70)
+    assert.equal(dashboard.telegramDelivery.budget.mode, 'protect')
+    assert.equal(dashboard.telegramLinkSetup.budget.percent, 70)
+    assert.equal(dashboard.telegramLinkSetup.budget.mode, 'protect')
+    const serializedDashboard = JSON.stringify(dashboard)
+    assert.doesNotMatch(serializedDashboard, /staffPrincipalId|providerSubject|userUuid|chatId|phone|email|actor/i)
+    log('dashboard role gates, aggregate fields, 70% protect meters, and privacy boundary passed')
+
+    for (const [percent, expectedMode] of [
+      [49, 'normal'], [50, 'notice'], [69, 'notice'], [70, 'protect'],
+      [84, 'protect'], [85, 'cooldown'], [94, 'cooldown'], [95, 'core_only'],
+    ]) {
+      await db.prepare('UPDATE resource_budget_windows SET used_units = ? WHERE window_start = ?')
+        .bind(percent * 10, today).run()
+      const snapshot = await expectStatus(await handleAdminOperationsRequest(makeRequest('/api/admin/operations'), env, adminAccess), 200, `inference meter at ${percent}%`)
+      assert.equal(snapshot.inference.percent, percent)
+      assert.equal(snapshot.inference.mode, expectedMode, `inference mode at ${percent}%`)
+    }
+    log('all configured daily guardrail boundaries from normal through core-only passed')
+
+    await expectStatus(await handleAdminOperationsRequest(
+      makeRequest('/api/admin/operations/source-collection', { method: 'PUT', body: { enabled: true }, origin: 'https://other.test' }), env, adminAccess,
+    ), 400, 'cross-origin control change')
+    await expectStatus(await handleAdminOperationsRequest(
+      makeRequest('/api/admin/operations/source-collection', { method: 'PUT', body: { enabled: true, unexpected: 'value' } }), env, adminAccess,
+    ), 400, 'strict control payload')
+    await expectStatus(await handleAdminOperationsRequest(
+      makeRequest('/api/admin/operations/source-collection', { method: 'PUT', body: { enabled: true } }), env, editorAccess,
+    ), 403, 'editor control change')
+    await expectStatus(await handleAdminOperationsRequest(
+      makeRequest('/api/admin/operations/source-collection', { method: 'PUT', body: { enabled: true } }), env,
+    ), 401, 'anonymous control change')
+
+    const controls = [
+      ['source-collection', 'source_collection', 'sourceCollectionConfiguredEnabled', 'sourceCollectionEnabled'],
+      ['telegram-linking', 'telegram_linking', 'telegramLinkingConfiguredEnabled', 'telegramLinkingEnabled'],
+      ['telegram-delivery', 'telegram_delivery', 'telegramDeliveryConfiguredEnabled', 'telegramDeliveryEnabled'],
+      ['ai-extraction', 'ai_extraction', 'aiExtractionConfiguredEnabled', 'aiExtractionEnabled'],
+    ]
+    let expectedControlCount = 0
+    for (const [route, , configuredField, enabledField] of controls) {
+      const result = await expectStatus(await handleAdminOperationsRequest(
+        makeRequest(`/api/admin/operations/${route}`, { method: 'PUT', body: { enabled: true } }), env, adminAccess,
+      ), 200, `${route} control update`)
+      assert.equal(result.configuredEnabled, true, `${route} is configured on`)
+      assert.equal(result.enabled, false, `${route} remains gated without deployment configuration`)
+      const refreshed = await expectStatus(await handleAdminOperationsRequest(makeRequest('/api/admin/operations'), env, adminAccess), 200, `${route} refreshed dashboard`)
+      assert.equal(refreshed[configuredField], true)
+      assert.equal(refreshed[enabledField], false)
+      expectedControlCount += 1
+      assert.equal(refreshed.activity.controlChanges, expectedControlCount)
+    }
+    assert.equal((await db.prepare(`SELECT COUNT(*) AS count FROM administrative_audit WHERE action LIKE '%_control_changed'`).first()).count, 4)
+    assert.equal((await db.prepare('SELECT COUNT(*) AS count FROM operational_feature_controls WHERE enabled = 1').first()).count, 4)
+    log('all four pause switches audit changes and remain disabled without deployment gates')
+
+    const catalogueWhileOptionalFeaturesPaused = await handleCatalogueRequest(makeRequest('/api/catalogue'), env)
+    assert.equal(catalogueWhileOptionalFeaturesPaused.status, 200, 'public catalogue remains available while optional subsystems are paused')
+    const catalogueBody = await catalogueWhileOptionalFeaturesPaused.json()
+    assert.deepEqual(catalogueBody.data.opportunities, [])
+    log('public catalogue remains readable with optional collection, AI and Telegram deployment gates closed')
+
+    await expectStatus(await handleAdminOperationsRequest(makeRequest('/api/admin/operations/source-collection'), env, adminAccess), 405, 'feature control rejects GET')
+    await expectStatus(await handleAdminOperationsRequest(makeRequest('/api/admin/operations/not-a-route'), env, adminAccess), 404, 'unknown operations route')
+    await expectStatus(await handleAdminOperationsRequest(makeRequest('/api/admin/operations', { method: 'POST' }), env, adminAccess), 405, 'dashboard rejects POST')
+    log('unsupported methods and paths are rejected')
+  } finally {
+    if (vite) await vite.close()
+    if (platform) await platform.dispose()
+    if (testStateDirectory.startsWith(`${runtimeTemp}${sep}`)) rmSync(testStateDirectory, { recursive: true, force: true })
+  }
+}
+
+main().catch(error => {
+  console.error(error)
+  process.exitCode = 1
+})

@@ -1,0 +1,372 @@
+.telegram-alert-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  overflow: hidden;
+  background: rgba(31, 40, 34, .5);
+  backdrop-filter: blur(6px);
+}
+
+.telegram-alert-panel {
+  width: min(100%, 700px);
+  max-height: min(calc(100dvh - 48px), 900px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: clamp(24px, 4vw, 36px);
+  border: 1px solid #e7e4da;
+  border-radius: 24px;
+  background: #fffefa;
+  box-shadow: 0 24px 90px rgba(26, 36, 29, .24);
+  color: #44594b;
+  scrollbar-color: #c6cfc3 transparent;
+  scrollbar-width: thin;
+}
+
+.telegram-alert-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 20px;
+}
+
+.telegram-alert-header h2 {
+  max-width: 500px;
+  margin: 10px 0 0;
+  font: 500 clamp(28px, 5vw, 38px)/1.12 'Manrope', sans-serif;
+  letter-spacing: -.045em;
+}
+
+.telegram-alert-header h2 em {
+  color: #78927d;
+  font-style: normal;
+  font-weight: 400;
+}
+
+.telegram-alert-header > button {
+  display: grid;
+  flex: 0 0 auto;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border: 1px solid #dfe4da;
+  border-radius: 12px;
+  background: #fff;
+  color: #637567;
+  font-size: 26px;
+  cursor: pointer;
+}
+
+.telegram-alert-header > button:hover,
+.telegram-alert-header > button:focus-visible {
+  border-color: #98ad9a;
+  background: #f3f6f0;
+}
+
+.telegram-alert-eyebrow,
+.telegram-topic-heading > span {
+  color: #8d7d54;
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: .11em;
+  text-transform: uppercase;
+}
+
+.telegram-alert-intro {
+  max-width: 570px;
+  margin: 15px 0 20px;
+  color: #6f796e;
+  font-size: 15px;
+  line-height: 1.6;
+}
+
+.telegram-alert-update-note {
+  margin: 0 0 24px;
+  padding: 12px 14px;
+  border-left: 3px solid #9aac91;
+  border-radius: 0 10px 10px 0;
+  background: #f3f6f0;
+  color: #5e6f60;
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.telegram-topic-heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 12px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid #e5e8df;
+}
+
+.telegram-topic-heading small {
+  color: #727f73;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.telegram-topic-list {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin: 12px 0 24px;
+}
+
+.telegram-topic {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 64px;
+  padding: 12px 14px;
+  border: 1px solid #dfe4da;
+  border-radius: 13px;
+  background: #fff;
+  cursor: pointer;
+  transition: border-color .16s ease, background-color .16s ease, box-shadow .16s ease;
+}
+
+.telegram-topic input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  clip-path: inset(50%);
+}
+
+.telegram-topic > span {
+  min-width: 0;
+}
+
+.telegram-topic b {
+  display: block;
+  color: #42594a;
+  font-size: 14px;
+  font-weight: 650;
+  line-height: 1.35;
+}
+
+.telegram-topic small {
+  display: block;
+  margin-top: 5px;
+  color: #6f796e;
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+.telegram-topic i {
+  display: grid;
+  flex: 0 0 auto;
+  place-items: center;
+  width: 23px;
+  height: 23px;
+  margin-left: auto;
+  border: 1.5px solid #bdc8bb;
+  border-radius: 7px;
+  color: transparent;
+  font-size: 14px;
+  font-style: normal;
+}
+
+.telegram-topic:has(input:checked) {
+  border-color: #90a690;
+  background: #f1f5ee;
+  box-shadow: inset 0 0 0 1px #c8d4c5;
+}
+
+.telegram-topic:has(input:checked) i {
+  border-color: #66826d;
+  background: #66826d;
+  color: #fff;
+}
+
+.telegram-topic:focus-within {
+  outline: 3px solid #b6a16c;
+  outline-offset: 2px;
+}
+
+.telegram-general-heading {
+  margin-top: 2px;
+}
+
+.telegram-data-note {
+  padding: 13px 15px;
+  border: 1px solid #e6e2d3;
+  border-radius: 12px;
+  background: #f8f6ef;
+}
+
+.telegram-data-note summary {
+  color: #566b59;
+  font-size: 14px;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.telegram-data-note p {
+  margin: 10px 0 0;
+  color: #68746a;
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.telegram-data-note code {
+  color: #456b53;
+  font-size: 13px;
+}
+
+.telegram-alert-actions {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 10px;
+  margin-top: 18px;
+}
+
+.telegram-cancel,
+.telegram-connect {
+  min-height: 48px;
+  padding: 0 18px;
+  border: 1px solid #d3dbd1;
+  border-radius: 12px;
+  background: #fffefa;
+  color: #566b59;
+  font: 650 14px 'DM Sans', sans-serif;
+  cursor: pointer;
+}
+
+.telegram-connect {
+  border-color: #66826d;
+  background: #66826d;
+  color: #fff;
+}
+
+.telegram-connect:hover:not(:disabled) {
+  background: #55705d;
+}
+
+.telegram-cancel:hover,
+.telegram-cancel:focus-visible,
+.telegram-connect:focus-visible {
+  outline: 3px solid #b6a16c;
+  outline-offset: 2px;
+}
+
+.telegram-connect:disabled {
+  opacity: .55;
+  cursor: not-allowed;
+}
+
+.telegram-alert-message {
+  margin-top: 12px;
+  padding: 12px 14px;
+  border: 1px solid #e1d8bf;
+  border-radius: 10px;
+  background: #faf7ed;
+  color: #665f49;
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.telegram-ready-link {
+  display: inline-block;
+  margin-top: 12px;
+  color: #42694f;
+  font-size: 14px;
+  font-weight: 650;
+  text-underline-offset: 3px;
+}
+
+.telegram-expires {
+  display: block;
+  margin-top: 6px;
+  color: #747e73;
+  font-size: 13px;
+}
+
+.telegram-alert-footer {
+  margin: 16px 0 0;
+  padding-top: 13px;
+  border-top: 1px solid #e7e8df;
+  color: #6f796e;
+  font-size: 13px;
+  line-height: 1.45;
+  text-align: center;
+}
+
+@media (max-width: 540px) {
+  .telegram-alert-backdrop {
+    align-items: end;
+    padding: 0;
+  }
+
+  .telegram-alert-panel {
+    width: 100%;
+    max-height: 94dvh;
+    padding: 22px 17px max(18px, env(safe-area-inset-bottom));
+    border-right: 0;
+    border-bottom: 0;
+    border-left: 0;
+    border-radius: 22px 22px 0 0;
+  }
+
+  .telegram-alert-header {
+    gap: 12px;
+  }
+
+  .telegram-alert-header h2 {
+    font-size: clamp(27px, 7vw, 32px);
+  }
+
+  .telegram-alert-intro {
+    margin: 13px 0 17px;
+    font-size: 14px;
+  }
+
+  .telegram-alert-update-note {
+    margin-bottom: 20px;
+    font-size: 13px;
+  }
+
+  .telegram-topic-list {
+    gap: 8px;
+    margin: 10px 0 20px;
+  }
+
+  .telegram-topic {
+    min-height: 62px;
+    gap: 8px;
+    padding: 10px;
+  }
+
+  .telegram-topic b {
+    font-size: 13px;
+  }
+
+  .telegram-topic small {
+    font-size: 13px;
+  }
+
+  .telegram-alert-actions {
+    display: grid;
+    grid-template-columns: minmax(92px, .75fr) minmax(0, 1.5fr);
+  }
+
+  .telegram-cancel,
+  .telegram-connect {
+    min-height: 48px;
+    padding-inline: 10px;
+    font-size: 13px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .telegram-topic {
+    transition: none;
+  }
+}

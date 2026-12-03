@@ -1,0 +1,1130 @@
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
+import './StaffConsole.css'
+import SourcePolicyEditor from './SourcePolicyEditor.js'
+import SourceProfileEditor from './SourceProfileEditor.js'
+import EditorialDraftEditor from './EditorialDraftEditor.js'
+import { fields, type FieldId } from '../domain/taxonomy.js'
+import { sourceCategories, sourceCategoryLabels, type SourceCategory } from '../domain/source.js'
+import { Glyph } from '../ui/Glyph.js'
+import { BrandMark } from '../ui/BrandMark.js'
+
+type StaffRole = 'editor' | 'administrator'
+type StaffSession = { staffPrincipalId: string; role: StaffRole; identityProvider: string }
+type GoogleAuthConfiguration = { provider: 'google' | null; googleClientId: string | null }
+type Candidate = {
+  candidateId: string
+  sourceId: string
+  sourceName: string
+  sourceCategory: SourceCategory
+  sourcePageUrl: string
+  itemUrl: string | null
+  title: string
+  summary: string | null
+  excerpt: string
+  parserKind: string
+  observedAt: string
+  createdAt: string
+  possibleDuplicates: Array<{
+    candidateId: string; sourceName: string; observedAt: string; matchReason: 'exact_title' | 'exact_item_url'
+    existingOpportunity?: { opportunityId: string; title: string; editorialState: 'draft' | 'in_review' | 'published' }
+  }>
+  possibleOpportunityMatches: Array<{ opportunityId: string; title: string; organizer: string; editorialState: 'draft' | 'in_review' | 'published'; updatedAt: string }>
+}
+type StaffMember = {
+  staffPrincipalId: string
+  providerSubject: string
+  role: StaffRole
+  active: boolean
+  createdAt: string
+}
+type CandidateCursor = { observedAt: string; candidateId: string }
+type StaffSectionHeading = { title: string; description: string }
+const staffSectionHeadings: Record<string, StaffSectionHeading> = {
+  'staff-signin': { title: 'Staff workspace', description: 'Restricted tools for source review, publication, and administration.' },
+  'staff-review': { title: 'Review candidates', description: 'Verify source leads and promote relevant items into private drafts.' },
+  'staff-drafts': { title: 'Drafts', description: 'Complete evidence and editorial checks before publication.' },
+  'staff-sources': { title: 'Sources', description: 'Review source authority and configure collection policies.' },
+  'staff-published': { title: 'Published opportunities', description: 'Review public records and correct details when needed.' },
+  'staff-archived': { title: 'Archived opportunities', description: 'Reopen records that need another round of review.' },
+  'staff-operations': { title: 'System health', description: 'See what needs attention first, then open the resource and service details you need.' },
+  'staff-access': { title: 'Staff access', description: 'Manage administrator and editor permissions.' },
+}
+type AiExtractionResult = {
+  state: 'ready_for_review' | 'deferred' | 'failed'
+  model: string
+  reason?: string
+  usageUnits?: number
+  extraction?: { sourceId: string; sourcePageUrl: string; observedAt: string; evidenceCheck: string; claims: Record<string, { state: string; values: Array<{ text: string; quote: string }> }> }
+}
+
+declare global {
+  interface Window {
+    google?: {
+      accounts: {
+        id: {
+          initialize(options: { client_id: string; callback: (response: { credential: string }) => void }): void
+          renderButton(parent: HTMLElement, options: { theme: 'outline'; size: 'large'; text: 'signin_with'; shape: 'pill'; width: number }): void
+          disableAutoSelect(): void
+        }
+      }
+    }
+  }
+}
+
+let googleStaffIdToken: string | null = null
+let googleScriptLoad: Promise<void> | null = null
+
+function loadGoogleIdentityServices(): Promise<void> {
+  if (window.google?.accounts.id) return Promise.resolve()
+  if (googleScriptLoad) return googleScriptLoad
+  googleScriptLoad = new Promise<void>((resolve, reject) => {
+    const existing = document.querySelector<HTMLScriptElement>('script[data-oppserve-google-identity]')
+    const script = existing ?? document.createElement('script')
+    script.src = 'https://accounts.google.com/gsi/client'
+    script.async = true
+    script.dataset.oppserveGoogleIdentity = 'true'
+    script.onload = () => window.google?.accounts.id ? resolve() : reject(new Error('google_identity_unavailable'))
+    script.onerror = () => reject(new Error('google_identity_unavailable'))
+    if (!existing) document.head.append(script)
+  }).catch(error => {
+    googleScriptLoad = null
+    throw error
+  })
+  return googleScriptLoad!
+}
+
+function ExternalLinkIcon() {
+  return <svg className="staff-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M14 4h6v6M20 4l-9 9"/><path d="M18 13v6H5V6h6"/></svg>
+}
+
+function CheckIcon() {
+  return <svg className="staff-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m5 12.5 4.5 4L19 7"/></svg>
+}
+
+function LockIcon() {
+  return <svg className="staff-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="4.5" y="10" width="15" height="11" rx="2"/><path d="M8 10V7a4 4 0 1 1 8 0v3M12 14.5v2"/></svg>
+}
+
+function GoogleSignInButton({ clientId, onCredential }: { clientId: string; onCredential: (token: string) => void }) {
+  const container = useRef<HTMLDivElement>(null)
+  const [loadError, setLoadError] = useState(false)
+  useEffect(() => {
+    let active = true
+    void loadGoogleIdentityServices().then(() => {
+      if (!active || !container.current || !window.google) return
+      window.google.accounts.id.initialize({
+        client_id: clientId,
+        callback: response => { if (response.credential) onCredential(response.credential) },
+      })
+      window.google.accounts.id.renderButton(container.current, {
+        theme: 'outline', size: 'large', text: 'signin_with', shape: 'pill', width: 320,
+      })
+    }).catch(() => { if (active) setLoadError(true) })
+    return () => { active = false }
+  }, [clientId, onCredential])
+  return <div className="staff-google-signin">
+    <div ref={container} />
+    {loadError && <p className="staff-google-signin-error" role="alert">Google sign-in could not load. Check your connection and try again.</p>}
+  </div>
+}
+
+function extractionOutcomeCopy(result: AiExtractionResult): string {
+  if (result.state === 'deferred') {
+    switch (result.reason) {
+      case 'administrator_paused': return 'AI suggestions are paused by an administrator. The candidate is still available for manual review.'
+      case 'budget_cooldown': return 'The daily AI usage limit has been reached. Suggestions can resume after the budget resets.'
+      case 'database_unavailable':
+      case 'database_error': return 'Usage limits could not be checked, so the AI review was deferred. Try again later.'
+      default: return 'The AI review was deferred. The candidate is still available for manual review.'
+    }
+  }
+
+  switch (result.reason) {
+    case 'budget_configuration_invalid': return 'The AI usage limit is not configured correctly. Ask an administrator to review it.'
+    case 'provider_error': return 'The model could not complete this suggestion. The candidate is still available for manual review.'
+    case 'invalid_provider_usage':
+    case 'usage_settlement_failed': return 'AI usage could not be safely recorded. Ask an administrator before retrying.'
+    case 'invalid_model_output': return 'The model response did not fit the review format. No fields were accepted.'
+    default: return 'The suggestion could not be used. The candidate is still available for manual review.'
+  }
+}
+
+type DraftSuggestions = { model: string; extraction: NonNullable<AiExtractionResult['extraction']> }
+type EditorialDraft = {
+  opportunityId: string
+  title: string
+  organizer: string
+  summary: string
+  sourceId: string
+  sourceName: string
+  sourceUrl: string
+  createdAt: string
+}
+type PublishedOpportunity = {
+  opportunityId: string
+  title: string
+  organizer: string
+  summary: string
+  publishedAt: string
+  updatedAt: string
+  adminVerified: boolean
+  adminVerifiedAt: string | null
+}
+type SourceTrustState = 'suggested' | 'pending' | 'trusted' | 'paused' | 'rejected'
+type SourceRecord = {
+  sourceId: string
+  name: string
+  homepageUrl: string | null
+  sourceCategory: SourceCategory
+  sourceSpecialties: FieldId[]
+  sourceProfileVersion: number
+  trustState: SourceTrustState
+  sourceEnabled: boolean
+  addedBy: string
+  createdAt: string
+  lastCheckedAt: string | null
+  collectionConfigured: boolean
+  policyEnabled: boolean
+  collectionEnabled: boolean
+  latestRunState: string | null
+  latestFailureCode: string | null
+  latestRunAt: string | null
+}
+type ResourceUse = { used: number; reserved: number; total: number; budget: number; percent: number; mode: string; projectedTotal: number; projectedPercent: number; projectedMode: string }
+type OperationsData = {
+  asOf: string
+  windowStartUtc: string
+  sourceCollectionConfiguredEnabled: boolean
+  sourceCollectionEnabled: boolean
+  telegramLinkingConfiguredEnabled: boolean
+  telegramLinkingEnabled: boolean
+  telegramDeliveryConfiguredEnabled: boolean
+  telegramDeliveryEnabled: boolean
+  aiExtractionConfiguredEnabled: boolean
+  aiExtractionEnabled: boolean
+  telegramDelivery: {
+    queue: { pendingEvents: number; queuedDigests: number; retryDigests: number; uncertainDigests: number; blockedDigests: number; sentToday: number }
+    budget: ResourceUse
+    budgetWindowInitialized: boolean
+  }
+  telegramLinkSetup: {
+    budget: ResourceUse
+    activeChallenges: number
+    activeChallengeCap: number
+    budgetWindowInitialized: boolean
+    resetsAt: string
+  }
+  catalogue: {
+    trackedSources: number
+    trustedEnabledSources: number
+    overdueSources: number
+    pendingCandidates: number
+    publishedOpportunities: number
+    unpublishedOpportunities: number
+  }
+  activity: { since: string; total: number; published: number; archived: number; reopenedForReview: number; draftsSaved: number; candidateReviews: number; sourceChanges: number; manualSourceChecks: number; staffChanges: number; controlChanges: number }
+  sourceScans: ResourceUse
+  sourceScanWindowInitialized: boolean
+  sharedInterestMarks: ResourceUse
+  sharedInterestMarkWindowInitialized: boolean
+  inference: ({ configured: false } | (ResourceUse & { configured: true; updatedAt: string }))
+  sourceRunsToday: { total: number; succeeded: number; blocked: number; failed: number; running: number }
+  sources: Array<{
+    sourceId: string
+    name: string
+    trustState: string
+    sourceEnabled: boolean
+    collectionEnabled: boolean
+    cadenceMinutes: number | null
+    lastCheckedAt: string | null
+    latestRunState: string | null
+    latestFailureCode: string | null
+    latestRunAt: string | null
+  }>
+}
+
+async function api<T>(path: string, init?: RequestInit): Promise<T> {
+  const headers = new Headers(init?.headers)
+  if (init?.body && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json')
+  if (googleStaffIdToken) headers.set('Authorization', `Bearer ${googleStaffIdToken}`)
+  const response = await fetch(path, {
+    ...init,
+    headers,
+    cache: 'no-store',
+  })
+  if (!response.headers.get('content-type')?.toLowerCase().includes('application/json')) {
+    throw Object.assign(new Error('bad_response'), { status: response.status, code: 'bad_response' })
+  }
+  const body = await response.json() as Record<string, unknown>
+  if (!response.ok) {
+    const code = typeof body.error === 'string' ? body.error : 'request_failed'
+    throw Object.assign(new Error(code), { status: response.status, code, details: body })
+  }
+  return body as T
+}
+
+function describeError(error: unknown): string {
+  const status = typeof error === 'object' && error !== null && 'status' in error ? Number(error.status) : 0
+  if (status === 401) return 'Sign in with an approved Google account to continue.'
+  if (status === 503) return 'Google staff identity and the catalogue database must be configured before the staff workspace can open.'
+  if (status === 403) return 'Your account does not have the staff permission needed for this view.'
+  if (typeof error === 'object' && error !== null && 'code' in error && error.code === 'bad_response') return 'The staff API is not available in this frontend-only preview. Connect the Worker and staff database before using staff actions.'
+  if (error instanceof Error && error.message === 'source_already_exists') return 'That official homepage is already in the source registry.'
+  if (error instanceof Error && error.message === 'invalid_homepage_url') return 'Use an official HTTPS homepage with a public domain and no custom port.'
+  if (error instanceof Error && error.message === 'source_not_reviewable') return 'The source could not be changed. Refresh the registry and try again.'
+  if (error instanceof Error && error.message === 'candidate_not_promotable') return 'This candidate has already been reviewed or its source is no longer trusted. Refresh the queue.'
+  if (error instanceof Error && error.message === 'last_active_administrator_required') return 'Keep at least one active administrator. Add another administrator before changing this role.'
+  return 'The request could not be completed. Please try again later.'
+}
+
+function when(value: string): string {
+  const date = new Date(value)
+  return Number.isNaN(date.getTime()) ? value : new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' }).format(date)
+}
+
+function cursorParam(cursor: CandidateCursor): string {
+  return btoa(JSON.stringify(cursor)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '')
+}
+
+export default function StaffConsole() {
+  const [session, setSession] = useState<StaffSession | null>(null)
+  const [authConfig, setAuthConfig] = useState<GoogleAuthConfiguration | null>(null)
+  const [accountReference, setAccountReference] = useState('')
+  const [, setAuthRevision] = useState(0)
+  const [activeSection, setActiveSection] = useState(() => {
+    const requested = window.location.hash.slice(1)
+    return ['staff-review', 'staff-drafts', 'staff-sources', 'staff-published', 'staff-archived', 'staff-operations', 'staff-access'].includes(requested)
+      ? requested
+      : 'staff-review'
+  })
+  const focusSectionHeading = useRef(false)
+  const role = session?.role
+  const [candidates, setCandidates] = useState<Candidate[]>([])
+  const [drafts, setDrafts] = useState<EditorialDraft[]>([])
+  const [published, setPublished] = useState<PublishedOpportunity[]>([])
+  const [publishedError, setPublishedError] = useState('')
+  const [archived, setArchived] = useState<PublishedOpportunity[]>([])
+  const [archivedError, setArchivedError] = useState('')
+  const [activeDraftId, setActiveDraftId] = useState('')
+  const [draftSuggestions, setDraftSuggestions] = useState<DraftSuggestions | null>(null)
+  const [draftsError, setDraftsError] = useState('')
+  const [sources, setSources] = useState<SourceRecord[]>([])
+  const [sourceError, setSourceError] = useState('')
+  const [nextCursor, setNextCursor] = useState<CandidateCursor | null>(null)
+  const [staff, setStaff] = useState<StaffMember[]>([])
+  const [operations, setOperations] = useState<OperationsData | null>(null)
+  const [operationsError, setOperationsError] = useState('')
+  const [staffAdminError, setStaffAdminError] = useState('')
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
+  const [busy, setBusy] = useState('')
+  const [newProviderSubject, setNewProviderSubject] = useState('')
+  const [newRole, setNewRole] = useState<StaffRole>('editor')
+  const [duplicateTargets, setDuplicateTargets] = useState<Record<string, string>>({})
+  const [extractionModels, setExtractionModels] = useState<Record<string, string>>({})
+  const [extractionResults, setExtractionResults] = useState<Record<string, AiExtractionResult>>({})
+  const [extractionErrors, setExtractionErrors] = useState<Record<string, string>>({})
+  const [roleEdits, setRoleEdits] = useState<Record<string, StaffRole>>({})
+  const [sourceName, setSourceName] = useState('')
+  const [sourceHomepage, setSourceHomepage] = useState('')
+  const [sourceSuggestionHint, setSourceSuggestionHint] = useState('')
+  const [sourceCategory, setSourceCategory] = useState<SourceCategory>('other')
+  const [sourceSpecialties, setSourceSpecialties] = useState<FieldId[]>([])
+  const [manualSourceId, setManualSourceId] = useState('')
+  const [manualTitle, setManualTitle] = useState('')
+  const [manualPageUrl, setManualPageUrl] = useState('')
+  const [manualExcerpt, setManualExcerpt] = useState('')
+  const [manualDraftError, setManualDraftError] = useState('')
+
+  const load = useCallback(async () => {
+    setLoading(true)
+    setError('')
+    try {
+      const identity = await api<StaffSession>('/api/editorial/session')
+      if (!identity.staffPrincipalId || (identity.role !== 'editor' && identity.role !== 'administrator')) throw new Error('invalid_staff_session')
+      setSession(identity)
+      setAccountReference('')
+      const queue = await api<{ items: Candidate[]; nextCursor: CandidateCursor | null }>('/api/editorial/candidates?limit=25')
+      if (!Array.isArray(queue.items)) throw new Error('invalid_candidate_queue')
+      setCandidates(queue.items)
+      setNextCursor(queue.nextCursor ?? null)
+      try {
+        const draftQueue = await api<{ items: EditorialDraft[] }>('/api/editorial/drafts')
+        if (!Array.isArray(draftQueue.items)) throw new Error('invalid_editorial_drafts')
+        setDrafts(draftQueue.items)
+        setDraftsError('')
+      } catch (reason) {
+        setDrafts([])
+        setDraftsError(describeError(reason))
+      }
+      try {
+        const publishedQueue = await api<{ items: PublishedOpportunity[] }>('/api/editorial/published')
+        if (!Array.isArray(publishedQueue.items)) throw new Error('invalid_published_catalogue')
+        setPublished(publishedQueue.items)
+        setPublishedError('')
+      } catch (reason) {
+        setPublished([])
+        setPublishedError(describeError(reason))
+      }
+      try {
+        const archiveQueue = await api<{ items: PublishedOpportunity[] }>('/api/editorial/archived')
+        if (!Array.isArray(archiveQueue.items)) throw new Error('invalid_archived_catalogue')
+        setArchived(archiveQueue.items)
+        setArchivedError('')
+      } catch (reason) {
+        setArchived([])
+        setArchivedError(describeError(reason))
+      }
+      try {
+        const sourceQueue = await api<{ items: SourceRecord[] }>('/api/editorial/sources')
+        if (!Array.isArray(sourceQueue.items)) throw new Error('invalid_source_registry')
+        setSources(sourceQueue.items)
+        const availableSource = sourceQueue.items.find(source => source.trustState === 'trusted' && source.sourceEnabled)
+        setManualSourceId(current => sourceQueue.items.some(source => source.sourceId === current && source.trustState === 'trusted' && source.sourceEnabled)
+          ? current
+          : availableSource?.sourceId ?? '')
+        setSourceError('')
+      } catch (reason) {
+        setSources([])
+        setSourceError(describeError(reason))
+      }
+      if (identity.role === 'administrator') {
+        const [rosterResult, operationsResult] = await Promise.allSettled([
+          api<{ staff: StaffMember[] }>('/api/admin/staff'),
+          api<OperationsData>('/api/admin/operations'),
+        ])
+        if (rosterResult.status === 'fulfilled' && Array.isArray(rosterResult.value.staff)) {
+          setStaff(rosterResult.value.staff)
+          setStaffAdminError('')
+        } else {
+          setStaff([])
+          setStaffAdminError(describeError(rosterResult.status === 'rejected' ? rosterResult.reason : new Error('invalid_staff_roster')))
+        }
+        if (operationsResult.status === 'fulfilled' && operationsResult.value.catalogue && Array.isArray(operationsResult.value.sources)) {
+          setOperations(operationsResult.value)
+          setOperationsError('')
+        } else {
+          setOperations(null)
+          setOperationsError(describeError(operationsResult.status === 'rejected' ? operationsResult.reason : new Error('invalid_operations_data')))
+        }
+      } else {
+        setStaff([])
+        setOperations(null)
+      }
+    } catch (reason) {
+      setSession(null)
+      setSources([])
+      const failure = reason as { code?: string; details?: { accountReference?: unknown } }
+      if (failure.code === 'staff_access_not_provisioned' && typeof failure.details?.accountReference === 'string') {
+        setAccountReference(failure.details.accountReference)
+        setError('This Google account has not been granted staff access yet.')
+      } else {
+        setAccountReference('')
+        setError(describeError(reason))
+      }
+    } finally {
+      setLoading(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    void api<GoogleAuthConfiguration>('/api/auth/config').then(setAuthConfig).catch(() => setAuthConfig({ provider: null, googleClientId: null }))
+  }, [])
+
+  useEffect(() => { void load() }, [load])
+
+  const onGoogleCredential = useCallback((token: string) => {
+    googleStaffIdToken = token
+    setAuthRevision(revision => revision + 1)
+    void load()
+  }, [load])
+
+  function signOut() {
+    googleStaffIdToken = null
+    window.google?.accounts.id.disableAutoSelect()
+    setSession(null)
+    setAccountReference('')
+    setError('')
+    setAuthRevision(revision => revision + 1)
+  }
+
+  async function review(candidate: Candidate, decision: 'dismissed' | 'duplicate') {
+    const duplicateOf = duplicateTargets[candidate.candidateId]?.trim()
+    if (decision === 'duplicate' && !duplicateOf) {
+      setNotice(`Enter the candidate ID this item duplicates before continuing.`)
+      return
+    }
+    setBusy(candidate.candidateId)
+    setError('')
+    setNotice('')
+    try {
+      await api(`/api/editorial/candidates/${candidate.candidateId}/review`, {
+        method: 'POST',
+        body: JSON.stringify(decision === 'duplicate' ? { decision, duplicateOf } : { decision }),
+      })
+      setNotice(decision === 'dismissed' ? 'Candidate dismissed and recorded.' : 'Duplicate recorded.')
+      await load()
+    } catch (reason) {
+      setError(describeError(reason))
+    } finally {
+      setBusy('')
+    }
+  }
+
+  async function promoteCandidate(candidate: Candidate) {
+    setBusy(candidate.candidateId)
+    setError('')
+    setNotice('')
+    try {
+      const promoted = await api<{ opportunityId: string }>(`/api/editorial/candidates/${candidate.candidateId}/promote`, { method: 'POST' })
+      const selectedModel = extractionModels[candidate.candidateId]
+      const resultKey = `${candidate.candidateId}:${selectedModel ?? ''}`
+      const extraction = extractionResults[resultKey]
+      setDraftSuggestions(extraction?.state === 'ready_for_review' && extraction.extraction ? { model: extraction.model, extraction: extraction.extraction } : null)
+      setActiveDraftId(promoted.opportunityId)
+      setNotice('Internal draft created. It is not public and still needs field, date, eligibility, cost, funding, and evidence review.')
+      await load()
+    } catch (reason) { setError(describeError(reason)) }
+    finally { setBusy('') }
+  }
+
+  async function archiveOpportunity(opportunity: PublishedOpportunity) {
+    const confirmed = window.confirm(`Archive “${opportunity.title}” from the public catalogue? Its record and evidence will be retained in the editorial database, but it will disappear from public browsing and future alert checks.`)
+    if (!confirmed) return
+    setBusy(`archive:${opportunity.opportunityId}`)
+    setError('')
+    setNotice('')
+    try {
+      await api(`/api/editorial/published/${opportunity.opportunityId}/archive`, {
+        method: 'POST',
+        body: JSON.stringify({ expectedUpdatedAt: opportunity.updatedAt }),
+      })
+      setNotice('Opportunity archived from the public catalogue. The record and evidence remain in the editorial database.')
+      await load()
+    } catch (reason) {
+      const code = reason instanceof Error ? reason.message : ''
+      setError(code === 'stale_draft' ? 'This opportunity changed after the list loaded. Refresh the staff workspace before archiving.' : describeError(reason))
+    } finally {
+      setBusy('')
+    }
+  }
+
+  async function setOpportunityVerification(opportunity: PublishedOpportunity, verified: boolean) {
+    const explanation = verified
+      ? `Mark “${opportunity.title}” as admin verified? This marks it as checked by an Oppserve administrator against the linked source. It is not an endorsement of the opportunity.`
+      : `Remove the admin-verified mark from “${opportunity.title}”?`
+    if (!window.confirm(explanation)) return
+    setBusy(`verification:${opportunity.opportunityId}`)
+    setError('')
+    setNotice('')
+    try {
+      await api(`/api/admin/opportunities/${opportunity.opportunityId}/verification`, {
+        method: 'PUT', body: JSON.stringify({ verified }),
+      })
+      setNotice(verified ? 'Admin verification added to the public listing.' : 'Admin verification removed from the public listing.')
+      await load()
+    } catch (reason) { setError(describeError(reason)) }
+    finally { setBusy('') }
+  }
+
+  async function reopenOpportunity(opportunity: PublishedOpportunity) {
+    const confirmed = window.confirm(`Reopen “${opportunity.title}” for editorial review? It will remain private. Previous evidence approvals will be reset, and publication will require the usual source and evidence checks again.`)
+    if (!confirmed) return
+    setBusy(`reopen:${opportunity.opportunityId}`)
+    setError('')
+    setNotice('')
+    try {
+      await api(`/api/editorial/archived/${opportunity.opportunityId}/reopen`, {
+        method: 'POST',
+        body: JSON.stringify({ expectedUpdatedAt: opportunity.updatedAt }),
+      })
+      setNotice('Opportunity reopened as a private draft. Review its details and evidence before publishing again.')
+      await load()
+    } catch (reason) {
+      const code = reason instanceof Error ? reason.message : ''
+      setError(code === 'stale_draft' ? 'This archived record changed after the list loaded. Refresh the staff workspace before reopening it.' : describeError(reason))
+    } finally {
+      setBusy('')
+    }
+  }
+
+  async function loadMore() {
+    if (!nextCursor) return
+    setBusy('load-more')
+    setError('')
+    try {
+      const page = await api<{ items: Candidate[]; nextCursor: CandidateCursor | null }>(
+        `/api/editorial/candidates?limit=25&cursor=${encodeURIComponent(cursorParam(nextCursor))}`,
+      )
+      if (!Array.isArray(page.items)) throw new Error('invalid_candidate_queue')
+      setCandidates(current => [...current, ...page.items])
+      setNextCursor(page.nextCursor ?? null)
+    } catch (reason) {
+      setError(describeError(reason))
+    } finally {
+      setBusy('')
+    }
+  }
+
+  async function addStaff(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    setBusy('staff-form')
+    setError('')
+    setNotice('')
+    try {
+      await api('/api/admin/staff', { method: 'PUT', body: JSON.stringify({ providerSubject: newProviderSubject.trim(), role: newRole }) })
+      setNewProviderSubject('')
+      setNotice('Staff access saved.')
+      await load()
+    } catch (reason) {
+      setError(describeError(reason))
+    } finally {
+      setBusy('')
+    }
+  }
+
+  async function updateStaff(member: StaffMember, update: { role: StaffRole } | { active: boolean }) {
+    setBusy(member.staffPrincipalId)
+    setError('')
+    setNotice('')
+    try {
+      await api(`/api/admin/staff/${member.staffPrincipalId}`, { method: 'PATCH', body: JSON.stringify(update) })
+      setNotice('Staff access updated.')
+      await load()
+    } catch (reason) {
+      setError(describeError(reason))
+    } finally {
+      setBusy('')
+    }
+  }
+
+  async function restoreStaff(member: StaffMember) {
+    setBusy(member.staffPrincipalId)
+    setError('')
+    setNotice('')
+    try {
+      await api('/api/admin/staff', {
+        method: 'PUT',
+        body: JSON.stringify({ providerSubject: member.providerSubject, role: roleEdits[member.staffPrincipalId] ?? member.role }),
+      })
+      setNotice('Staff access restored.')
+      await load()
+    } catch (reason) {
+      setError(describeError(reason))
+    } finally {
+      setBusy('')
+    }
+  }
+
+  async function setSourceCollection(enabled: boolean) {
+    setBusy('source-collection')
+    setError('')
+    setNotice('')
+    try {
+      await api('/api/admin/operations/source-collection', { method: 'PUT', body: JSON.stringify({ enabled }) })
+      setNotice(enabled ? 'Source collection resumed, subject to the deployment safety setting.' : 'Source collection paused.')
+      await load()
+    } catch (reason) {
+      setError(describeError(reason))
+    } finally { setBusy('') }
+  }
+
+  async function runSourceCheck(source: SourceRecord) {
+    setBusy(`source-check:${source.sourceId}`)
+    setError('')
+    setNotice('')
+    try {
+      const result = await api<{ discovered: number; added: number; duplicate: number; skipped: number }>(`/api/editorial/sources/${source.sourceId}/collect`, { method: 'POST', body: '{}' })
+      setNotice(`Source check complete for ${source.name}: ${result.added} new candidates, ${result.duplicate} already seen, ${result.skipped} skipped.`)
+      await load()
+    } catch (reason) {
+      const code = reason instanceof Error ? reason.message : ''
+      setError(code === 'collection_disabled' ? 'Source collection is paused by an administrator or deployment setting.' : code === 'source_not_collectable' || code === 'policy_disabled' ? 'This source no longer has an enabled, reviewed feed policy.' : code === 'scan_budget_protected' ? 'The daily source-scan safeguard is active. Try again after the reset time.' : code === 'robots_disallowed' || code === 'robots_unavailable' ? 'The source check was blocked by its robots policy.' : 'The source check did not complete. Review the latest run status before trying again.')
+      await load()
+    } finally { setBusy('') }
+  }
+
+  async function setTelegramLinking(enabled: boolean) {
+    setBusy('telegram-linking')
+    setError('')
+    setNotice('')
+    try {
+      await api('/api/admin/operations/telegram-linking', { method: 'PUT', body: JSON.stringify({ enabled }) })
+      setNotice(enabled ? 'Telegram opt-in setup enabled, subject to service and retention gates.' : 'New Telegram opt-ins paused. Existing subscribers can still use /stop.')
+      await load()
+    } catch (reason) {
+      setError(describeError(reason))
+    } finally { setBusy('') }
+  }
+
+  async function setTelegramDelivery(enabled: boolean) {
+    setBusy('telegram-delivery')
+    setError('')
+    setNotice('')
+    try {
+      await api('/api/admin/operations/telegram-delivery', { method: 'PUT', body: JSON.stringify({ enabled }) })
+      setNotice(enabled ? 'Telegram digest delivery enabled, subject to all deployment and retention gates.' : 'Telegram digest delivery paused. Pending items are retained for later review or resumption.')
+      await load()
+    } catch (reason) {
+      setError(describeError(reason))
+    } finally { setBusy('') }
+  }
+
+  async function setAiExtraction(enabled: boolean) {
+    setBusy('ai-extraction'); setError(''); setNotice('')
+    try {
+      await api('/api/admin/operations/ai-extraction', { method: 'PUT', body: JSON.stringify({ enabled }) })
+      setNotice(enabled ? 'AI extraction enabled subject to the deployment switch and daily usage budget.' : 'AI extraction paused. Existing candidates remain available for manual review.')
+      await load()
+    } catch (reason) { setError(describeError(reason)) }
+    finally { setBusy('') }
+  }
+
+  async function extractCandidate(candidate: Candidate) {
+    const model = extractionModels[candidate.candidateId]
+    if (model !== 'glm47Flash' && model !== 'gemma4') {
+      setExtractionErrors(current => ({ ...current, [`${candidate.candidateId}:`]: 'Choose a model to run a one-off review suggestion.' }))
+      return
+    }
+    const resultKey = `${candidate.candidateId}:${model}`
+    setBusy(`extract-${candidate.candidateId}`)
+    setExtractionErrors(current => ({ ...current, [resultKey]: '' }))
+    try {
+      const result = await api<AiExtractionResult>(`/api/editorial/candidates/${candidate.candidateId}/extract`, { method: 'POST', body: JSON.stringify({ model }) })
+      setExtractionResults(current => ({ ...current, [resultKey]: result }))
+    } catch (reason) {
+      const code = reason instanceof Error ? reason.message : ''
+      setExtractionErrors(current => ({ ...current, [resultKey]: code === 'ai_paused' ? 'AI suggestions are paused by an administrator.' : code === 'ai_unavailable' ? 'AI is unavailable until the deployment gate and Workers AI binding are enabled.' : code === 'candidate_not_reviewable' ? 'This candidate or its source is no longer available for extraction.' : 'The extraction could not run. The candidate remains available for manual review.' }))
+    } finally { setBusy('') }
+  }
+
+  function renderExtractionResults(candidateId: string) {
+    const matches = Object.entries(extractionResults).filter(([key]) => key.startsWith(`${candidateId}:`))
+    if (!matches.length) return null
+    return matches.map(([key, result]) => <details className="staff-ai-suggestions" open key={key}><summary>AI suggestions · not verified · {result.model} · {result.usageUnits ?? 0} budget units</summary>{result.state === 'ready_for_review' && result.extraction ? <><p>Evidence quote check: {result.extraction.evidenceCheck.replaceAll('_', ' ')}</p><div>{Object.entries(result.extraction.claims).map(([field, claim]) => <article key={field}><b>{field.replace(/[A-Z]/g, letter => ` ${letter.toLowerCase()}`)} · {claim.state}</b>{claim.values.map((value, index) => <p key={`${field}-${index}`}>{value.text}<q>{value.quote}</q></p>)}</article>)}</div></> : <p role="status">{extractionOutcomeCopy(result)}</p>}</details>)
+  }
+
+  async function suggestSource(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    setBusy('source-form')
+    setSourceError('')
+    setNotice('')
+    try {
+      await api('/api/editorial/sources', { method: 'POST', body: JSON.stringify({ name: sourceName.trim(), homepageUrl: sourceHomepage.trim(), sourceCategory, sourceSpecialties }) })
+      setSourceName('')
+      setSourceHomepage('')
+      setSourceSuggestionHint('')
+      setSourceCategory('other')
+      setSourceSpecialties([])
+      setNotice('Source submitted for administrator review. Collection is still off.')
+      await load()
+    } catch (reason) { setSourceError(describeError(reason)) }
+    finally { setBusy('') }
+  }
+
+  function prepareLinkedSiteSuggestion(candidate: Candidate) {
+    if (!candidate.itemUrl) return
+    try {
+      const itemUrl = new URL(candidate.itemUrl)
+      const currentSourceUrl = new URL(candidate.sourcePageUrl)
+      if (itemUrl.protocol !== 'https:' || itemUrl.username || itemUrl.password || itemUrl.hostname === currentSourceUrl.hostname) return
+      setSourceName('')
+      setSourceHomepage(`${itemUrl.origin}/`)
+      setSourceCategory('other')
+      setSourceSpecialties([])
+      setSourceSuggestionHint('The linked website is only prefilled as a suggestion. Confirm the organization and official homepage; nothing is fetched or trusted automatically.')
+      const behavior: ScrollBehavior = window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth'
+      document.getElementById('source-suggestion-form')?.scrollIntoView({ behavior, block: 'center' })
+      window.requestAnimationFrame(() => document.getElementById('source-suggestion-name')?.focus())
+    } catch { setSourceSuggestionHint('This item link could not be prepared as a source suggestion.') }
+  }
+
+  async function createManualDraft(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (!manualSourceId || !manualTitle.trim() || !manualPageUrl.trim() || !manualExcerpt.trim()) return
+    setBusy('manual-draft')
+    setManualDraftError('')
+    setNotice('')
+    try {
+      const result = await api<{ opportunityId: string }>('/api/editorial/drafts', {
+        method: 'POST',
+        body: JSON.stringify({ sourceId: manualSourceId, title: manualTitle.trim(), pageUrl: manualPageUrl.trim(), excerpt: manualExcerpt.trim() }),
+      })
+      setManualTitle(''); setManualPageUrl(''); setManualExcerpt('')
+      setNotice('Private draft created from the trusted source. Complete and review its details before publication.')
+      setActiveDraftId(result.opportunityId)
+      setDraftSuggestions(null)
+      await load()
+    } catch (reason) {
+      const code = reason instanceof Error ? reason.message : ''
+      setManualDraftError(code === 'source_not_trusted' ? 'That source is no longer trusted or enabled. Refresh the workspace and choose another source.' : code === 'invalid_record' ? 'Check the page URL and excerpt. The URL must use the source’s official or administrator-approved host.' : describeError(reason))
+    } finally { setBusy('') }
+  }
+
+  async function changeSourceTrust(source: SourceRecord, trustState: SourceTrustState) {
+    setBusy(`source:${source.sourceId}`)
+    setSourceError('')
+    setNotice('')
+    try {
+      await api(`/api/editorial/sources/${source.sourceId}/trust`, { method: 'PUT', body: JSON.stringify({ trustState }) })
+      setNotice(`Source marked ${trustState}. Automated collection remains off.`)
+      await load()
+    } catch (reason) { setSourceError(describeError(reason)) }
+    finally { setBusy('') }
+  }
+
+  useEffect(() => {
+    const allowedSections = new Set([
+      'staff-review', 'staff-drafts', 'staff-sources', 'staff-published', 'staff-archived',
+      ...(role === 'administrator' ? ['staff-operations', 'staff-access'] : []),
+    ])
+    const syncFromLocation = () => {
+      const requested = window.location.hash.slice(1)
+      const destination = allowedSections.has(requested) ? requested : 'staff-review'
+      if (destination !== activeSection) {
+        focusSectionHeading.current = true
+        window.scrollTo({ top: 0, behavior: 'auto' })
+      }
+      setActiveSection(destination)
+    }
+    syncFromLocation()
+    window.addEventListener('popstate', syncFromLocation)
+    window.addEventListener('hashchange', syncFromLocation)
+    return () => {
+      window.removeEventListener('popstate', syncFromLocation)
+      window.removeEventListener('hashchange', syncFromLocation)
+    }
+  }, [role, activeSection])
+
+  useEffect(() => {
+    if (!focusSectionHeading.current) return
+    focusSectionHeading.current = false
+    document.getElementById(activeSection)?.querySelector<HTMLElement>('h2')?.focus({ preventScroll: true })
+    document.querySelector<HTMLAnchorElement>('.staff-workspace-nav a[aria-current="page"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'auto' })
+  }, [activeSection])
+
+  const trustedManualSources = sources.filter(source => source.trustState === 'trusted' && source.sourceEnabled)
+  const currentSectionHeading = staffSectionHeadings[session ? activeSection : 'staff-signin'] ?? staffSectionHeadings['staff-signin']
+  const editorialDestinations = [
+    { id: 'staff-review', label: 'Review queue' },
+    { id: 'staff-drafts', label: 'Drafts' },
+    { id: 'staff-sources', label: 'Sources' },
+    { id: 'staff-published', label: 'Published' },
+    { id: 'staff-archived', label: 'Archived' },
+  ]
+  const adminDestinations = [
+    { id: 'staff-operations', label: 'System health' },
+    { id: 'staff-access', label: 'Staff access' },
+  ]
+  const navigateToSection = (destination: string) => {
+    if (activeSection === destination) return
+    window.history.pushState(null, '', `${window.location.pathname}${window.location.search}#${destination}`)
+    focusSectionHeading.current = true
+    setActiveSection(destination)
+    const behavior: ScrollBehavior = window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth'
+    window.scrollTo({ top: 0, behavior })
+  }
+  const renderDestinationLinks = (items: typeof editorialDestinations) => items.map(item => <a
+    key={item.id}
+    href={`#${item.id}`}
+    className={activeSection === item.id ? 'active' : undefined}
+    aria-current={activeSection === item.id ? 'page' : undefined}
+    onClick={event => {
+      event.preventDefault()
+      navigateToSection(item.id)
+    }}
+  >{item.label}</a>)
+
+  return <main className="staff-console">
+    <a className="staff-skip-link" href="#staff-main">Skip to staff workspace</a>
+    <header className="staff-topbar">
+      <a className="staff-brand" href="/" aria-label="Back to Discover"><span className="staff-brand-mark"><BrandMark className="brand-mark" /></span><span>OPPSERVE <b>STAFF</b></span></a>
+      <div className="staff-top-actions">{session && <><span className="staff-role-badge">{session.role === 'administrator' ? 'Administrator' : 'Editor'}</span><button className="staff-signout" type="button" onClick={signOut}>Sign out</button></>}<a href="/">Back to Discover</a></div>
+    </header>
+
+    <div className="staff-content" id="staff-main" tabIndex={-1}>
+      <div className={`staff-heading-row ${session ? '' : 'staff-heading-compact'}`}><div><h1>{currentSectionHeading.title}</h1>{session && <p>{currentSectionHeading.description}</p>}</div>
+        <button className="staff-refresh" type="button" onClick={() => void load()} disabled={loading || Boolean(busy)}><Glyph>↻</Glyph> Refresh</button></div>
+
+      {error && session && <div className="staff-alert staff-alert-error" role="alert"><span aria-hidden="true">!</span><div><b>Could not load the staff workspace</b><p>{error}</p></div><button type="button" onClick={() => void load()}>Try again</button></div>}
+      {notice && <div className="staff-alert staff-alert-success" role="status"><span aria-hidden="true">✓</span>{notice}<button type="button" aria-label="Dismiss message" onClick={() => setNotice('')}>×</button></div>}
+
+      {!session && !loading && <section className="staff-signin-card" aria-labelledby="staff-signin-title">
+        <div className="staff-signin-icon"><LockIcon /></div>
+        <h2 id="staff-signin-title">Sign in to Oppserve</h2>
+        <p>Use an approved Google account. Your Google profile details are not retained.</p>
+        {authConfig === null
+          ? <div className="staff-signin-unavailable" role="status">Checking sign-in configuration…</div>
+          : authConfig.googleClientId
+            ? <GoogleSignInButton clientId={authConfig.googleClientId} onCredential={onGoogleCredential} />
+            : <div className="staff-signin-unavailable" role="status">Sign-in is not available in this preview.</div>}
+        {error && (session || authConfig?.googleClientId) && <p className="staff-signin-error" role="status">{error}</p>}
+        {accountReference && <div className="staff-account-reference">
+          <b>Share this account reference with an Oppserve administrator</b>
+          <code>{accountReference}</code>
+          <button type="button" onClick={() => { void navigator.clipboard?.writeText(accountReference).then(() => setNotice('Account reference copied.')) }}>Copy reference</button>
+        </div>}
+      </section>}
+
+      {session && <>
+        <nav className="staff-workspace-nav" aria-label="Staff workspace sections">
+          <div className="staff-nav-groups">
+            <div className="staff-nav-group" role="group" aria-labelledby="staff-work-nav-title">
+              <span id="staff-work-nav-title" className="staff-nav-group-title">Editorial work</span>
+              <div className="staff-nav-links">{renderDestinationLinks(editorialDestinations)}</div>
+            </div>
+            {session.role === 'administrator' && <div className="staff-nav-group staff-nav-admin" role="group" aria-labelledby="staff-admin-nav-title">
+              <span id="staff-admin-nav-title" className="staff-nav-group-title">Administration</span>
+              <div className="staff-nav-links">{renderDestinationLinks(adminDestinations)}</div>
+            </div>}
+          </div>
+          <label className="staff-mobile-nav"><span>Section</span><select value={activeSection} onChange={event => navigateToSection(event.currentTarget.value)}>
+            <optgroup label="Editorial work">{editorialDestinations.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}</optgroup>
+            {session.role === 'administrator' && <optgroup label="Administration">{adminDestinations.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}</optgroup>}
+          </select></label>
+        </nav>
+        {activeSection === 'staff-review' && <section id="staff-review" className="staff-section" aria-labelledby="review-title">
+          <div className="staff-section-head"><div><div className="staff-eyebrow">SOURCE REVIEW</div><h2 id="review-title" tabIndex={-1}>New candidate records</h2></div><span className="staff-count">{loading ? 'Loading…' : `${candidates.length}${nextCursor ? '+' : ''} shown`}</span></div>
+          <p className="staff-section-intro">Check each lead against its source, then create a private draft or close the review.</p>
+          {loading ? <div className="staff-empty" role="status">Loading the review queue…</div> : candidates.length === 0 ? <div className="staff-empty"><span className="staff-empty-icon"><CheckIcon /></span><b>The review queue is clear</b><p>New feed candidates will appear here after collection is configured.</p></div> : <div className="staff-candidate-list">{candidates.map(candidate => <article className="staff-candidate" key={candidate.candidateId}>
+            <div className="staff-candidate-meta"><span className="staff-tag">{candidate.parserKind.toUpperCase()} · NEEDS REVIEW</span><time dateTime={candidate.observedAt}>{when(candidate.observedAt)}</time></div>
+            <h3>{candidate.title}</h3><div className="staff-source-name">{candidate.sourceName}<span className="staff-source-category">{sourceCategoryLabels[candidate.sourceCategory]}</span></div>
+            {candidate.sourceCategory === 'aggregator_newsletter' && <p className="staff-discovery-note">Discovery lead. Verify decision-critical details against the original organizer, publisher or funder page when available.</p>}
+            {candidate.summary && <p className="staff-summary">{candidate.summary}</p>}
+            <blockquote>{candidate.excerpt}</blockquote>
+            <div className="staff-evidence-links"><a href={candidate.sourcePageUrl} target="_blank" rel="noopener noreferrer">Open source page <ExternalLinkIcon /></a>{candidate.itemUrl && <a href={candidate.itemUrl} target="_blank" rel="noopener noreferrer">Open item <ExternalLinkIcon /></a>}</div>
+            {candidate.itemUrl && (() => {
+              try { return new URL(candidate.itemUrl).protocol === 'https:' && new URL(candidate.itemUrl).hostname !== new URL(candidate.sourcePageUrl).hostname }
+              catch { return false }
+            })() && <button type="button" className="staff-source-suggestion-action" onClick={() => prepareLinkedSiteSuggestion(candidate)} disabled={Boolean(busy)}>Suggest linked website for source review</button>}
+            {candidate.possibleDuplicates.length > 0 && <aside className="staff-duplicate-hints" aria-label="Possible duplicate matches"><strong>Possible duplicate matches</strong><p>Hints use an exact title from another pending source item or an exact item URL. Existing opportunity matches can be drafts, in review, or published. Compare the edition and dates before marking a duplicate.</p>{candidate.possibleDuplicates.map(match => <button type="button" key={match.candidateId} onClick={() => setDuplicateTargets(current => ({ ...current, [candidate.candidateId]: match.candidateId }))}>{match.existingOpportunity ? <>Use existing {match.existingOpportunity.editorialState.replace('_', ' ')} opportunity “{match.existingOpportunity.title}” · {match.sourceName}</> : <>Use {match.matchReason === 'exact_item_url' ? 'exact item URL' : 'exact title'} match from {match.sourceName} · {when(match.observedAt)}</>} as duplicate target</button>)}</aside>}
+            {candidate.possibleOpportunityMatches.length > 0 && <aside className="staff-duplicate-hints" aria-label="Existing opportunities with the same title"><strong>Same-title catalogue records</strong><p>Exact title matches can be different editions. Check the year and source before promoting this candidate.</p>{candidate.possibleOpportunityMatches.map(match => <div className="staff-existing-match" key={match.opportunityId}><span>{match.title} · {match.organizer} · {match.editorialState.replace('_', ' ')} · updated {when(match.updatedAt)}</span>{match.editorialState === 'published' ? <a href={`/#view=browse&opportunity=${encodeURIComponent(match.opportunityId)}`} target="_blank" rel="noopener noreferrer">Open public listing <ExternalLinkIcon /></a> : <button type="button" onClick={() => { setDraftSuggestions(null); setActiveDraftId(match.opportunityId) }}>Inspect existing draft</button>}</div>)}</aside>}
+            <details className="staff-candidate-id"><summary>Candidate reference</summary><code>{candidate.candidateId}</code></details>
+            <div className="staff-review-actions"><label>Model<select value={extractionModels[candidate.candidateId] ?? ''} onChange={event => setExtractionModels(current => ({ ...current, [candidate.candidateId]: event.target.value }))}><option value="">Choose for comparison</option><option value="glm47Flash">GLM 4.7 Flash</option><option value="gemma4">Gemma 4 26B A4B</option></select></label><button className="staff-secondary-action" type="button" onClick={() => void extractCandidate(candidate)} disabled={Boolean(busy)}>{busy === `extract-${candidate.candidateId}` ? 'Reviewing…' : 'Suggest with AI'}</button><button type="button" onClick={() => void promoteCandidate(candidate)} disabled={Boolean(busy)}>{busy === candidate.candidateId ? 'Creating…' : 'Create private draft'}</button><button className="staff-secondary-action" type="button" onClick={() => void review(candidate, 'dismissed')} disabled={Boolean(busy)}>Dismiss</button><label>Duplicate of ID<input value={duplicateTargets[candidate.candidateId] ?? ''} onChange={event => setDuplicateTargets(current => ({ ...current, [candidate.candidateId]: event.target.value }))} placeholder="candidate-…" /></label><button className="staff-secondary-action" type="button" onClick={() => void review(candidate, 'duplicate')} disabled={Boolean(busy)}>Mark duplicate</button></div>
+            {extractionErrors[`${candidate.candidateId}:${extractionModels[candidate.candidateId] ?? ''}`] && <div className="staff-inline-error" role="status">{extractionErrors[`${candidate.candidateId}:${extractionModels[candidate.candidateId] ?? ''}`]}</div>}
+            {renderExtractionResults(candidate.candidateId)}
+          </article>)}</div>}
+          {!loading && nextCursor && <button className="staff-load-more" type="button" onClick={() => void loadMore()} disabled={Boolean(busy)}>{busy === 'load-more' ? 'Loading…' : 'Load more candidates'}</button>}
+        </section>}
+
+        {activeSection === 'staff-drafts' && <section id="staff-drafts" className="staff-section staff-drafts-section" aria-labelledby="editorial-drafts-title">
+          <div className="staff-section-head"><div><div className="staff-eyebrow">PRIVATE EDITORIAL WORK</div><h2 id="editorial-drafts-title" tabIndex={-1}>Draft opportunities</h2></div><span className="staff-count">{drafts.length}{drafts.length >= 50 ? '+' : ''} shown · up to 50</span></div>
+          <p className="staff-section-intro">Complete the key details and source evidence before publishing.</p>
+          <details className="staff-disclosure staff-manual-intake">
+            <summary>Add opportunity from a trusted source</summary>
+            <div className="staff-manual-intake-content"><p>For sources without a feed. This copies a short excerpt into a private draft and does not fetch the page.</p>
+            {manualDraftError && <div className="staff-inline-error" role="alert">{manualDraftError}</div>}
+            {trustedManualSources.length ? <form className="staff-manual-intake-form" onSubmit={event => void createManualDraft(event)}>
+              <label>Trusted source<select required value={manualSourceId} onChange={event => setManualSourceId(event.target.value)}>{trustedManualSources.map(source => <option key={source.sourceId} value={source.sourceId}>{source.name}</option>)}</select></label>
+              <label>Opportunity title<input required minLength={4} maxLength={240} value={manualTitle} onChange={event => setManualTitle(event.target.value)} /></label>
+              <label>Official page URL<input required type="url" maxLength={2048} placeholder="https://…" value={manualPageUrl} onChange={event => setManualPageUrl(event.target.value)} /></label>
+              <label>Short source excerpt<textarea required rows={3} maxLength={2000} value={manualExcerpt} onChange={event => setManualExcerpt(event.target.value)} /></label>
+              <button type="submit" disabled={Boolean(busy)}>{busy === 'manual-draft' ? 'Creating private draft…' : 'Create private draft'}</button>
+            </form> : <p className="staff-admin-note">An administrator must approve and enable a source before it can be used here.</p>}
+            </div>
+          </details>
+          {draftsError && <div className="staff-inline-error" role="status">{draftsError}</div>}
+          {drafts.length ? <div className="staff-draft-list">{drafts.map(draft => <article key={draft.opportunityId}>
+            <div className="staff-draft-title"><div><span className="staff-tag">DRAFT · NOT PUBLIC</span><h3>{draft.title}</h3></div><time>{when(draft.createdAt)}</time></div>
+            <div className="staff-source-name">{draft.organizer} · from {draft.sourceName}</div>
+            <p>{draft.summary}</p>
+            {draft.sourceUrl && <a href={draft.sourceUrl} target="_blank" rel="noopener noreferrer">Open source homepage <ExternalLinkIcon /></a>}
+            <button type="button" onClick={() => { setDraftSuggestions(null); setActiveDraftId(draft.opportunityId) }}>Edit structured details</button>
+          </article>)}</div> : !draftsError && <div className="staff-empty staff-draft-empty">No editorial drafts yet. Create one from a reviewed source candidate below.</div>}
+          {activeDraftId && <EditorialDraftEditor opportunityId={activeDraftId} suggestions={draftSuggestions ?? undefined} availableSources={sources.filter(source => source.trustState === 'trusted' && source.sourceEnabled).map(({ sourceId, name, homepageUrl, sourceCategory }) => ({ sourceId, name, homepageUrl, sourceCategory }))} onClose={() => { setActiveDraftId(''); setDraftSuggestions(null) }} onChanged={() => void load()} />}
+        </section>}
+
+        {activeSection === 'staff-sources' && <section id="staff-sources" className="staff-section staff-source-registry" aria-labelledby="source-registry-title">
+          <div className="staff-section-head"><div><div className="staff-eyebrow">TRUSTED SOURCE WORKSPACE</div><h2 id="source-registry-title" tabIndex={-1}>Source registry</h2></div><span className="staff-count">{sources.length}{sources.length >= 100 ? '+' : ''} shown · up to 100</span></div>
+          <p className="staff-section-intro">Suggest institutions and publications to monitor. Collection stays off until an administrator reviews a separate fetch policy.</p>
+          {sourceError && <div className="staff-inline-error" role="status">{sourceError}</div>}
+          {sourceSuggestionHint && <p className="staff-admin-note" role="status">{sourceSuggestionHint}</p>}
+          <details className="staff-disclosure staff-source-suggestion">
+            <summary>Suggest a source</summary>
+          <form id="source-suggestion-form" className="staff-source-form" onSubmit={event => void suggestSource(event)}>
+            <label>Organization or publication<input id="source-suggestion-name" required minLength={2} maxLength={180} value={sourceName} onChange={event => setSourceName(event.target.value)} /></label>
+            <label>Official HTTPS homepage<input required type="url" maxLength={2048} placeholder="https://example.org" value={sourceHomepage} onChange={event => setSourceHomepage(event.target.value)} /></label>
+            <label>Source type<select value={sourceCategory} onChange={event => setSourceCategory(event.target.value as SourceCategory)}>{sourceCategories.map(category => <option key={category} value={category}>{sourceCategoryLabels[category]}</option>)}</select></label>
+            <button type="submit" disabled={busy === 'source-form'}>{busy === 'source-form' ? 'Submitting…' : 'Suggest source'}</button>
+            <fieldset className="staff-source-specialties"><legend>Relevant fields <small>optional; choose more than one</small></legend><div>{fields.map(field => <label key={field.id}><input type="checkbox" checked={sourceSpecialties.includes(field.id)} onChange={() => setSourceSpecialties(current => current.includes(field.id) ? current.filter(id => id !== field.id) : [...current, field.id])} />{field.label}</label>)}</div></fieldset>
+          </form>
+          </details>
+          {sources.length ? <div className="staff-source-registry-list">{sources.map(source => <article key={source.sourceId}>
+            <div className="staff-source-registry-main"><div><b>{source.name}</b><small>{sourceCategoryLabels[source.sourceCategory]} · {source.sourceSpecialties.length ? source.sourceSpecialties.map(id => fields.find(field => field.id === id)?.label ?? id).join(', ') : 'No field tags'} · {source.trustState} · suggested by {source.addedBy.replace('_', ' ')} · added {when(source.createdAt)}</small></div>{source.homepageUrl && <a href={source.homepageUrl} target="_blank" rel="noopener noreferrer">Official homepage <ExternalLinkIcon /></a>}</div>
+            <div className="staff-source-registry-state"><span>{source.collectionConfigured ? source.policyEnabled ? source.collectionEnabled ? 'Policy enabled · collection active' : 'Policy enabled · source or global switch off' : 'Policy configured · collection off' : 'No collection policy'}</span><span>{source.latestRunState ? `Latest run: ${source.latestRunState}` : source.lastCheckedAt ? `Last checked ${when(source.lastCheckedAt)}` : 'Not collected'}</span></div>
+            {session.role === 'administrator' && <div className="staff-source-registry-actions">
+              {(source.trustState === 'suggested' || source.trustState === 'pending' || source.trustState === 'paused') && <button type="button" onClick={() => void changeSourceTrust(source, 'trusted')} disabled={Boolean(busy)}>Trust source</button>}
+              {(source.trustState === 'suggested' || source.trustState === 'pending' || source.trustState === 'trusted') && <button type="button" onClick={() => void changeSourceTrust(source, source.trustState === 'trusted' ? 'paused' : 'rejected')} disabled={Boolean(busy)}>{source.trustState === 'trusted' ? 'Pause trust' : 'Reject'}</button>}
+              {source.trustState === 'rejected' && <button type="button" onClick={() => void changeSourceTrust(source, 'pending')} disabled={Boolean(busy)}>Restore to review</button>}
+              {source.collectionEnabled && <button type="button" onClick={() => void runSourceCheck(source)} disabled={Boolean(busy) || !operations?.sourceCollectionEnabled} title={!operations?.sourceCollectionEnabled ? 'Resume source collection in Operations first.' : 'Runs one safe, budgeted check of this approved feed.'}>{busy === `source-check:${source.sourceId}` ? 'Checking…' : 'Check feed now'}</button>}
+            </div>}
+            {session.role === 'administrator' && <details className="staff-source-policy"><summary>Edit source classification</summary><SourceProfileEditor sourceId={source.sourceId} sourceCategory={source.sourceCategory} sourceSpecialties={source.sourceSpecialties} profileVersion={source.sourceProfileVersion} onSaved={() => void load()} /></details>}
+            {session.role === 'administrator' && source.trustState === 'trusted' && <details className="staff-source-policy"><summary>{source.collectionConfigured ? 'Edit fetch policy' : 'Configure fetch policy'}</summary><SourcePolicyEditor sourceId={source.sourceId} homepageUrl={source.homepageUrl} onSaved={() => void load()} /></details>}
+          </article>)}</div> : <div className="staff-empty staff-source-empty">No sources in the registry yet.</div>}
+          {session.role !== 'administrator' && <p className="staff-admin-note">Editors can suggest sources. An administrator must decide whether a source is trusted.</p>}
+        </section>}
+
+        {activeSection === 'staff-published' && <section id="staff-published" className="staff-section staff-published-section" aria-labelledby="published-title">
+          <div className="staff-section-head"><div><div className="staff-eyebrow">PUBLIC CATALOGUE</div><h2 id="published-title" tabIndex={-1}>Current public listings</h2></div><span className="staff-count">{published.length}{published.length >= 100 ? '+' : ''} shown · up to 100</span></div>
+          <p className="staff-section-intro">These listings are public. Archiving removes them from browsing while retaining the record and evidence.</p>
+          {publishedError && <div className="staff-inline-error" role="status">{publishedError}</div>}
+          {published.length ? <div className="staff-published-list">{published.map(opportunity => <article key={opportunity.opportunityId}>
+            <div className="staff-draft-title"><div><span className="staff-tag">PUBLISHED · PUBLIC</span><h3>{opportunity.title}</h3></div><time>Published {when(opportunity.publishedAt)}</time></div>
+            <div className="staff-source-name">{opportunity.organizer}</div>
+            <p>{opportunity.summary}</p>
+            <div className="staff-published-actions"><small>{opportunity.adminVerified ? `Admin verified${opportunity.adminVerifiedAt ? ` · ${when(opportunity.adminVerifiedAt)}` : ''}` : 'Not admin verified'}</small><div className="staff-opportunity-actions">{session?.role === 'administrator' && <button type="button" className={opportunity.adminVerified ? 'staff-verify-button is-verified' : 'staff-verify-button'} onClick={() => void setOpportunityVerification(opportunity, !opportunity.adminVerified)} disabled={Boolean(busy)}>{busy === `verification:${opportunity.opportunityId}` ? 'Saving…' : opportunity.adminVerified ? 'Remove verification' : 'Mark admin verified'}</button>}<button type="button" onClick={() => void archiveOpportunity(opportunity)} disabled={Boolean(busy)}>{busy === `archive:${opportunity.opportunityId}` ? 'Archiving…' : 'Archive from public catalogue'}</button></div></div>
+          </article>)}</div> : !publishedError && <div className="staff-empty staff-draft-empty">No published opportunities are currently listed.</div>}
+        </section>}
+
+        {activeSection === 'staff-archived' && <section id="staff-archived" className="staff-section staff-published-section" aria-labelledby="archived-title">
+          <div className="staff-section-head"><div><div className="staff-eyebrow">RETAINED EDITORIAL RECORDS</div><h2 id="archived-title" tabIndex={-1}>Retained archive</h2></div><span className="staff-count">{archived.length}{archived.length >= 100 ? '+' : ''} shown · up to 100</span></div>
+          <p className="staff-section-intro">Archived records stay private. Reopening returns them to drafts and clears prior evidence approvals.</p>
+          {archivedError && <div className="staff-inline-error" role="status">{archivedError}</div>}
+          {archived.length ? <div className="staff-published-list">{archived.map(opportunity => <article key={opportunity.opportunityId}>
+            <div className="staff-draft-title"><div><span className="staff-tag">ARCHIVED · PRIVATE</span><h3>{opportunity.title}</h3></div><time>Previously published {when(opportunity.publishedAt)}</time></div>
+            <div className="staff-source-name">{opportunity.organizer}</div>
+            <p>{opportunity.summary}</p>
+            <div className="staff-published-actions"><small>Last changed {when(opportunity.updatedAt)}</small><button type="button" onClick={() => void reopenOpportunity(opportunity)} disabled={Boolean(busy)}>{busy === `reopen:${opportunity.opportunityId}` ? 'Reopening…' : 'Reopen for review'}</button></div>
+          </article>)}</div> : !archivedError && <div className="staff-empty staff-draft-empty">No archived opportunities are retained.</div>}
+        </section>}
+
+        {session.role === 'administrator' && activeSection === 'staff-operations' && <section id="staff-operations" className="staff-section staff-operations-section" aria-labelledby="operations-title">
+          <div className="staff-section-head"><div><div className="staff-eyebrow">ADMINISTRATION</div><h2 id="operations-title" tabIndex={-1}>Operational overview</h2></div><span className="staff-count">{operations ? `Updated ${when(operations.asOf)}` : loading ? 'Loading…' : 'Unavailable'}</span></div>
+          <p className="staff-section-intro">Start with the queues and services that may need action. Detailed budgets, activity, and source checks are grouped below. Resource figures are app-level estimates; Cloudflare’s dashboard shows account-wide usage.</p>
+          {operationsError && <div className="staff-inline-error" role="status">{operationsError}</div>}
+          {operations && <>
+            <div className="staff-ops-overview" role="group" aria-label="Operational areas that may need attention">
+              <article className="staff-ops-overview-card">
+                <div><span className="staff-eyebrow">EDITORIAL QUEUE</span><strong>{operations.catalogue.pendingCandidates}</strong><p>{operations.catalogue.unpublishedOpportunities} unpublished {operations.catalogue.unpublishedOpportunities === 1 ? 'draft' : 'drafts'}</p></div>
+                <button className="staff-ops-link" type="button" onClick={() => navigateToSection('staff-review')}>Review candidates</button>
+              </article>
+              <article className={`staff-ops-overview-card${operations.catalogue.overdueSources ? ' needs-attention' : ''}`}>
+                <div><span className="staff-eyebrow">SOURCE CHECKS</span><strong>{operations.catalogue.overdueSources}</strong><p>overdue of {operations.catalogue.trustedEnabledSources} active trusted sources</p></div>
+                <button className="staff-ops-link" type="button" onClick={() => navigateToSection('staff-sources')}>Review sources</button>
+              </article>
+              <article className={`staff-ops-overview-card${operations.sourceRunsToday.failed + operations.sourceRunsToday.blocked ? ' needs-attention' : ''}`}>
+                <div><span className="staff-eyebrow">SOURCE RUNS · TODAY UTC</span><strong>{operations.sourceRunsToday.total}</strong><p>{operations.sourceRunsToday.succeeded} succeeded · {operations.sourceRunsToday.failed} failed · {operations.sourceRunsToday.blocked} blocked</p></div>
+                <span className="staff-ops-card-note">{operations.catalogue.publishedOpportunities} public listings</span>
+              </article>
+            </div>
+            <details className="staff-disclosure staff-activity-disclosure">
+              <summary><span>Activity and audit summary</span><span className="staff-disclosure-meta">{operations.activity.total} actions · 7 days</span></summary>
+            <section className="staff-ops-panel staff-activity-panel" aria-label="Aggregate administrative activity for the last seven days">
+              <div className="staff-ops-panel-title"><div><span className="staff-eyebrow">ADMIN ACTIVITY · LAST 7 DAYS</span><h3>Editorial and system changes</h3></div><span>Since {new Date(operations.activity.since).toLocaleDateString()}</span></div>
+              <div className="staff-activity-grid">
+                <article><span>Published</span><strong>{operations.activity.published}</strong></article>
+                <article><span>Archived</span><strong>{operations.activity.archived}</strong></article>
+                <article><span>Reopened for review</span><strong>{operations.activity.reopenedForReview}</strong></article>
+                <article><span>Draft updates</span><strong>{operations.activity.draftsSaved}</strong></article>
+                <article><span>Candidate reviews</span><strong>{operations.activity.candidateReviews}</strong></article>
+                <article><span>Source changes</span><strong>{operations.activity.sourceChanges}</strong></article>
+                <article><span>Manual source checks</span><strong>{operations.activity.manualSourceChecks}</strong></article>
+                <article><span>Staff access</span><strong>{operations.activity.staffChanges}</strong></article>
+                <article><span>Safety controls</span><strong>{operations.activity.controlChanges}</strong></article>
+              </div>
+              <p className="staff-activity-note">{operations.activity.total} audited actions in total. Counts contain no staff names or individual event details.</p>
+            </section>
+            </details>
+            <div className="staff-ops-secondary">
+              <details className="staff-disclosure staff-budget-disclosure">
+                <summary><span>Resource budgets and forecasts</span><span className="staff-disclosure-meta">{Math.max(operations.sourceScans.percent, operations.sharedInterestMarks.percent, operations.telegramLinkSetup.budget.percent, operations.telegramDelivery.budget.percent, ...(operations.inference.configured ? [operations.inference.percent] : []))}% of highest app budget used</span></summary>
+              <div className="staff-ops-grid">
+              <section className="staff-ops-panel" aria-label="Daily application budgets">
+                <div className="staff-ops-panel-title"><div><span className="staff-eyebrow">DAILY APP BUDGETS</span><h3>Usage before provider limits</h3></div><span>{operations.windowStartUtc} UTC</span></div>
+                <ResourceMeter label="Source scans" item={operations.sourceScans} note={operations.sourceScanWindowInitialized ? 'Project scan counter · pauses optional collection at 70%' : 'No scan recorded today · project ceiling is configured'} />
+                <ResourceMeter label="Anonymous shared saves" item={operations.sharedInterestMarks} note={operations.sharedInterestMarkWindowInitialized ? 'Opt-in mark counter · pauses new marks at 70%; removals stay available' : 'No shared mark today · project ceiling is configured'} />
+                <ResourceMeter label="Telegram setup links" item={operations.telegramLinkSetup.budget} note={`${operations.telegramLinkSetup.activeChallenges} of ${operations.telegramLinkSetup.activeChallengeCap} short-lived links active · pauses at 70% · resets ${new Date(operations.telegramLinkSetup.resetsAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })} local time`} />
+                <ResourceMeter label="Telegram messages" item={operations.telegramDelivery.budget} note={operations.telegramDelivery.budgetWindowInitialized ? 'Project message cap · standard sends stop at 70%; deadlines may use reserve to 85%' : 'No message sent today · project ceiling is configured'} />
+                {operations.inference.configured ? <ResourceMeter label="AI inference estimate" item={operations.inference} note="Project estimate from reserved and reported model units; not provider billing." /> : <div className="staff-unconfigured-resource"><b>AI inference</b><span>Budget not configured</span><small>No model usage is being reported to this app.</small></div>}
+                <div className="staff-ops-thresholds"><span>Normal &lt; 50%</span><span>Notice 50%</span><span>Protect 70%</span><span>Cooldown 85%</span><span>Core-only 95%</span></div>
+              </section>
+              </div>
+              </details>
+              <details className="staff-disclosure staff-automation-disclosure">
+              <summary><span>Automation controls</span><span className="staff-disclosure-meta">{[operations.sourceCollectionEnabled, operations.telegramLinkingEnabled, operations.telegramDeliveryEnabled, operations.aiExtractionEnabled].filter(Boolean).length} of 4 active</span></summary>
+              <section className="staff-ops-panel" aria-label="Feature availability">
+                <div className="staff-ops-panel-title"><div><span className="staff-eyebrow">AUTOMATION STATE</span><h3>Current safeguards</h3></div></div>
+                <div className="staff-feature-control"><FeatureStatus label="Source collection" enabled={operations.sourceCollectionEnabled} detail={!operations.sourceCollectionEnabled && operations.sourceCollectionConfiguredEnabled ? 'Deployment safety setting is off' : undefined} /><button type="button" onClick={() => void setSourceCollection(!operations.sourceCollectionConfiguredEnabled)} disabled={Boolean(busy)}>{operations.sourceCollectionConfiguredEnabled ? 'Pause' : 'Resume'}</button></div>
+                <div className="staff-feature-control"><FeatureStatus label="Telegram opt-ins" enabled={operations.telegramLinkingEnabled} detail={!operations.telegramLinkingEnabled && operations.telegramLinkingConfiguredEnabled ? 'Service or retention gate is off' : 'Controls new private-chat setup; /stop remains available'} /><button type="button" onClick={() => void setTelegramLinking(!operations.telegramLinkingConfiguredEnabled)} disabled={Boolean(busy)}>{operations.telegramLinkingConfiguredEnabled ? 'Pause' : 'Resume'}</button></div>
+                <div className="staff-feature-control"><FeatureStatus label="Telegram digest delivery" enabled={operations.telegramDeliveryEnabled} detail={!operations.telegramDeliveryEnabled && operations.telegramDeliveryConfiguredEnabled ? 'Deployment, credentials, URL or retention gate is off' : `${operations.telegramDelivery.queue.queuedDigests} queued · ${operations.telegramDelivery.queue.retryDigests} retry · ${operations.telegramDelivery.queue.uncertainDigests} uncertain`} /><button type="button" onClick={() => void setTelegramDelivery(!operations.telegramDeliveryConfiguredEnabled)} disabled={Boolean(busy)}>{operations.telegramDeliveryConfiguredEnabled ? 'Pause' : 'Resume'}</button></div>
+                <div className="staff-feature-status"><div><b>Telegram queue</b><small>{operations.telegramDelivery.queue.pendingEvents} pending items · {operations.telegramDelivery.queue.blockedDigests} blocked · {operations.telegramDelivery.queue.sentToday} sent today</small></div></div>
+                <div className="staff-feature-control"><FeatureStatus label="AI extraction" enabled={operations.aiExtractionEnabled} detail={!operations.aiExtractionEnabled && operations.aiExtractionConfiguredEnabled ? 'Deployment gate or Workers AI binding is off' : 'One-off, evidence-checked suggestions; editors must review every result'} /><button type="button" onClick={() => void setAiExtraction(!operations.aiExtractionConfiguredEnabled)} disabled={Boolean(busy)}>{operations.aiExtractionConfiguredEnabled ? 'Pause' : 'Resume'}</button></div>
+                <FeatureStatus label="Cloudflare account metrics" enabled={false} detail="Check the Cloudflare dashboard for authoritative account usage" />
+                <p className="staff-ops-caveat">Administrators can pause or resume optional automation here. Resume also requires its deployment safety setting and usage budget. Provider-level telemetry is not connected.</p>
+              </section>
+              </details>
+            </div>
+            <details className="staff-disclosure staff-source-health">
+              <summary><span>Source freshness</span><span className="staff-disclosure-meta">{operations.sources.length} sources</span></summary>
+            <section className="staff-source-health-content" aria-labelledby="source-health-title">
+              <div className="staff-ops-panel-title"><div><span className="staff-eyebrow">SOURCE REVIEW</span><h3 id="source-health-title">Latest checks by source</h3></div><span>{operations.sources.length} shown · up to 50</span></div>
+              {operations.sources.length ? <div className="staff-source-health-list">{operations.sources.map(source => <article key={source.sourceId}>
+                <div><b>{source.name}</b><small>{source.trustState} · {source.collectionEnabled ? `scheduled every ${source.cadenceMinutes ?? '—'} min` : 'collection disabled'}</small></div>
+                <div><span className={`staff-health-dot ${source.latestRunState === 'succeeded' ? 'good' : source.latestRunState === 'failed' || source.latestRunState === 'blocked' ? 'warning' : ''}`} />{source.latestRunState ?? 'Not checked'}</div>
+                <div><small>Last checked</small><span>{source.lastCheckedAt ? when(source.lastCheckedAt) : 'Never'}</span></div>
+                <div>{source.latestFailureCode && <span className="staff-failure-code">{source.latestFailureCode}</span>}</div>
+              </article>)}</div> : <div className="staff-empty staff-source-empty">No source records are configured.</div>}
+            </section>
+            </details>
+          </>}
+        </section>}
+
+        {session.role === 'administrator' && activeSection === 'staff-access' && <section id="staff-access" className="staff-section staff-admin-section" aria-labelledby="staff-title">
+          <div className="staff-section-head"><div><div className="staff-eyebrow">ADMINISTRATION</div><h2 id="staff-title" tabIndex={-1}>Account roster</h2></div><span className="staff-count">{staff.length} accounts</span></div>
+          <p className="staff-section-intro">Grant access by account reference. This roster stores no names, email addresses, or reader preferences.</p>
+          {staffAdminError && <div className="staff-inline-error" role="status">{staffAdminError}</div>}
+          <form className="staff-add-form" onSubmit={event => void addStaff(event)}>
+            <h3>Add a staff account</h3>
+            <label>Oppserve account reference<input required value={newProviderSubject} onChange={event => setNewProviderSubject(event.target.value)} maxLength={255} autoComplete="off" /></label>
+            <label>Role<select value={newRole} onChange={event => setNewRole(event.target.value as StaffRole)}><option value="editor">Editor</option><option value="administrator">Administrator</option></select></label>
+            <button type="submit" disabled={busy === 'staff-form'}>{busy === 'staff-form' ? 'Saving…' : 'Add or restore access'}</button>
+          </form>
+          <div className="staff-roster" role="table" aria-label="Staff access list">
+            <div className="staff-roster-head" role="row"><span role="columnheader">ACCOUNT REFERENCE</span><span role="columnheader">ROLE</span><span role="columnheader">STATUS</span><span role="columnheader">ACTION</span></div>
+            {staff.map(member => <div className="staff-roster-row" role="row" key={member.staffPrincipalId}>
+              <div role="cell"><span className="staff-roster-mobile-label">Account reference</span><code>{member.providerSubject}</code></div>
+              <span role="cell"><span className="staff-roster-mobile-label">Role</span><span className="staff-roster-value">{member.active ? member.role : <em>{member.role}</em>}</span></span>
+              <span role="cell"><span className="staff-roster-mobile-label">Status</span><span className="staff-roster-value"><i className={member.active ? 'staff-status-active' : 'staff-status-inactive'} />{member.active ? 'Active' : 'Inactive'}</span></span>
+              <div role="cell" className="staff-row-actions">
+                <span className="staff-roster-mobile-label">Actions</span>
+                {member.active ? <><select aria-label={`Role for ${member.providerSubject}`} value={roleEdits[member.staffPrincipalId] ?? member.role} onChange={event => setRoleEdits(current => ({ ...current, [member.staffPrincipalId]: event.target.value as StaffRole }))}><option value="editor">Editor</option><option value="administrator">Administrator</option></select><button type="button" onClick={() => void updateStaff(member, { role: roleEdits[member.staffPrincipalId] ?? member.role })} disabled={busy === member.staffPrincipalId}>Save</button><button className="staff-revoke" type="button" onClick={() => void updateStaff(member, { active: false })} disabled={busy === member.staffPrincipalId}>Deactivate</button></> : <button type="button" onClick={() => void restoreStaff(member)} disabled={Boolean(busy)}>Restore</button>}
+              </div>
+            </div>)}
+            {!staff.length && <div className="staff-empty staff-roster-empty">No staff accounts are provisioned yet.</div>}
+          </div>
+          <p className="staff-admin-note">At least one active administrator must always remain.</p>
+        </section>}
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+      </>}
+
+    </div>
+  </main>
+}
+
+function ResourceMeter({ label, item, note }: { label: string; item: ResourceUse; note: string }) {
+  return <div className="staff-resource-meter">
+    <div className="staff-resource-label"><b>{label}</b><strong>{item.total.toLocaleString()} / {item.budget.toLocaleString()} · {item.percent}%</strong></div>
+    <div className="staff-resource-track" role="img" aria-label={`${label}: ${item.percent}% used; straight-line pace projects ${item.projectedPercent}% by midnight UTC`}><span style={{ width: `${Math.min(100, item.percent)}%` }} /></div>
+    <div className="staff-resource-note"><small>{note}</small><span className={`staff-mode staff-mode-${item.mode}`}>{item.mode.replace('_', ' ')}</span></div>
+    <small className="staff-resource-reserve">{item.used.toLocaleString()} used · {item.reserved.toLocaleString()} reserved</small>
+    <small className={`staff-resource-forecast${item.projectedPercent >= 85 ? ' staff-resource-forecast-risk' : item.projectedPercent >= 50 ? ' staff-resource-forecast-notice' : ''}`}>Straight-line pace estimate: {item.projectedTotal.toLocaleString()} by midnight UTC ({item.projectedPercent}% · {item.projectedMode.replace('_', ' ')})</small>
+  </div>
+}
+
+function FeatureStatus({ label, enabled, detail }: { label: string; enabled: boolean; detail?: string }) {
+  return <div className="staff-feature-status"><div><b>{label}</b>{detail && <small>{detail}</small>}</div><span className={enabled ? 'enabled' : 'disabled'}><i />{enabled ? 'On' : 'Off'}</span></div>
+}

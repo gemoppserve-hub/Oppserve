@@ -1,0 +1,9 @@
+# Public OAuth client ID for this app's Web application credential.
+GOOGLE_OAUTH_CLIENT_ID=
+
+# Secret key for HMAC pseudonyms stored in staff_access; keep only in local .dev.vars
+# or the deployment secret store. Use a cryptographically random value of at least 32 bytes.
+STAFF_IDENTITY_HMAC_KEY=
+
+# One-time secret for first-administrator bootstrap. Keep private and remove after use.
+INITIAL_ADMIN_BOOTSTRAP_TOKEN=

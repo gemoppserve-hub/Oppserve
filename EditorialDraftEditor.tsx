@@ -1,0 +1,206 @@
+import { useCallback, useEffect, useState } from 'react'
+import { fields, opportunityTypes, participationFormats } from '../domain/taxonomy.js'
+import { sourceCategoryLabels, type SourceCategory } from '../domain/source.js'
+import './EditorialDraftEditor.css'
+
+type DateClaim = { state: string; displayLabel: string; startsOn: string | null; endsOn: string | null; evidenceIds: string[]; competingClaims: Array<{ displayLabel: string; evidenceIds: string[] }> }
+type TextClaim = { state: string; displayLabel: string; evidenceIds: string[]; competingClaims: Array<{ displayLabel: string; evidenceIds: string[] }> }
+type FinancialClaim = { state: string; displayLabel: string; summary: string; amount: number | null; currency: string | null; evidenceIds: string[]; competingClaims?: Array<{ displayLabel: string; evidenceIds: string[] }> }
+type Evidence = { id: string; sourceId: string; fieldPath: string; authorityRole: 'primary' | 'discovery' | 'unknown'; pageUrl: string; excerpt: string; confidence: number }
+type DraftData = {
+  title: string; organizer: string; type: typeof opportunityTypes[number]; formats: typeof participationFormats[number][]
+  eventDate: DateClaim; deadline: DateClaim; location: { mode: 'in_person' | 'online' | 'hybrid' | 'unknown'; label: string }
+  fields: string[]; topics: string[]; summary: string; eligibility: TextClaim; cost: FinancialClaim; funding: FinancialClaim
+  openState: 'open' | 'closed' | 'unknown'; featured: boolean; evidence: Evidence[]
+}
+type DraftDetail = { opportunityId: string; updatedAt: string; editorialState: 'draft' | 'in_review'; candidateItemUrl: string | null; sources: Array<{ id: string; name: string; homepageUrl: string | null }>; data: DraftData }
+type AvailableSource = { sourceId: string; name: string; homepageUrl: string | null; sourceCategory: SourceCategory }
+type DraftSuggestions = { model: string; extraction: { sourceId: string; sourcePageUrl: string; observedAt: string; evidenceCheck: string; claims: Record<string, { state: string; values: Array<{ text: string; quote: string }> }> } }
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const response = await fetch(path, { ...init, cache: 'no-store', headers: { ...(init?.body ? { 'Content-Type': 'application/json' } : {}), ...init?.headers } })
+  const body = await response.json() as Record<string, unknown>
+  if (!response.ok) throw new Error(typeof body.error === 'string' ? body.error : 'request_failed')
+  return body as T
+}
+
+const evidencePaths = ['title', 'organizer', 'eventDate', 'deadline', 'eligibility', 'fee', 'funding', 'format', 'location', 'other']
+const financialStates = ['confirmed', 'not_found', 'unclear', 'conflicting', 'not_applicable']
+const dateStates = ['confirmed', 'estimated', 'unclear', 'conflicting', 'not_announced', 'rolling']
+
+export default function EditorialDraftEditor({ opportunityId, suggestions, availableSources, onClose, onChanged }: { opportunityId: string; suggestions?: DraftSuggestions; availableSources: AvailableSource[]; onClose: () => void; onChanged: () => void }) {
+  const [draft, setDraft] = useState<DraftDetail | null>(null)
+  const [data, setData] = useState<DraftData | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
+  const [sourceToLink, setSourceToLink] = useState('')
+
+  const load = useCallback(async () => {
+    setBusy(true); setError('')
+    try { const value = await request<DraftDetail>(`/api/editorial/drafts/${opportunityId}`); setDraft(value); setData(value.data) }
+    catch { setError('This draft could not be loaded. Refresh the staff workspace and try again.') }
+    finally { setBusy(false) }
+  }, [opportunityId])
+  useEffect(() => { void load() }, [load])
+
+  async function linkSource() {
+    if (!sourceToLink) return
+    setBusy(true); setError(''); setNotice('')
+    try {
+      const result = await request<{ linked: boolean }>(`/api/editorial/drafts/${opportunityId}/sources`, { method: 'POST', body: JSON.stringify({ sourceId: sourceToLink }) })
+      setSourceToLink('')
+      await load()
+      setNotice(result.linked ? 'Approved source linked. Claims still need their own evidence review.' : 'This approved source is already linked.')
+      onChanged()
+    } catch (reason) {
+      const code = reason instanceof Error ? reason.message : ''
+      setError(code === 'source_not_trusted' ? 'That source is no longer approved and enabled. Refresh the source registry.' : code === 'not_found' ? 'This draft is no longer open for editing.' : code === 'stale_draft' ? 'This draft changed while you were editing. Reload it before linking another source.' : 'The source could not be linked.')
+    } finally { setBusy(false) }
+  }
+
+  async function unlinkSource(sourceId: string) {
+    setBusy(true); setError(''); setNotice('')
+    try {
+      const result = await request<{ unlinked: boolean }>(`/api/editorial/drafts/${opportunityId}/sources`, { method: 'DELETE', body: JSON.stringify({ sourceId }) })
+      await load()
+      setNotice(result.unlinked ? 'Source removed from this draft.' : 'That source was already detached.')
+      onChanged()
+    } catch (reason) {
+      const code = reason instanceof Error ? reason.message : ''
+      setError(code === 'source_in_use' ? 'Remove this source’s evidence first, then detach it.' : code === 'last_source' ? 'Keep at least one source attached to the draft.' : code === 'stale_draft' ? 'This draft changed while you were editing. Reload it before removing a source.' : 'The source could not be detached.')
+    } finally { setBusy(false) }
+  }
+
+  function update<K extends keyof DraftData>(key: K, value: DraftData[K]) { setData(current => current ? { ...current, [key]: value } : current) }
+  function patchClaim(key: 'eventDate' | 'deadline' | 'eligibility' | 'cost' | 'funding', changes: Record<string, unknown>) {
+    setData(current => current ? { ...current, [key]: { ...current[key], ...changes } } : current)
+  }
+  function changeClaimState(key: 'eventDate' | 'deadline' | 'eligibility' | 'cost' | 'funding', state: string) {
+    const claim = data?.[key]
+    if (!claim) return
+    const alternatives = 'competingClaims' in claim ? (claim.competingClaims ?? []) : []
+    const changes: Record<string, unknown> = { state, competingClaims: state === 'conflicting' && alternatives.length < 2
+      ? [...alternatives, ...Array.from({ length: 2 - alternatives.length }, () => ({ displayLabel: '', evidenceIds: [] as string[] }))]
+      : state === 'conflicting' ? alternatives : [] }
+    if ((key === 'cost' || key === 'funding') && state !== 'confirmed') Object.assign(changes, { amount: null, currency: null })
+    patchClaim(key, changes)
+  }
+  function toggleClaimEvidence(key: 'eventDate' | 'deadline' | 'eligibility' | 'cost' | 'funding', id: string) {
+    const claim = data?.[key]
+    if (!claim) return
+    const ids = claim.evidenceIds.includes(id) ? claim.evidenceIds.filter(item => item !== id) : [...claim.evidenceIds, id]
+    patchClaim(key, { evidenceIds: ids })
+  }
+  function updateEvidence(id: string, changes: Partial<Evidence>) {
+    update('evidence', data?.evidence.map(item => item.id === id ? { ...item, ...changes } : item) ?? [])
+  }
+  function addEvidence() {
+    const id = `ev-${crypto.randomUUID().replaceAll('-', '')}`
+    update('evidence', [...(data?.evidence ?? []), { id, sourceId: draft?.sources[0]?.id ?? '', fieldPath: 'other', authorityRole: 'unknown', pageUrl: draft?.sources[0]?.homepageUrl ?? '', excerpt: '', confidence: 1 }])
+  }
+  function addSuggestedEvidence(claim: string, quote: string) {
+    if (!draft || !data || !suggestions) return
+    const sourceId = suggestions.extraction.sourceId
+    if (!draft.sources.some(source => source.id === sourceId)) {
+      setError('The suggestion source is not linked to this draft; add evidence from a linked source instead.')
+      return
+    }
+    const fieldPath: Record<string, string> = {
+      title: 'title', organizer: 'organizer', opportunityType: 'format', participationFormat: 'format',
+      summary: 'other', location: 'location', eventDate: 'eventDate', deadline: 'deadline',
+      eligibility: 'eligibility', fee: 'fee', funding: 'funding',
+    }
+    if (data.evidence.some(item => item.sourceId === sourceId && item.pageUrl === suggestions.extraction.sourcePageUrl && item.fieldPath === fieldPath[claim] && item.excerpt === quote)) {
+      setNotice('That exact quote is already in this draft’s evidence list.')
+      return
+    }
+    const id = `ev-${crypto.randomUUID().replaceAll('-', '')}`
+    update('evidence', [...data.evidence, {
+      id, sourceId, fieldPath: fieldPath[claim] ?? 'other', authorityRole: 'unknown', pageUrl: suggestions.extraction.sourcePageUrl,
+      excerpt: quote, confidence: 1,
+    }])
+    setError('')
+    setNotice('Quote added as unreviewed evidence. Link it to the relevant claim and check the source before publication.')
+  }
+
+  async function save(editorialState: 'draft' | 'in_review') {
+    if (!draft || !data) return
+    if (data.fields.length === 0) {
+      setError('Choose at least one relevant field before saving this opportunity.')
+      return
+    }
+    setBusy(true); setError(''); setNotice('')
+    try {
+      const result = await request<{ updatedAt: string }>(`/api/editorial/drafts/${opportunityId}`, { method: 'PUT', body: JSON.stringify({ expectedUpdatedAt: draft.updatedAt, editorialState, ...data }) })
+      setDraft({ ...draft, updatedAt: result.updatedAt, editorialState, data })
+      setNotice(editorialState === 'in_review' ? 'Saved and marked ready for publication review.' : 'Private draft saved.')
+      onChanged()
+    } catch (reason) {
+      const code = reason instanceof Error ? reason.message : ''
+      setError(code === 'stale_draft' ? 'This draft changed elsewhere. Reload it before saving.' : code === 'invalid_record' ? 'Check required details, claim evidence, and that every evidence page uses its source’s official or approved host.' : 'The draft could not be saved.')
+    } finally { setBusy(false) }
+  }
+
+  async function publish() {
+    if (!draft) return
+    setBusy(true); setError(''); setNotice('')
+    try {
+      await request(`/api/editorial/drafts/${opportunityId}/publish`, { method: 'POST', body: JSON.stringify({ expectedUpdatedAt: draft.updatedAt }) })
+      setNotice('Opportunity published to the public catalogue.')
+      onChanged(); onClose()
+    } catch (reason) {
+      const code = reason instanceof Error ? reason.message : ''
+      setError(code === 'invalid_record' ? 'Publication is blocked: claims need evidence from trusted sources, and evidence pages must stay on their official or approved hosts.' : code === 'stale_draft' ? 'This draft changed elsewhere. Reload it before publishing.' : 'The opportunity could not be published.')
+    } finally { setBusy(false) }
+  }
+
+  if (!data || !draft) return <section className="draft-editor"><button className="draft-editor-close" onClick={onClose}>Close</button><p>{busy ? 'Loading private draft…' : error || 'Draft unavailable.'}</p></section>
+
+  const authorityNote = (evidenceIds: string[]) => {
+    const selected = data.evidence.filter(item => evidenceIds.includes(item.id))
+    if (selected.some(item => item.authorityRole === 'primary')) return null
+    if (selected.some(item => item.authorityRole === 'discovery')) {
+      return <small className="draft-evidence-authority-note">Only discovery-source evidence is linked. Check the organizer, publisher or funder’s original page when available.</small>
+    }
+    if (selected.some(item => item.authorityRole === 'unknown')) {
+      return <small className="draft-evidence-authority-note">The authority role for linked evidence has not been assessed. Check the source before publication review.</small>
+    }
+    return null
+  }
+  const evidencePicker = (key: 'eventDate' | 'deadline' | 'eligibility' | 'cost' | 'funding') => <div className="draft-evidence-links"><span>Evidence for this claim</span>{data.evidence.length ? data.evidence.map(item => <label key={item.id}><input type="checkbox" checked={data[key].evidenceIds.includes(item.id)} onChange={() => toggleClaimEvidence(key, item.id)} />{item.authorityRole === 'primary' ? 'Original authority' : item.authorityRole === 'discovery' ? 'Discovery source' : 'Role not assessed'} · {item.fieldPath}: {item.excerpt.slice(0, 70) || 'New evidence'}</label>) : <small>Add source evidence below.</small>}{authorityNote(data[key].evidenceIds)}</div>
+  const conflictingClaimsEditor = (key: 'eventDate' | 'deadline' | 'eligibility' | 'cost' | 'funding') => {
+    const claim = data[key]
+    const alternatives = 'competingClaims' in claim ? (claim.competingClaims ?? []) : []
+    if (claim.state !== 'conflicting') return null
+    return <div className="draft-conflicts"><div><b>Competing source claims</b><small>Enter at least two alternatives and link evidence for each one.</small></div>{alternatives.map((alternative, index) => <article key={`${key}-${index}`}><label>Alternative {index + 1}<input value={alternative.displayLabel} onChange={event => patchClaim(key, { competingClaims: alternatives.map((item, itemIndex) => itemIndex === index ? { ...item, displayLabel: event.target.value } : item) })} /></label><div className="draft-evidence-links"><span>Evidence for this alternative</span>{data.evidence.map(item => <label key={item.id}><input type="checkbox" checked={alternative.evidenceIds.includes(item.id)} onChange={() => patchClaim(key, { competingClaims: alternatives.map((current, itemIndex) => itemIndex === index ? { ...current, evidenceIds: current.evidenceIds.includes(item.id) ? current.evidenceIds.filter(id => id !== item.id) : [...current.evidenceIds, item.id] } : current) })} />{item.authorityRole === 'primary' ? 'Original authority' : item.authorityRole === 'discovery' ? 'Discovery source' : 'Role not assessed'} · {item.fieldPath}: {item.excerpt.slice(0, 70) || 'New evidence'}</label>)}{authorityNote(alternative.evidenceIds)}</div></article>)}</div>
+  }
+  const dateEditor = (title: string, key: 'eventDate' | 'deadline') => <fieldset className="draft-claim"><legend>{title}</legend><div className="draft-form-grid"><label>Status<select value={data[key].state} onChange={event => changeClaimState(key, event.target.value)}>{dateStates.map(value => <option key={value}>{value}</option>)}</select></label><label>Public label<input value={data[key].displayLabel} onChange={event => patchClaim(key, { displayLabel: event.target.value })} /></label><label>Start date<input type="date" value={data[key].startsOn ?? ''} onChange={event => patchClaim(key, { startsOn: event.target.value || null })} /></label><label>End date<input type="date" value={data[key].endsOn ?? ''} onChange={event => patchClaim(key, { endsOn: event.target.value || null })} /></label></div>{evidencePicker(key)}{conflictingClaimsEditor(key)}</fieldset>
+  const financialEditor = (title: string, key: 'cost' | 'funding') => <fieldset className="draft-claim"><legend>{title}</legend><div className="draft-form-grid"><label>Status<select value={data[key].state} onChange={event => changeClaimState(key, event.target.value)}>{financialStates.map(value => <option key={value}>{value}</option>)}</select></label><label>Public label<input value={data[key].displayLabel} onChange={event => patchClaim(key, { displayLabel: event.target.value })} /></label><label>Amount<input type="number" min="0" step="any" value={data[key].amount ?? ''} onChange={event => patchClaim(key, { amount: event.target.value === '' ? null : Number(event.target.value) })} /></label><label>Currency<input maxLength={3} placeholder="USD" value={data[key].currency ?? ''} onChange={event => patchClaim(key, { currency: event.target.value ? event.target.value.toUpperCase() : null })} /></label><label className="draft-form-wide">Details<textarea rows={2} value={data[key].summary} onChange={event => patchClaim(key, { summary: event.target.value })} /></label></div>{evidencePicker(key)}{conflictingClaimsEditor(key)}</fieldset>
+
+  return <section className="draft-editor" aria-labelledby="draft-editor-title">
+    <header className="draft-editor-head"><div><span className="staff-eyebrow">PRIVATE · {draft.editorialState === 'in_review' ? 'IN REVIEW' : 'DRAFT'}</span><h2 id="draft-editor-title">Edit opportunity</h2><p>Only public, reviewed sources can support publication. Funding and dates stay marked unclear unless the evidence supports a stronger claim.</p></div><button className="draft-editor-close" onClick={onClose}>Close</button></header>
+    <section className="draft-linked-sources" aria-labelledby="draft-linked-sources-title">
+      <div><h3 id="draft-linked-sources-title">Sources attached to this draft</h3><p>Attach approved organizers, publishers, or funders so each evidence item can point to its original source. Linking a source does not verify any claim.</p></div>
+      {draft.candidateItemUrl && <aside className="draft-discovery-item"><b>Linked announcement from the collected source</b><p>This is a discovery link from the feed. Review the page and organization before using it as original evidence.</p><a href={draft.candidateItemUrl} target="_blank" rel="noopener noreferrer">Open linked announcement ↗</a></aside>}
+      {draft.sources.length ? <ul>{draft.sources.map(source => {
+        const profile = availableSources.find(item => item.sourceId === source.id)
+        const usedByEvidence = data.evidence.some(item => item.sourceId === source.id)
+        return <li key={source.id}><span><b>{source.name}</b>{profile && <small>{sourceCategoryLabels[profile.sourceCategory]}</small>}{usedByEvidence && <small>Evidence uses this source; remove that evidence before detaching it.</small>}</span><div className="draft-linked-source-actions">{source.homepageUrl && <a href={source.homepageUrl} target="_blank" rel="noopener noreferrer">Official site ↗</a>}{usedByEvidence ? null : draft.sources.length <= 1 ? <small>Keep at least one source attached.</small> : <button type="button" disabled={busy} onClick={() => void unlinkSource(source.id)}>Remove</button>}</div></li>
+      })}</ul> : <p>No source is attached yet.</p>}
+      {availableSources.some(source => !draft.sources.some(linked => linked.id === source.sourceId)) && <div className="draft-link-source-control"><label htmlFor="draft-source-to-link">Add an approved source<select id="draft-source-to-link" value={sourceToLink} onChange={event => setSourceToLink(event.target.value)}><option value="">Choose a trusted source…</option>{availableSources.filter(source => !draft.sources.some(linked => linked.id === source.sourceId)).map(source => <option key={source.sourceId} value={source.sourceId}>{source.name} · {sourceCategoryLabels[source.sourceCategory]}</option>)}</select></label><button type="button" disabled={busy || !sourceToLink} onClick={() => void linkSource()}>Attach source</button></div>}
+    </section>
+    {error && <div className="staff-inline-error" role="alert">{error}</div>}{notice && <div className="draft-editor-notice" role="status">{notice}</div>}
+    {suggestions && <section className="draft-ai-panel" aria-label="Ephemeral AI extraction suggestions"><div><span className="staff-eyebrow">TEMPORARY MODEL SUGGESTIONS · {suggestions.model}</span><h3>Review before using</h3><p>These suggestions are held only in this page session. Quotes matched the feed text; that does not verify the interpretation. Add a quote as unreviewed evidence, then link and review it below.</p></div><div className="draft-ai-claims">{Object.entries(suggestions.extraction.claims).map(([field, claim]) => <article key={field}><b>{field.replace(/[A-Z]/g, letter => ` ${letter.toLowerCase()}`)} · {claim.state}</b>{claim.values.length ? claim.values.map((value, index) => <div className="draft-ai-value" key={`${field}-${index}`}><span>{value.text}</span><q>{value.quote}</q><button type="button" onClick={() => addSuggestedEvidence(field, value.quote)}>Add quote as unreviewed evidence</button></div>) : <small>No supported value extracted from this source excerpt.</small>}</article>)}</div></section>}
+    <div className="draft-editor-form">
+      <section><h3>Opportunity overview</h3><div className="draft-form-grid"><label className="draft-form-wide">Title<input required minLength={4} maxLength={240} value={data.title} onChange={event => update('title', event.target.value)} /></label><label>Organizer<input required value={data.organizer} onChange={event => update('organizer', event.target.value)} /></label><label>Opportunity type<select value={data.type} onChange={event => update('type', event.target.value as DraftData['type'])}>{opportunityTypes.map(value => <option key={value} value={value}>{value.replaceAll('_', ' ')}</option>)}</select></label><label className="draft-form-wide">Summary<textarea rows={3} value={data.summary} onChange={event => update('summary', event.target.value)} /></label><label>Format<select value={data.formats[0] ?? 'other'} onChange={event => update('formats', [event.target.value as DraftData['formats'][number]])}>{participationFormats.map(value => <option key={value} value={value}>{value.replaceAll('_', ' ')}</option>)}</select></label><label>Open status<select value={data.openState} onChange={event => update('openState', event.target.value as DraftData['openState'])}><option value="unknown">Unknown</option><option value="open">Open</option><option value="closed">Closed</option></select></label><label>Location type<select value={data.location.mode} onChange={event => update('location', { ...data.location, mode: event.target.value as DraftData['location']['mode'] })}><option value="unknown">Unknown</option><option value="in_person">In person</option><option value="online">Online</option><option value="hybrid">Hybrid</option></select></label><label>Location label<input value={data.location.label} onChange={event => update('location', { ...data.location, label: event.target.value })} /></label></div>
+        <div className="draft-choice-group" aria-describedby="draft-field-guidance"><strong>Relevant fields</strong><p id="draft-field-guidance">Choose at least one field to save this opportunity. You can select several.</p><div>{fields.map(field => <label key={field.id}><input type="checkbox" checked={data.fields.includes(field.id)} onChange={() => update('fields', data.fields.includes(field.id) ? data.fields.filter(id => id !== field.id) : [...data.fields, field.id])} />{field.label}</label>)}</div></div>
+        <label className="draft-topics">Topics, separated by commas<input value={data.topics.join(', ')} onChange={event => update('topics', event.target.value.split(',').map(value => value.trim()).filter(Boolean))} /></label>
+      </section>
+      <section><h3>Dates and eligibility</h3>{dateEditor('Event dates', 'eventDate')}{dateEditor('Submission deadline', 'deadline')}<fieldset className="draft-claim"><legend>Eligibility</legend><div className="draft-form-grid"><label>Status<select value={data.eligibility.state} onChange={event => changeClaimState('eligibility', event.target.value)}>{['stated', 'not_stated', 'unclear', 'conflicting'].map(value => <option key={value}>{value}</option>)}</select></label><label>Public label<input value={data.eligibility.displayLabel} onChange={event => patchClaim('eligibility', { displayLabel: event.target.value })} /></label></div>{evidencePicker('eligibility')}{conflictingClaimsEditor('eligibility')}</fieldset></section>
+      <section><h3>Cost and support</h3><p className="draft-editor-hint">Use “not found” only when the reviewed source was checked and supports that statement. “Unclear” is appropriate when information is absent or ambiguous.</p>{financialEditor('Participation cost', 'cost')}{financialEditor('Funding, travel support or fee waivers', 'funding')}</section>
+      <section><div className="draft-editor-section-head"><div><h3>Source evidence</h3><p>Keep short supporting excerpts and the exact page URL for each decision-relevant detail. Evidence links must use the source’s official homepage host or an administrator-approved host. Mark whether each citation is an original authority or a discovery source; this role is separate from whether the source is trusted.</p></div><button type="button" onClick={addEvidence}>Add evidence</button></div>{data.evidence.map(item => <article className="draft-evidence-card" key={item.id}><div className="draft-form-grid"><label>Source<select value={item.sourceId} onChange={event => updateEvidence(item.id, { sourceId: event.target.value })}>{draft.sources.map(source => <option key={source.id} value={source.id}>{source.name}</option>)}</select></label><label>Supports<select value={item.fieldPath} onChange={event => updateEvidence(item.id, { fieldPath: event.target.value })}>{evidencePaths.map(path => <option key={path}>{path}</option>)}</select></label><label>Evidence role<select value={item.authorityRole} onChange={event => updateEvidence(item.id, { authorityRole: event.target.value as Evidence['authorityRole'] })}><option value="unknown">Not assessed</option><option value="primary">Original organizer, publisher or funder</option><option value="discovery">Aggregator, newsletter or secondary reference</option></select></label><label className="draft-form-wide">Evidence page URL<input type="url" value={item.pageUrl} onChange={event => updateEvidence(item.id, { pageUrl: event.target.value })} /></label><label className="draft-form-wide">Short excerpt<textarea rows={2} maxLength={2000} value={item.excerpt} onChange={event => updateEvidence(item.id, { excerpt: event.target.value })} /></label></div>{data.evidence.length > 1 && <button type="button" className="draft-remove-evidence" onClick={() => { update('evidence', data.evidence.filter(value => value.id !== item.id)); for (const key of ['eventDate', 'deadline', 'eligibility', 'cost', 'funding'] as const) { const claim = data[key]; const competingClaims = 'competingClaims' in claim ? (claim.competingClaims ?? []).map(alternative => ({ ...alternative, evidenceIds: alternative.evidenceIds.filter(value => value !== item.id) })) : []; patchClaim(key, { evidenceIds: claim.evidenceIds.filter(value => value !== item.id), competingClaims }) } }}>Remove evidence</button>}</article>)}</section>
+    </div>
+    <footer className="draft-editor-actions"><span>Publication is always a separate step and checks evidence again on the server.</span><button type="button" disabled={busy} onClick={() => void save('draft')}>Save private draft</button><button type="button" className="draft-primary-action" disabled={busy} onClick={() => void save('in_review')}>Save &amp; send to review</button>{draft.editorialState === 'in_review' && <button type="button" className="draft-publish-action" disabled={busy} onClick={() => void publish()}>Publish publicly</button>}</footer>
+  </section>
+}
