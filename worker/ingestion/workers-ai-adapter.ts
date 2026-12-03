@@ -37,6 +37,13 @@ Each value text and quote must be concise and no longer than 500 characters. Do 
 interface ModelResponse {
   response?: string
   tool_calls?: unknown[]
+  choices?: Array<{
+    message?: {
+      content?: string | null
+      tool_calls?: unknown[]
+    }
+    finish_reason?: string
+  }>
   usage?: {
     prompt_tokens?: number
     completion_tokens?: number
@@ -80,7 +87,14 @@ export class WorkersAiExtractionAdapter implements ExtractionModelAdapter {
       max_completion_tokens: MAX_OUTPUT_TOKENS,
     }) as ModelResponse
 
-    if (!result.response || result.tool_calls?.length) throw new Error('Model did not return plain JSON text')
+    // Current Workers AI chat models return OpenAI-compatible choices[].message.content.
+    // Keep the legacy response field for models that still use the older output shape.
+    const message = result.choices?.[0]?.message
+    const responseText = result.response ?? message?.content
+    if (typeof responseText !== 'string' || !responseText.trim() ||
+      result.tool_calls?.length || message?.tool_calls?.length) {
+      throw new Error('Model did not return plain JSON text')
+    }
     const promptTokens = result.usage?.prompt_tokens
     const completionTokens = result.usage?.completion_tokens
     if (!Number.isSafeInteger(promptTokens) || !Number.isSafeInteger(completionTokens) ||
@@ -90,7 +104,7 @@ export class WorkersAiExtractionAdapter implements ExtractionModelAdapter {
 
     let suggestion: unknown
     try {
-      suggestion = JSON.parse(result.response)
+      suggestion = JSON.parse(responseText)
     } catch {
       throw new Error('Model response was not valid JSON')
     }
