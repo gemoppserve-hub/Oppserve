@@ -92,6 +92,9 @@ type ReviewClaim = { state: string; values: Array<{ text: string; quote: string 
 function claimFieldLabel(field: string): string {
   if (field === 'actionability') return 'Opportunity assessment'
   if (field === 'fields') return 'Research fields'
+  if (field === 'interestTags') return 'Interest tags'
+  if (field === 'eventScope') return 'Event reach'
+  if (field === 'participationCosts') return 'Participation costs'
   return field.replace(/[A-Z]/g, letter => ` ${letter.toLowerCase()}`)
 }
 

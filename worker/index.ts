@@ -78,10 +78,19 @@ export default {
     if (url.pathname.startsWith('/api/')) return withWorkerSecurityHeaders(Response.json({ error: 'not_found' }, { status: 404, headers: { 'Cache-Control': 'no-store' } }))
     return withWorkerSecurityHeaders(new Response(null, { status: 404 }));
   },
-  async scheduled(_controller, env: AppEnv) {
+  async scheduled(controller, env: AppEnv) {
+    if (controller.cron === '0 1 * * *') {
+      const firstBatch = await runScheduledGeminiExtraction(env)
+      // Gemini URL Context accepts at most ten item URLs per compound request.
+      // A second request drains another batch only after a full first batch; the shared
+      // daily inference budget remains the hard stop if actual usage is higher than estimated.
+      if (firstBatch.state === 'completed' && firstBatch.candidates === 10) {
+        await runScheduledGeminiExtraction(env)
+      }
+      return
+    }
     await cleanupExpiredTelegramLinkChallenges(env)
     await runScheduledSourceSweep(env)
-    await runScheduledGeminiExtraction(env)
     await runScheduledTelegramDigests(env)
   },
 } satisfies ExportedHandler<AppEnv>;

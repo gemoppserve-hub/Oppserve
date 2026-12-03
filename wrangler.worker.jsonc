@@ -29,7 +29,7 @@
 	"vars": {
 		// AI remains gated by provider configuration and the administrator control; suggestions stay editor-reviewed.
 		"AI_EXTRACTION_ENABLED": "enabled",
-		"GEMINI_URL_CONTEXT_ENABLED": "disabled",
+		"GEMINI_URL_CONTEXT_ENABLED": "enabled",
 		"GEMINI_URL_CONTEXT_MODEL": "gemini-3.5-flash-lite",
 		"GOOGLE_OAUTH_CLIENT_ID": "846928484969-sa4381ob1vrhft86ltbs5lrg8e7cuugt.apps.googleusercontent.com",
 		"INFERENCE_DAILY_BUDGET_UNITS": "8500",
@@ -38,7 +38,7 @@
 		"SOURCE_SCAN_DAILY_BUDGET": "12"
 	},
 	"triggers": {
-		"crons": ["0 */12 * * *"]
+		"crons": ["0 */12 * * *", "0 1 * * *"]
 	},
 	"upload_source_maps": true
 	/**

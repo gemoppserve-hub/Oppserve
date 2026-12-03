@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { fields, type FieldId } from '../../src/domain/taxonomy.js'
+import { crossDisciplinaryInterests, fields, type FieldId } from '../../src/domain/taxonomy.js'
 
 /** Provider-neutral suggestions only: a model cannot make editorial decisions. */
 const claimValueSchema = z.object({
@@ -30,6 +30,12 @@ const fieldTagSchema = z.object({
   text: z.enum(fieldIds),
   quote: z.string().trim().min(1).max(500),
 }).strict()
+const interestLabels = [...new Set([...fields.flatMap(field => field.interests), ...crossDisciplinaryInterests])]
+const interestIds = interestLabels as [string, ...string[]]
+const interestTagSchema = z.object({
+  text: z.enum(interestIds),
+  quote: z.string().trim().min(1).max(500),
+}).strict()
 const researchFieldsClaimSchema = z.object({
   state: z.enum(['supported', 'unknown']),
   values: z.array(fieldTagSchema).max(fields.length),
@@ -44,6 +50,37 @@ const researchFieldsClaimSchema = z.object({
     context.addIssue({ code: 'custom', path: ['values'], message: 'Research fields must be unique' })
   }
 })
+const interestTagsClaimSchema = z.object({
+  state: z.enum(['supported', 'unknown']),
+  values: z.array(interestTagSchema).max(interestLabels.length),
+}).strict().superRefine((claim, context) => {
+  if (claim.state === 'supported' && claim.values.length === 0) {
+    context.addIssue({ code: 'custom', path: ['values'], message: 'A supported interest classification needs at least one interest' })
+  }
+  if (claim.state === 'unknown' && claim.values.length !== 0) {
+    context.addIssue({ code: 'custom', path: ['values'], message: 'An unknown interest classification cannot contain an interest' })
+  }
+  if (new Set(claim.values.map(value => value.text)).size !== claim.values.length) {
+    context.addIssue({ code: 'custom', path: ['values'], message: 'Interest tags must be unique' })
+  }
+})
+
+const eventScopeClaimSchema = z.object({
+  state: z.enum(['supported', 'unknown']),
+  values: z.array(z.object({
+    text: z.enum(['international', 'regional', 'national', 'local']),
+    quote: z.string().trim().min(1).max(500),
+  }).strict()).max(1),
+}).strict().superRefine((claim, context) => {
+  if (claim.state === 'supported' && claim.values.length !== 1) {
+    context.addIssue({ code: 'custom', path: ['values'], message: 'A supported event scope needs one quoted value' })
+  }
+  if (claim.state === 'unknown' && claim.values.length !== 0) {
+    context.addIssue({ code: 'custom', path: ['values'], message: 'An unknown event scope cannot contain a value' })
+  }
+})
+
+const unknownClaim = { state: 'unknown' as const, values: [] as [] }
 
 const actionabilityClaimSchema = z.object({
   state: z.enum(['supported', 'unknown']),
@@ -67,6 +104,8 @@ export const extractionSuggestionSchema = z.object({
   opportunityType: claimSchema,
   actionability: actionabilityClaimSchema,
   fields: researchFieldsClaimSchema,
+  interestTags: interestTagsClaimSchema.default(unknownClaim),
+  eventScope: eventScopeClaimSchema.default(unknownClaim),
   summary: claimSchema,
   participationFormat: claimSchema,
   location: claimSchema,
@@ -74,6 +113,7 @@ export const extractionSuggestionSchema = z.object({
   deadline: claimSchema,
   eligibility: claimSchema,
   fee: claimSchema,
+  participationCosts: claimSchema.default(unknownClaim),
   funding: claimSchema,
 }).strict()
 
