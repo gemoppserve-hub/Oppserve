@@ -42,3 +42,13 @@ This is a current implementation map. Product and hosting decisions are recorded
 - One attempt to monitor AHA Calls returned HTTP 422. This is a source-specific setup failure, not a Pages/Worker connectivity failure. The earlier UI hid the response behind a generic message; source-specific messaging and retry-cooldown improvements are being implemented.
 - The first scheduled Gemini run and any resulting AI-published record are still unverified. Check the next scheduled run, admin candidate/review queues, catalogue and inference budget before calling the discovery pipeline live-operational.
 - The deployment build passed. Automated test suites were not run in that pass.
+
+## Live manual-run diagnosis (2026-12-04)
+
+- Production Pages and Worker are at commit 865b189848fdbba7dce58ee81d26b466554c602b; D1 migration 0026 is applied. The public URL remains https://oppserve.pages.dev/.
+- The admin started run 352c4ec8-207a-4725-a5e2-c0e15d108ae1. AIC added 47 candidates, CIPEG added none, and six source checks were deferred. The run ended partial with a generic provider_error.
+- The app’s persisted UTC-day counters show 8 of 12 source scans and 3,447 of 8,500 inference units used. The source scan migration blocks reservations that would reach or exceed 70%; with a budget of 12, scans 1–8 are allowed and scan 9 is rejected. These counters are app-owned, not Cloudflare or Google account usage.
+- The manual run was configured to rescan sources before their cadence expired and selected them alphabetically. It therefore checked AIC and then CIPEG despite CIPEG already being checked, while CRE Bonn and EEF NEWS remained unscanned. Source selection must be due-first and cadence-aware.
+- The AI queue contained per-candidate D1 records, but the provider call batches up to seven candidates from one source. The first failed batch contained seven IAE candidates; 40 AIC candidate jobs remained queued. A queue record is not a provider request.
+- The Worker calls Google Gemini API directly at generativelanguage.googleapis.com; Cloudflare Workers AI is not used for this inference. The configured Gemini 3.5 Flash-Lite model is listed as supporting URL Context in [Google’s URL Context model list](https://ai.google.dev/gemini-api/docs/url-context#supported-models).
+- The failure status was discarded by the current error mapper, so its provider-side cause is not yet known. The source changes add status-only error reporting, due-first manual source checks, and source-grouped AI batching. They have passed a production build and lint; deployment and a new live Gemini result are still pending.

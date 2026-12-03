@@ -62,9 +62,23 @@ async function advanceCollection(env: ManualDiscoveryRunEnv, runId: string, leas
   const staleBefore = new Date(now.getTime() - LEASE_MINUTES * 60_000).toISOString()
   await db.prepare(`UPDATE manual_discovery_run_sources SET state = 'queued', started_at = NULL
     WHERE run_id = ? AND state = 'running' AND started_at <= ?`).bind(runId, staleBefore).run()
+  await db.prepare(`
+    UPDATE manual_discovery_run_sources
+    SET state = 'not_run', failure_code = 'source_not_due', finished_at = ?
+    WHERE run_id = ? AND state = 'queued' AND EXISTS (
+      SELECT 1 FROM sources s
+      JOIN source_collection_policies p ON p.source_id = s.source_id
+      WHERE s.source_id = manual_discovery_run_sources.source_id
+        AND s.last_checked_at IS NOT NULL
+        AND datetime(s.last_checked_at, '+' || p.cadence_minutes || ' minutes') > datetime(?)
+    )
+  `).bind(nowIso, runId, nowIso).run()
   const next = await db.prepare(`
-    SELECT source_id FROM manual_discovery_run_sources
-    WHERE run_id = ? AND state = 'queued' ORDER BY source_id LIMIT 1
+    SELECT r.source_id FROM manual_discovery_run_sources r
+    JOIN sources s ON s.source_id = r.source_id
+    WHERE r.run_id = ? AND r.state = 'queued'
+    ORDER BY CASE WHEN s.last_checked_at IS NULL THEN 0 ELSE 1 END,
+      s.trust_rating DESC, s.last_checked_at ASC, r.source_id ASC LIMIT 1
   `).bind(runId).first<{ source_id: string }>()
 
   if (!next) {
@@ -110,8 +124,16 @@ async function advanceCollection(env: ManualDiscoveryRunEnv, runId: string, leas
   }
 
   let result: Awaited<ReturnType<typeof collectConfiguredSource>>
-  try { result = await collectConfiguredSource(env, next.source_id, fetch, { allowEarlyRun: true }) }
+  try { result = await collectConfiguredSource(env, next.source_id) }
   catch { result = { ok: false, reason: 'collection_failed' } }
+  if (!result.ok && result.reason === 'source_not_due') {
+    await releaseSourceScan(env, reservation.reservationId)
+    await db.prepare(`UPDATE manual_discovery_run_sources
+      SET state = 'not_run', failure_code = 'source_not_due', finished_at = ?
+      WHERE run_id = ? AND source_id = ? AND state = 'running'`)
+      .bind(new Date().toISOString(), runId, next.source_id).run()
+    return
+  }
   if (!result.ok && result.reason === 'run_in_progress') {
     await releaseSourceScan(env, reservation.reservationId)
     await db.prepare(`UPDATE manual_discovery_run_sources SET state = 'queued', started_at = NULL
@@ -160,7 +182,8 @@ async function advanceExtraction(env: ManualDiscoveryRunEnv, runId: string, leas
         AND NOT EXISTS (SELECT 1 FROM source_candidate_ai_triage t WHERE t.candidate_id = j.candidate_id))
     `).bind(now.toISOString(), now.toISOString()).first<{ total: number }>()
     if ((pending?.total ?? 0) > 0) return
-    const incompleteSources = await db.prepare(`SELECT COUNT(*) AS total FROM manual_discovery_run_sources WHERE run_id = ? AND state != 'succeeded'`)
+    const incompleteSources = await db.prepare(`SELECT COUNT(*) AS total FROM manual_discovery_run_sources
+      WHERE run_id = ? AND state NOT IN ('succeeded', 'not_run')`)
       .bind(runId).first<{ total: number }>()
     await finishRun(env, runId, leaseToken, (incompleteSources?.total ?? 0) > 0 ? 'partial' : 'completed',
       (incompleteSources?.total ?? 0) > 0 ? 'some_source_checks_incomplete' : null, now)

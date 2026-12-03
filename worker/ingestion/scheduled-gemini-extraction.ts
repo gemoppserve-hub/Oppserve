@@ -36,12 +36,27 @@ export async function runScheduledGeminiExtraction(
     const control = await env.CATALOGUE_DB.prepare(`SELECT enabled FROM operational_feature_controls WHERE feature_key = 'ai_extraction' LIMIT 1`).first<{ enabled: number }>()
     if (control?.enabled !== 1) return { state: 'disabled' }
 
-    const pendingTriage = await env.CATALOGUE_DB.prepare(`
-      SELECT j.result_json FROM source_candidate_ai_jobs j
+    const triageSource = await env.CATALOGUE_DB.prepare(`
+      SELECT c.source_id
+      FROM source_candidate_ai_jobs j
+      JOIN source_candidates c ON c.candidate_id = j.candidate_id
+      JOIN sources s ON s.source_id = c.source_id
       WHERE j.state = 'ready_for_review' AND j.result_json IS NOT NULL
         AND NOT EXISTS (SELECT 1 FROM source_candidate_ai_triage t WHERE t.candidate_id = j.candidate_id)
-      ORDER BY j.updated_at, j.candidate_id LIMIT ?
-    `).bind(MAX_ITEMS_PER_BATCH).all<{ result_json: string }>()
+      GROUP BY c.source_id, s.trust_rating
+      ORDER BY s.trust_rating DESC, MAX(COALESCE(c.published_at, c.observed_at)) DESC, c.source_id
+      LIMIT 1
+    `).first<{ source_id: string }>()
+    const pendingTriage = triageSource
+      ? await env.CATALOGUE_DB.prepare(`
+          SELECT j.result_json FROM source_candidate_ai_jobs j
+          JOIN source_candidates c ON c.candidate_id = j.candidate_id
+          WHERE j.state = 'ready_for_review' AND j.result_json IS NOT NULL
+            AND c.source_id = ?
+            AND NOT EXISTS (SELECT 1 FROM source_candidate_ai_triage t WHERE t.candidate_id = j.candidate_id)
+          ORDER BY j.updated_at, j.candidate_id LIMIT ?
+        `).bind(triageSource.source_id, MAX_ITEMS_PER_BATCH).all<{ result_json: string }>()
+      : { results: [] as Array<{ result_json: string }> }
     const pendingResults = (pendingTriage.results ?? []).flatMap(row => {
       try {
         const parsed = JSON.parse(row.result_json) as UrlInferenceResult
@@ -97,6 +112,21 @@ export async function runScheduledGeminiExtraction(
         AND candidate_id IN (SELECT candidate_id FROM source_candidates WHERE review_state = 'needs_review')
     `).bind(nowIso, nowIso).run()
 
+    const queuedSource = await env.CATALOGUE_DB.prepare(`
+      SELECT c.source_id
+      FROM source_candidate_ai_jobs j
+      JOIN source_candidates c ON c.candidate_id = j.candidate_id
+      JOIN sources s ON s.source_id = c.source_id
+      JOIN source_collection_policies p ON p.source_id = s.source_id
+      WHERE j.state = 'queued' AND j.next_attempt_at <= ?
+        AND c.review_state = 'needs_review' AND s.enabled = 1 AND s.trust_state = 'trusted'
+        AND p.enabled = 1 AND p.fetch_kind != 'manual'
+      GROUP BY c.source_id, s.trust_rating
+      ORDER BY s.trust_rating DESC, MAX(COALESCE(c.published_at, c.observed_at)) DESC, c.source_id
+      LIMIT 1
+    `).bind(nowIso).first<{ source_id: string }>()
+    if (!queuedSource) return { state: 'idle' }
+
     const claimed = await env.CATALOGUE_DB.prepare(`
       UPDATE source_candidate_ai_jobs
       SET state = 'processing', lease_token = ?, lease_expires_at = ?,
@@ -109,17 +139,19 @@ export async function runScheduledGeminiExtraction(
         WHERE j.state = 'queued' AND j.next_attempt_at <= ?
           AND c.review_state = 'needs_review' AND s.enabled = 1 AND s.trust_state = 'trusted'
           AND p.enabled = 1 AND p.fetch_kind != 'manual'
+          AND c.source_id = ?
         ORDER BY s.trust_rating DESC, c.published_at DESC, c.observed_at DESC
         LIMIT ?
       ) AND state = 'queued'
-    `).bind(leaseToken, leaseUntil, nowIso, nowIso, MAX_ITEMS_PER_BATCH).run()
+    `).bind(leaseToken, leaseUntil, nowIso, nowIso, queuedSource.source_id, MAX_ITEMS_PER_BATCH).run()
     if (!claimed.success) return { state: 'unavailable' }
     if (claimed.meta.changes < 1) return { state: 'idle' }
 
     const selected = await env.CATALOGUE_DB.prepare(`
       SELECT j.candidate_id, c.source_id, c.item_url FROM source_candidate_ai_jobs j
       JOIN source_candidates c ON c.candidate_id = j.candidate_id
-      WHERE j.state = 'processing' AND j.lease_token = ? ORDER BY j.created_at, j.candidate_id
+      WHERE j.state = 'processing' AND j.lease_token = ?
+      ORDER BY c.published_at DESC, c.observed_at DESC, j.candidate_id
     `).bind(leaseToken).all<{ candidate_id: string; source_id: string; item_url: string | null }>()
     const rows = selected.results ?? []
     if (!rows.length) return { state: 'idle' }

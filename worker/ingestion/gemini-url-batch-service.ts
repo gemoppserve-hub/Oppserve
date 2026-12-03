@@ -167,7 +167,10 @@ export async function runGeminiUrlBatch(
       if (settled && error instanceof GeminiUrlContextError && error.status === 429) {
         return { ok: false, status: 200, error: 'inference_deferred', state: 'deferred', reason: 'provider_rate_limit' }
       }
-      return { ok: false, status: settled ? 502 : 503, error: settled ? 'provider_error' : 'usage_settlement_failed' }
+      const providerError = error instanceof GeminiUrlContextError
+        ? `provider_http_${error.status}`
+        : 'provider_response_invalid'
+      return { ok: false, status: settled ? 502 : 503, error: settled ? providerError : 'usage_settlement_failed' }
     }
     if (!await settleInferenceReservation(env, { reservationId: reservation.reservationId, actualUnits: result.usageUnits })) {
       return { ok: false, status: 503, error: 'usage_settlement_failed' }

@@ -129,7 +129,14 @@ export class GeminiUrlContextAdapter implements BatchUrlInferenceProvider {
       }),
       signal: AbortSignal.timeout(45_000),
     })
-    if (!response.ok) throw new GeminiUrlContextError(response.status)
+    if (!response.ok) {
+      console.error(JSON.stringify({
+        event: 'gemini_url_context_http_error',
+        status: response.status,
+        model: this.model,
+      }))
+      throw new GeminiUrlContextError(response.status)
+    }
     const payload = await response.json() as GeminiResponse
     const text = payload.candidates?.[0]?.content?.parts?.map(part => part.text ?? '').join('')
     if (!text?.trim()) throw new Error('Gemini returned no JSON content')
