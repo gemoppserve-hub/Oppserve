@@ -290,6 +290,8 @@ export default function StaffConsole() {
   const [session, setSession] = useState<StaffSession | null>(null)
   const [authConfig, setAuthConfig] = useState<GoogleAuthConfiguration | null>(null)
   const [accountReference, setAccountReference] = useState('')
+  const [bootstrapToken, setBootstrapToken] = useState('')
+  const [bootstrapBusy, setBootstrapBusy] = useState(false)
   const [, setAuthRevision] = useState(0)
   const [activeSection, setActiveSection] = useState(() => {
     const requested = window.location.hash.slice(1)
@@ -439,6 +441,33 @@ export default function StaffConsole() {
     setAuthRevision(revision => revision + 1)
     void load()
   }, [load])
+
+  async function bootstrapFirstAdministrator(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (!bootstrapToken || !googleStaffIdToken || bootstrapBusy) return
+    setBootstrapBusy(true)
+    setError('')
+    try {
+      await api('/api/admin/bootstrap', {
+        method: 'POST',
+        headers: { 'x-initial-admin-token': bootstrapToken },
+      })
+      setBootstrapToken('')
+      setAccountReference('')
+      setNotice('Administrator access is active for this account.')
+      await load()
+    } catch (reason) {
+      const code = typeof reason === 'object' && reason !== null && 'code' in reason
+        ? String((reason as { code?: unknown }).code)
+        : ''
+      setError(code === 'already_bootstrapped'
+        ? 'The first administrator has already been set up. Ask an administrator to grant this account access.'
+        : 'Administrator setup could not be completed. Check the one-time setup token and try again.')
+    } finally {
+      setBootstrapToken('')
+      setBootstrapBusy(false)
+    }
+  }
 
   function signOut() {
     googleStaffIdToken = null
@@ -865,6 +894,12 @@ export default function StaffConsole() {
           <code>{accountReference}</code>
           <button type="button" onClick={() => { void navigator.clipboard?.writeText(accountReference).then(() => setNotice('Account reference copied.')) }}>Copy reference</button>
         </div>}
+        {accountReference && <form className="staff-bootstrap-form" onSubmit={event => void bootstrapFirstAdministrator(event)}>
+          <label htmlFor="initial-admin-token">Set up the first administrator</label>
+          <p>For initial setup only. Enter the one-time token from deployment settings. Later staff access must be granted by an administrator.</p>
+          <input id="initial-admin-token" type="password" autoComplete="off" value={bootstrapToken} onChange={event => setBootstrapToken(event.currentTarget.value)} placeholder="One-time setup token" />
+          <button type="submit" disabled={!bootstrapToken || bootstrapBusy}>{bootstrapBusy ? 'Setting up…' : 'Set up first administrator'}</button>
+        </form>}
       </section>}
 
       {session && <>
