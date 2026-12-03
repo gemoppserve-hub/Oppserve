@@ -29,6 +29,7 @@
 	"vars": {
 		// AI runs only on an explicit staff request; suggestions remain editor-reviewed.
 		"AI_EXTRACTION_ENABLED": "enabled",
+		"GOOGLE_OAUTH_CLIENT_ID": "846928484969-sa4381ob1vrhft86ltbs5lrg8e7cuugt.apps.googleusercontent.com",
 		"INFERENCE_DAILY_BUDGET_UNITS": "8500",
 		"INFERENCE_PROVIDER_HARD_LIMIT_UNITS": "10000",
 		"SOURCE_COLLECTION_ENABLED": "enabled",
