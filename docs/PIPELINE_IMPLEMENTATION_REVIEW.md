@@ -7,8 +7,8 @@ This is a current implementation map. Product and hosting decisions are recorded
 1. **Trusted source network.** The initial registry includes ICOM, CIPEG, AIC, IIC, CRE, E-RIHS, EEF NEWS, Heritage Research Hub, AHA Calls, IAE, ICE XIV and CRE Bonn 2027. New or unfamiliar sources remain candidates for administrator review.
 2. **Source setup and retrieval.** A 12-hour cron can configure up to three trusted sources without an existing collection setup, then runs a bounded sweep of at most six due sources. The configured daily scan budget is 12. Retrieval uses HTTPS, exact registered hosts, response/redirect limits and robots.txt. The registry’s Monitor source action can retry setup for a single trusted source.
 3. **Candidate queue.** Feed, HTML and sitemap entries are normalized and deduplicated into `source_candidates`. New candidate URLs are checked against the source host/path controls before AI processing. Stale announcements are skipped.
-4. **Gemini URL extraction.** Once daily at 01:00 UTC, the Worker queues eligible candidates and asks Gemini URL Context to extract structured opportunity facts from exact public URLs. Each request holds up to seven candidates; a second batch runs only if the first completed a full batch. Full page text is transient; structured findings and short evidence excerpts are retained.
-5. **Separate relevance triage.** A second, text-only Gemini request assesses actionability, taxonomy fit, relevance and confidence from the extracted facts. It cannot browse. `GEMINI_TRIAGE_MODEL` can be configured independently; until then it uses the URL Context model.
+4. **Gemini URL extraction.** Once daily at 01:00 UTC, the Worker queues eligible candidates and asks Gemini URL Context to extract structured opportunity facts from exact public URLs. Each request holds up to seven candidates; a second batch runs only if the first completed a full batch. Full page text is transient; structured findings and short evidence excerpts are retained. If Gemini returns HTTP 429, OpenRouter's `openrouter/free` router can make one fallback attempt on the already retrieved page text.
+5. **Separate relevance triage.** A second, text-only Gemini request assesses actionability, taxonomy fit, relevance and confidence from the extracted facts. It cannot browse. `GEMINI_TRIAGE_MODEL` can be configured independently; until then it uses the URL Context model. A Gemini HTTP 429 can invoke one OpenRouter free-router triage attempt on the same extracted evidence.
 6. **Disposition and catalogue.** Deterministic checks validate URLs, dates, taxonomy, source trust, duplicate state and evidence excerpts. High-confidence records that pass the publication gates may be published with AI provenance. Ambiguous or lower-confidence results go to staff review; automatic suppression requires evidence that a record is not an opportunity. `admin_verified` remains separate and false until an administrator verifies the listing.
 
 ## Funding and taxonomy rules
@@ -23,13 +23,13 @@ This is a current implementation map. Product and hosting decisions are recorded
 - Cloudflare Worker cron: source collection every 12 hours; Gemini once daily at 01:00 UTC.
 - Per source sweep: up to six due source checks. Daily source scan budget: 12.
 - Source setup: up to three trusted sources per 12-hour tick. Failed automatic setup is audit-logged and cooled down for seven days so a blocked source does not repeatedly occupy the setup batch.
-- AI: 8,500 app budget units per day, with a 10,000-unit provider hard ceiling. Two extraction/triage batches are possible only when the first batch is full and budget remains. Provider throttling defers the queue instead of retrying in a hot loop.
+- AI: 8,500 app budget units per day, with a 10,000-unit provider hard ceiling shared across Gemini and OpenRouter. Two extraction/triage batches are possible only when the first batch is full and budget remains. Gemini HTTP 429 triggers at most one `openrouter/free` request for the affected stage. OpenRouter throttling defers the queue instead of retrying in a hot loop; no paid model is selected automatically.
 - If a feature control, provider key or required database is unavailable, that stage stops; source collection, the public site and the catalogue remain independently usable.
 
 ## Security and data handling
 
 - Public opportunity data is not confidential, but the Worker still validates user-supplied URLs and never follows arbitrary external links during extraction.
-- Gemini receives public source URLs or public structured facts, not reader preferences, saved items or user identity.
+- Gemini receives public source URLs or public structured facts; OpenRouter fallback receives public page text or public structured facts. Neither provider receives reader preferences, saved items or user identity. OpenRouter's free router chooses among downstream providers, whose retention and privacy practices may differ.
 - Staff APIs require Google identity authorization and server-side role checks. Source setup is limited to trusted registered hosts and robots-allowed URLs.
 - Full copyrighted page text is not stored as a lasting research archive; retain only useful metadata, structured facts and short evidence excerpts.
 
@@ -60,3 +60,10 @@ This is a current implementation map. Product and hosting decisions are recorded
 - Admin run `bee2717e-dea9-43cf-9663-60b0a1549ae0` ended partial with `candidate_page_unavailable`; source-page retrieval stopped the batch before Google Gemini. No Google quota response was received during that run.
 - From this deployment, Gemini HTTP errors retain only safe diagnostic fields: HTTP status, normalized provider status, sanitized quota metric/id, and provider retry delay when supplied. Admin run status reports which known quota category was reached. Application D1 budgets remain independent and continue to stop work before their configured caps.
 - `npm run build` passed before deployment. No tests were run in this pass. A successful live Gemini request and resulting catalogue record remain unverified; the next run that reaches the provider is needed to distinguish Google quota from request/model/configuration failures.
+
+## OpenRouter fallback setup (2026-12-04)
+
+- Created the dedicated OpenRouter key `Oppserve free fallback`, with no expiration, and saved it as encrypted Worker secret `OPENROUTER_API_KEY` for the production `app` Worker only. The value was not placed in source control or revealed in chat.
+- The OpenRouter account showed $0.00 available and no payment method. OpenRouter's UI rejects requests when a key has a $0 limit, so this key has no per-key credit limit. The application hardcodes `openrouter/free`, and no user-controlled model or paid model fallback exists. Recheck the account before adding credits or changing provider configuration.
+- Both OpenRouter extraction and triage require valid structured JSON and measured token metadata. Source extraction uses previously fetched approved page content, not external URL browsing, then passes results through the existing quote binding, date verification, taxonomy, review-confidence, and publishing gates.
+- The key was added in Cloudflare Dashboard. The fallback source changes still need their build, commit/push, Worker and Pages deployment, and live configuration verification. No provider inference was initiated to avoid using quota; actual 429 failover remains unobserved until a future Gemini quota response.

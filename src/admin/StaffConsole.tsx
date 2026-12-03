@@ -81,16 +81,19 @@ type ManualDiscoveryRun = {
 
 function discoveryRunFailureLabel(code: string): string {
   const retry = code.match(/_retry_after_(\d+)s$/)?.[1]
-  const baseCode = code.replace(/_retry_after_\d+s$/, '')
+  const baseCode = code.replace(/_retry_after_\d+s$/, '').replace(/^triage_/, '')
   if (baseCode === 'provider_quota_requests_per_day') return `Paused: Google Gemini daily request quota reached.${retry ? ` Provider retry delay: ${retry} seconds.` : ' Check the Gemini project quota and reset time in Google AI Studio.'}`
   if (baseCode === 'provider_quota_requests_per_minute') return `Paused: Google Gemini request rate limit reached.${retry ? ` Retry after ${retry} seconds.` : ' Google did not report a retry delay.'}`
   if (baseCode === 'provider_quota_tokens_per_minute') return `Paused: Google Gemini token rate limit reached.${retry ? ` Retry after ${retry} seconds.` : ' Google did not report a retry delay.'}`
   if (baseCode === 'provider_quota_exhausted_unspecified') return `Paused: Google Gemini returned a quota limit, but did not identify which quota.${retry ? ` Retry after ${retry} seconds.` : ' Check the project and model usage in Google AI Studio.'}`
-  if (code.startsWith('provider_http_')) return `Paused: Google Gemini API returned ${code.replaceAll('_', ' ')}.`
+  if (baseCode.startsWith('provider_http_')) return `Paused: Google Gemini API returned ${baseCode.replaceAll('_', ' ')}.`
+  if (baseCode === 'openrouter_free_rate_limit') return 'Paused: Gemini reached its quota and OpenRouter’s free-model request limit is also reached.'
+  if (baseCode.startsWith('openrouter_fallback_budget_')) return 'Paused by Oppserve’s AI budget before the free fallback request could run.'
+  if (baseCode.startsWith('openrouter_fallback_')) return `Paused: the OpenRouter free fallback returned ${baseCode.replaceAll('_', ' ')}.`
   if (code === 'candidate_page_unavailable') return 'Paused before Gemini: an announcement page could not be fetched or read as HTML.'
   if (code === 'daily_scan_limit') return 'Paused by Oppserve: today’s source scan allowance is used.'
   if (code === 'inference_budget_exceeded' || code === 'inference_daily_budget_exceeded') return 'Paused by Oppserve: today’s AI processing allowance is used.'
-  return `Paused: ${code.replaceAll('_', ' ')}`
+  return `Paused: ${baseCode.replaceAll('_', ' ')}`
 }
 type CandidateCursor = { trustRating: number; observedAt: string; candidateId: string }
 type StaffSectionHeading = { title: string; description: string }
@@ -308,6 +311,7 @@ type OperationsData = {
   telegramDeliveryEnabled: boolean
   aiExtractionConfiguredEnabled: boolean
   aiExtractionEnabled: boolean
+  openRouterFallbackConfigured: boolean
   telegramDelivery: {
     queue: { pendingEvents: number; queuedDigests: number; retryDigests: number; uncertainDigests: number; blockedDigests: number; sentToday: number }
     budget: ResourceUse
@@ -1177,12 +1181,12 @@ export default function StaffConsole() {
         {activeSection === 'staff-review' && <section id="staff-review" className="staff-section" aria-labelledby="review-title">
           <div className="staff-section-head"><div><div className="staff-eyebrow">SOURCE REVIEW</div><h2 id="review-title" tabIndex={-1}>New candidate records</h2></div><span className="staff-count">{loading ? 'Loading…' : `${candidates.length}${nextCursor ? '+' : ''} shown`}</span></div>
           <p className="staff-section-intro">Recent announcements first. Source ratings rank reliable publishers; clearly future-year notices stay visible.</p>
-          <div className="staff-url-batch-actions"><span>{selectedGeminiCandidates.length} of 10 selected</span><button type="button" className="staff-secondary-action" onClick={() => void extractSelectedUrlsWithGemini()} disabled={Boolean(busy) || selectedGeminiCandidates.length === 0}>{busy === 'gemini-url-batch' ? 'Reading approved URLs…' : 'Review selected URLs with Gemini'}</button><button type="button" className="staff-text-action" onClick={() => setSelectedGeminiCandidates([])} disabled={Boolean(busy) || !selectedGeminiCandidates.length}>Clear selection</button></div>
+          <div className="staff-url-batch-actions"><span>{selectedGeminiCandidates.length} of 10 selected</span><button type="button" className="staff-secondary-action" onClick={() => void extractSelectedUrlsWithGemini()} disabled={Boolean(busy) || selectedGeminiCandidates.length === 0}>{busy === 'gemini-url-batch' ? 'Reading approved URLs…' : 'Review selected URLs with AI'}</button><button type="button" className="staff-text-action" onClick={() => setSelectedGeminiCandidates([])} disabled={Boolean(busy) || !selectedGeminiCandidates.length}>Clear selection</button></div>
           {renderGeminiBatch()}
           {olderCandidateCount > 0 && <button className="staff-load-more" type="button" onClick={() => void toggleOlderCandidates()} disabled={Boolean(busy)}>{showOlderCandidates ? 'Hide older announcements' : `Show ${olderCandidateCount} older announcements`}</button>}
           {loading ? <div className="staff-empty" role="status">Loading the review queue…</div> : candidates.length === 0 ? <div className="staff-empty"><span className="staff-empty-icon"><CheckIcon /></span><b>The review queue is clear</b><p>New source candidates will appear here after collection is configured.</p></div> : <div className="staff-candidate-list">{candidates.map(candidate => <article className="staff-candidate" key={candidate.candidateId}>
             <div className="staff-candidate-meta"><span className="staff-tag">{candidate.parserKind.toUpperCase()} · NEEDS REVIEW · SOURCE TRUST {candidate.sourceTrustRating}/5</span><time dateTime={candidate.publishedAt ?? candidate.observedAt}>{candidate.publishedAt ? `Published ${when(candidate.publishedAt)}` : `Collected ${when(candidate.observedAt)}`}</time></div>
-            <label className="staff-batch-select"><input type="checkbox" aria-label={`Select ${candidate.title} for Gemini review`} checked={selectedGeminiCandidates.includes(candidate.candidateId)} disabled={!candidate.itemUrl || Boolean(candidate.aiExtraction) || candidate.aiProcessingState === 'processing' || candidate.aiProcessingState === 'ready_for_review' || candidate.aiProcessingError === 'item_url_outside_reviewed_paths' || Boolean(busy) || (!selectedGeminiCandidates.includes(candidate.candidateId) && selectedGeminiCandidates.length >= 10)} onChange={event => setSelectedGeminiCandidates(current => event.target.checked ? [...current, candidate.candidateId] : current.filter(id => id !== candidate.candidateId))} /> Select for batch</label>
+            <label className="staff-batch-select"><input type="checkbox" aria-label={`Select ${candidate.title} for AI review`} checked={selectedGeminiCandidates.includes(candidate.candidateId)} disabled={!candidate.itemUrl || Boolean(candidate.aiExtraction) || candidate.aiProcessingState === 'processing' || candidate.aiProcessingState === 'ready_for_review' || candidate.aiProcessingError === 'item_url_outside_reviewed_paths' || Boolean(busy) || (!selectedGeminiCandidates.includes(candidate.candidateId) && selectedGeminiCandidates.length >= 10)} onChange={event => setSelectedGeminiCandidates(current => event.target.checked ? [...current, candidate.candidateId] : current.filter(id => id !== candidate.candidateId))} /> Select for batch</label>
             <h3>{candidate.title}</h3><div className="staff-source-name">{candidate.sourceName}<span className="staff-source-category">{sourceCategoryLabels[candidate.sourceCategory]}</span></div>
             {candidate.sourceCategory === 'aggregator_newsletter' && <p className="staff-discovery-note">Discovery lead. Verify decision-critical details against the original organizer, publisher or funder page when available.</p>}
             {candidate.summary && <p className="staff-summary">{candidate.summary}</p>}
@@ -1300,11 +1304,11 @@ export default function StaffConsole() {
             </button>
             {manualRun && <div className={`staff-manual-run-status is-${manualRun.state}`} role="status" aria-live="polite">
               <div className="staff-manual-run-status-heading">
-                <strong>{manualRun.state === 'queued' ? 'Waiting to start' : manualRun.state === 'collecting' ? 'Checking sources' : manualRun.state === 'extracting' ? 'Gemini is reviewing findings' : manualRun.state === 'completed' ? 'Update complete' : manualRun.state === 'partial' ? 'Update finished with gaps' : 'Update failed'}</strong>
+                <strong>{manualRun.state === 'queued' ? 'Waiting to start' : manualRun.state === 'collecting' ? 'Checking sources' : manualRun.state === 'extracting' ? 'AI is reviewing findings' : manualRun.state === 'completed' ? 'Update complete' : manualRun.state === 'partial' ? 'Update finished with gaps' : 'Update failed'}</strong>
                 {manualRun.finished_at && <span>{when(manualRun.finished_at)}</span>}
               </div>
               <p>{manualRun.sources.succeeded ?? 0} of {manualRun.sources_total} sources checked · {(manualRun.sources.failed ?? 0) + (manualRun.sources.blocked ?? 0)} failed or blocked · {manualRun.sources.budget_skipped ?? 0} skipped by budget · {manualRun.sources.not_run ?? 0} not run</p>
-              <p>{manualRun.candidatesAdded} new candidates · {manualRun.ai_candidates} assessed by Gemini</p>
+              <p>{manualRun.candidatesAdded} new candidates · {manualRun.ai_candidates} assessed by AI</p>
               {(manualRun.ai_auto_published > 0 || manualRun.ai_staff_review > 0 || manualRun.ai_suppressed > 0) &&
                 <p>{manualRun.ai_auto_published} published · {manualRun.ai_staff_review} sent to staff review · {manualRun.ai_suppressed} suppressed</p>}
               {manualRun.last_error && <small>{discoveryRunFailureLabel(manualRun.last_error)}</small>}
@@ -1367,7 +1371,7 @@ export default function StaffConsole() {
                 <div className="staff-feature-control"><FeatureStatus label="Telegram opt-ins" enabled={operations.telegramLinkingEnabled} detail={!operations.telegramLinkingEnabled && operations.telegramLinkingConfiguredEnabled ? 'Service or retention gate is off' : 'Controls new private-chat setup; /stop remains available'} /><button type="button" onClick={() => void setTelegramLinking(!operations.telegramLinkingConfiguredEnabled)} disabled={Boolean(busy)}>{operations.telegramLinkingConfiguredEnabled ? 'Pause' : 'Resume'}</button></div>
                 <div className="staff-feature-control"><FeatureStatus label="Telegram digest delivery" enabled={operations.telegramDeliveryEnabled} detail={!operations.telegramDeliveryEnabled && operations.telegramDeliveryConfiguredEnabled ? 'Deployment, credentials, URL or retention gate is off' : `${operations.telegramDelivery.queue.queuedDigests} queued · ${operations.telegramDelivery.queue.retryDigests} retry · ${operations.telegramDelivery.queue.uncertainDigests} uncertain`} /><button type="button" onClick={() => void setTelegramDelivery(!operations.telegramDeliveryConfiguredEnabled)} disabled={Boolean(busy)}>{operations.telegramDeliveryConfiguredEnabled ? 'Pause' : 'Resume'}</button></div>
                 <div className="staff-feature-status"><div><b>Telegram queue</b><small>{operations.telegramDelivery.queue.pendingEvents} pending items · {operations.telegramDelivery.queue.blockedDigests} blocked · {operations.telegramDelivery.queue.sentToday} sent today</small></div></div>
-                <div className="staff-feature-control"><FeatureStatus label="AI extraction" enabled={operations.aiExtractionEnabled} detail={!operations.aiExtractionEnabled && operations.aiExtractionConfiguredEnabled ? 'Deployment safety setting or provider configuration is off' : 'Evidence-checked suggestions; editors must review every result'} /><button type="button" onClick={() => void setAiExtraction(!operations.aiExtractionConfiguredEnabled)} disabled={Boolean(busy)}>{operations.aiExtractionConfiguredEnabled ? 'Pause' : 'Resume'}</button></div>
+                <div className="staff-feature-control"><FeatureStatus label="AI extraction" enabled={operations.aiExtractionEnabled} detail={!operations.aiExtractionEnabled && operations.aiExtractionConfiguredEnabled ? 'Deployment safety setting or provider configuration is off' : `Evidence-checked suggestions; OpenRouter free fallback ${operations.openRouterFallbackConfigured ? 'configured' : 'not configured'}`} /><button type="button" onClick={() => void setAiExtraction(!operations.aiExtractionConfiguredEnabled)} disabled={Boolean(busy)}>{operations.aiExtractionConfiguredEnabled ? 'Pause' : 'Resume'}</button></div>
                 <FeatureStatus label="Cloudflare account metrics" enabled={false} detail="Check the Cloudflare dashboard for authoritative account usage" />
                 <p className="staff-ops-caveat">Administrators can pause or resume optional automation here. Resume also requires its deployment safety setting and usage budget. Provider-level telemetry is not connected.</p>
               </section>

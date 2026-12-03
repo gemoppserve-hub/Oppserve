@@ -20,6 +20,7 @@ export interface EditorialRouteEnv {
   GEMINI_URL_CONTEXT_ENABLED?: string
   GEMINI_API_KEY?: string
   GEMINI_URL_CONTEXT_MODEL?: string
+  OPENROUTER_API_KEY?: string
 }
 
 function json(body: unknown, status = 200): Response {

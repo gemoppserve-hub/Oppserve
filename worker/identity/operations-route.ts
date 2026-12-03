@@ -25,6 +25,7 @@ export interface OperationsRouteEnv {
   GEMINI_URL_CONTEXT_ENABLED?: string
   GEMINI_URL_CONTEXT_MODEL?: string
   GEMINI_API_KEY?: string
+  OPENROUTER_API_KEY?: string
 }
 
 const headers = { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' }
@@ -361,6 +362,7 @@ export async function handleAdminOperationsRequest(
           catch { return false }
         })(),
       aiExtractionConfiguredEnabled: aiControl?.enabled === 1,
+      openRouterFallbackConfigured: typeof env.OPENROUTER_API_KEY === 'string' && env.OPENROUTER_API_KEY.length > 10,
       aiExtractionEnabled: aiControl?.enabled === 1 && isAiExtractionProviderConfigured({
         masterEnabled: env.AI_EXTRACTION_ENABLED,
         workersAiBinding: env.AI,

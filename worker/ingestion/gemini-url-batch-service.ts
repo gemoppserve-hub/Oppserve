@@ -2,7 +2,7 @@ import { checkSourceUrl } from '../../src/domain/source.js'
 import { loadTrustedSourcePolicy } from './source-policy-store.js'
 import { fetchApprovedSourcePage } from './safe-fetch.js'
 import { extractAnnouncementText } from './announcement-text.js'
-import { GeminiUrlContextAdapter, GeminiUrlContextError, quotaDiagnosticCode, type UrlInferenceItem } from './batch-url-inference.js'
+import { GeminiUrlContextAdapter, GeminiUrlContextError, OpenRouterFreeUrlAdapter, OpenRouterInferenceError, quotaDiagnosticCode, type UrlInferenceItem } from './batch-url-inference.js'
 import { releaseInferenceReservation, reserveInferenceBudget, settleInferenceReservation } from './inference-budget-store.js'
 
 export interface GeminiUrlBatchEnv {
@@ -11,6 +11,7 @@ export interface GeminiUrlBatchEnv {
   GEMINI_URL_CONTEXT_ENABLED?: string
   GEMINI_API_KEY?: string
   GEMINI_URL_CONTEXT_MODEL?: string
+  OPENROUTER_API_KEY?: string
   INFERENCE_DAILY_BUDGET_UNITS?: string
   INFERENCE_PROVIDER_HARD_LIMIT_UNITS?: string
 }
@@ -165,7 +166,38 @@ export async function runGeminiUrlBatch(
       const settled = await settleInferenceReservation(env, { reservationId: reservation.reservationId, actualUnits: estimate })
       if (settled) reservedInferenceId = null
       if (settled && error instanceof GeminiUrlContextError && error.status === 429) {
-        return { ok: false, status: 200, error: 'inference_deferred', state: 'deferred', reason: quotaDiagnosticCode(error) }
+        if (!env.OPENROUTER_API_KEY) {
+          return { ok: false, status: 200, error: 'inference_deferred', state: 'deferred', reason: quotaDiagnosticCode(error) }
+        }
+        const fallback = new OpenRouterFreeUrlAdapter(env.OPENROUTER_API_KEY)
+        const fallbackEstimate = fallback.estimateMaximumUnits(items)
+        const fallbackReservation = await reserveInferenceBudget(env, { config, estimatedUnits: fallbackEstimate, administratorEnabled: true, now })
+        if (!fallbackReservation.ok) {
+          return { ok: false, status: 200, error: 'inference_deferred', state: 'deferred', reason: `openrouter_fallback_budget_${fallbackReservation.reason}` }
+        }
+        let fallbackResult: Awaited<ReturnType<typeof fallback.extract>>
+        try { fallbackResult = await fallback.extract(items) }
+        catch (fallbackError) {
+          const fallbackSettled = await settleInferenceReservation(env, { reservationId: fallbackReservation.reservationId, actualUnits: fallbackEstimate, now })
+          if (!fallbackSettled) return { ok: false, status: 503, error: 'usage_settlement_failed' }
+          if (fallbackError instanceof OpenRouterInferenceError && fallbackError.status === 429) {
+            return { ok: false, status: 200, error: 'inference_deferred', state: 'deferred', reason: 'openrouter_free_rate_limit' }
+          }
+          const fallbackCode = fallbackError instanceof OpenRouterInferenceError
+            ? fallbackError.status === null ? 'openrouter_fallback_unavailable' : `openrouter_fallback_http_${fallbackError.status}`
+            : 'openrouter_fallback_response_invalid'
+          return { ok: false, status: 502, error: fallbackCode }
+        }
+        if (!await settleInferenceReservation(env, { reservationId: fallbackReservation.reservationId, actualUnits: fallbackResult.usageUnits, now })) {
+          return { ok: false, status: 503, error: 'usage_settlement_failed' }
+        }
+        return {
+          ok: true,
+          provider: fallback.providerId,
+          model: fallbackResult.model ?? fallback.model,
+          usageUnits: estimate + fallbackResult.usageUnits,
+          results: fallbackResult.results,
+        }
       }
       const providerError = error instanceof GeminiUrlContextError
         ? error.status === 429 ? quotaDiagnosticCode(error) : `provider_http_${error.status}_${error.providerStatus ?? 'unknown'}`

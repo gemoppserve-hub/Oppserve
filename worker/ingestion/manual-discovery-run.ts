@@ -11,6 +11,7 @@ export interface ManualDiscoveryRunEnv extends ScheduledGeminiExtractionEnv {
   GEMINI_URL_CONTEXT_ENABLED?: string
   GEMINI_API_KEY?: string
   GEMINI_URL_CONTEXT_MODEL?: string
+  OPENROUTER_API_KEY?: string
   GOOGLE_OAUTH_CLIENT_ID?: string
   STAFF_IDENTITY_HMAC_KEY?: string
 }
