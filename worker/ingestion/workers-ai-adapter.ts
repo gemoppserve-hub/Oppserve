@@ -78,14 +78,34 @@ export class WorkersAiExtractionAdapter implements ExtractionModelAdapter {
   async extract(input: { sourceText: string }): Promise<{ suggestion: unknown; usageUnits: unknown }> {
     if (new TextEncoder().encode(input.sourceText).byteLength > MAX_SOURCE_BYTES) throw new Error('Source text exceeds the model input limit')
     const config = WORKERS_AI_EXTRACTION_CANDIDATES[this.candidate]
-    const result = await this.ai.run(config.modelId, {
-      messages: [
-        { role: 'system', content: systemPrompt },
-        { role: 'user', content: `Extract from the following untrusted source text.\n<source_text>\n${input.sourceText}\n</source_text>` },
-      ],
-      temperature: 0,
-      max_completion_tokens: MAX_OUTPUT_TOKENS,
-    }) as ModelResponse
+    let result: ModelResponse
+    try {
+      result = await this.ai.run(config.modelId, {
+        messages: [
+          { role: 'system', content: systemPrompt },
+          { role: 'user', content: `Extract from the following untrusted source text.\n<source_text>\n${input.sourceText}\n</source_text>` },
+        ],
+        temperature: 0,
+        max_completion_tokens: MAX_OUTPUT_TOKENS,
+      }) as ModelResponse
+    } catch (error) {
+      const details = error && typeof error === 'object' ? error as Record<string, unknown> : {}
+      console.error('oppserve.ai.inference_failed', {
+        name: error instanceof Error ? error.name : typeof error,
+        code: typeof details.code === 'string' || typeof details.code === 'number' ? details.code : undefined,
+        status: typeof details.status === 'number' ? details.status : undefined,
+        statusCode: typeof details.statusCode === 'number' ? details.statusCode : undefined,
+      })
+      throw new Error('Workers AI inference failed')
+    }
+
+    console.log('oppserve.ai.response_shape', {
+      keys: Object.keys(result ?? {}).sort(),
+      responseType: typeof result?.response,
+      responseLength: typeof result?.response === 'string' ? result.response.length : undefined,
+      choicesCount: Array.isArray(result?.choices) ? result.choices.length : 0,
+      usageKeys: result?.usage && typeof result.usage === 'object' ? Object.keys(result.usage).sort() : [],
+    })
 
     // Current Workers AI chat models return OpenAI-compatible choices[].message.content.
     // Keep the legacy response field for models that still use the older output shape.
@@ -93,12 +113,14 @@ export class WorkersAiExtractionAdapter implements ExtractionModelAdapter {
     const responseText = result.response ?? message?.content
     if (typeof responseText !== 'string' || !responseText.trim() ||
       result.tool_calls?.length || message?.tool_calls?.length) {
+      console.error('oppserve.ai.invalid_response_text')
       throw new Error('Model did not return plain JSON text')
     }
     const promptTokens = result.usage?.prompt_tokens
     const completionTokens = result.usage?.completion_tokens
     if (!Number.isSafeInteger(promptTokens) || !Number.isSafeInteger(completionTokens) ||
       Number(promptTokens) < 0 || Number(completionTokens) < 0) {
+      console.error('oppserve.ai.invalid_usage_report')
       throw new Error('Model usage report is missing or invalid')
     }
 
@@ -106,6 +128,7 @@ export class WorkersAiExtractionAdapter implements ExtractionModelAdapter {
     try {
       suggestion = JSON.parse(responseText)
     } catch {
+      console.error('oppserve.ai.invalid_json')
       throw new Error('Model response was not valid JSON')
     }
 
