@@ -25,6 +25,7 @@
 		"enabled": true
 	},
 	"vars": {
+		// AI runs only on an explicit staff request; suggestions remain editor-reviewed.
 		"AI_EXTRACTION_ENABLED": "enabled",
 		"INFERENCE_DAILY_BUDGET_UNITS": "8500",
 		"INFERENCE_PROVIDER_HARD_LIMIT_UNITS": "10000",
