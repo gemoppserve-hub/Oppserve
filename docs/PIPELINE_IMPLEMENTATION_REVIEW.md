@@ -1,40 +1,44 @@
-# Source-to-opportunity pipeline review map
+# Discovery pipeline: implementation and live status
 
-This note maps the approved discovery design to the current implementation. It is a review aid, not a deployment checklist or a claim of production validation.
+This is a current implementation map. Product and hosting decisions are recorded in [PROJECT_DECISIONS.md](PROJECT_DECISIONS.md).
 
-## Pipeline path
+## Scheduled path
 
-1. **Source registry.** Migration `0023_seed_priority_source_network.sql` adds the initial set: ICOM, CIPEG, AIC, IIC, CRE, E-RIHS, EEF NEWS, Heritage Research Hub, and AHA Calls. Migration `0024_seed_ice_xiv_priority_source.sql` adds the International Association of Egyptologists and the user's named ICE XIV event site with archaeology, history, collections, and publishing tags. ICE XIV's official RSS endpoint is prefilled but disabled pending an administrator's policy/robots review. Trust does not generally enable collection. The ICOM RSS policy is separately seeded because earlier migrations already treated it as reviewed.
+1. **Trusted source network.** The initial registry includes ICOM, CIPEG, AIC, IIC, CRE, E-RIHS, EEF NEWS, Heritage Research Hub, AHA Calls, IAE, ICE XIV and CRE Bonn 2027. New or unfamiliar sources remain candidates for administrator review.
+2. **Source setup and retrieval.** A 12-hour cron can configure up to three trusted sources without an existing collection setup, then runs a bounded sweep of at most six due sources. The configured daily scan budget is 12. Retrieval uses HTTPS, exact registered hosts, response/redirect limits and robots.txt. The registry’s Monitor source action can retry setup for a single trusted source.
+3. **Candidate queue.** Feed, HTML and sitemap entries are normalized and deduplicated into `source_candidates`. New candidate URLs are checked against the source host/path controls before AI processing. Stale announcements are skipped.
+4. **Gemini URL extraction.** Once daily at 01:00 UTC, the Worker queues eligible candidates and asks Gemini URL Context to extract structured opportunity facts from exact public URLs. Each request holds up to seven candidates; a second batch runs only if the first completed a full batch. Full page text is transient; structured findings and short evidence excerpts are retained.
+5. **Separate relevance triage.** A second, text-only Gemini request assesses actionability, taxonomy fit, relevance and confidence from the extracted facts. It cannot browse. `GEMINI_TRIAGE_MODEL` can be configured independently; until then it uses the URL Context model.
+6. **Disposition and catalogue.** Deterministic checks validate URLs, dates, taxonomy, source trust, duplicate state and evidence excerpts. High-confidence records that pass the publication gates may be published with AI provenance. Ambiguous or lower-confidence results go to staff review; automatic suppression requires evidence that a record is not an opportunity. `admin_verified` remains separate and false until an administrator verifies the listing.
 
-   **ICE provenance:** The [IAE ICE page](https://www.iae-egyptology.org/ice-international-congresses-of-egyptologists) identifies ICE XIV in Paris in 2027 and links to the [official event site](https://ice14.sciencesconf.org/). The event site links its [RSS feed](https://ice14.sciencesconf.org/feeds/rss); these URLs are seeded as disabled until an administrator reviews the collection policy.
-2. **Collection policy setup.** Administrators can set exact host and path rules. The policy editor can inspect an already-trusted source's `robots.txt` and homepage for declared feeds, sitemap entries, and common sitemap paths. This returns suggestions only. It does not certify terms, approve item-page paths, save a policy, or turn collection on.
-3. **Bounded retrieval.** `worker/ingestion/scheduler.ts` runs a maximum of three due sources per sweep. `worker/ingestion/safe-fetch.ts` enforces HTTPS, exact hosts, reviewed paths, response and time limits, redirect limits, and live `robots.txt` decisions. RSS, JSON Feed, HTML listings, sitemap documents, and a bounded sitemap-index depth are handled by `worker/ingestion/collect-source.ts` and its parsers.
-4. **Candidate and source discovery.** Announcement links become deduplicated `source_candidates`. Links to unfamiliar domains create disabled `suggested` source records with a referring-source audit entry. Their candidates remain review-only until the domain is approved and its collection policy is configured.
-5. **AI extraction.** New eligible candidates enter `source_candidate_ai_jobs`. A provider interface in `worker/ingestion/batch-url-inference.ts` currently has a Gemini URL Context adapter. Each compound request contains at most 10 exact candidate URLs; the daily scheduled pass can process at most two batches, subject to the shared inference budget. The scheduled queue admits at most 50 new jobs per sweep and caps active queued/processing work at 100. Source collection continues on its separate twice-daily schedule; Gemini runs once daily at 01:00 UTC, after the 00:00 UTC source sweep.
-6. **Evidence and editorial review.** The Worker independently fetches each candidate page under the approved source policy, caps the page at 128 KB, and keeps extracted text transient for quote checks. Gemini output must match the structured schema, including quoted actionability assessment, canonical field IDs, selectable interest-taxonomy labels, and evidence-backed event reach. Fee, non-registration participation costs, and funding/support are separate suggestions. Funding detail should identify expense coverage (such as travel, accommodation, subsistence, registration/fee waiver, visa, or access costs), eligibility, amount/currency, limits, and any application deadline. No support mention remains unknown; the model cannot mark funding absent from silence. Each suggested field and interest tag must include a source quote that matches the fetched text. Claims without exact quote matches become unknown; failed URL retrievals produce unknown claims. Editors can explicitly copy extracted interest labels into draft topics; those topic labels feed the catalogue's user-interest matching after editorial review. A date receives `iso_date` only when the quoted source text contains exactly one unambiguous date matching the normalized ISO date; ranges, ambiguous formats, and mismatches remain `needs_review`. The default staff queue hides candidates with evidence-confirmed expired deadlines, or expired event dates without a future deadline; those records remain available through “Show older announcements.” Candidates without publication dates age from their first observed timestamp, and explicit future years or verified future dates keep them visible. The staff review view still flags past dates, with an extension reminder for expired deadlines. Results are stored as suggestions and are never published or dismissed automatically.
+## Funding and taxonomy rules
 
-## Resource and safety gates
+- Funding/fee support is `confirmed`, explicitly `unavailable`, or `unknown`; absence of a funding statement cannot become a negative funding claim.
+- Preserve eligibility, deadline, amount/currency and covered expenses when supported by exact source evidence. Keep registration costs distinct from travel, accommodation and other participation costs.
+- Interest and opportunity labels must match the canonical enums in `src/domain/taxonomy.ts`. Unknown or unsupported labels are rejected or routed to review.
+- Each claim retains its original URL and short matched evidence. A model result does not overwrite verified administrator content.
 
-- Source scans have an aggregate daily budget and a three-source-per-sweep cap.
-- AI work requires the deployment environment settings, a Cloudflare secret for `GEMINI_API_KEY`, and the D1 `ai_extraction` control. The checked-in Gemini URL Context flag is enabled; no API key is included in the repository. Daily inference remains unavailable until the Cloudflare secret and D1 control are configured.
-- AI budget is reserved before candidate-page fetches. Gemini rate-limit responses defer work until the next UTC day. The 180-day/future-year freshness rule is applied when enqueueing and again before claiming queued jobs; aged queued jobs are marked stale and skipped.
-- The source catalogue is public, but editor and administrator actions remain protected. The provider receives approved public page URLs and retrieves those pages itself; the Worker's locally extracted text, reader preferences, and reader identity are not included in the inference request.
-- Google's current documentation lists URL Context support for `gemini-3.5-flash-lite` and a limit of 20 URLs per request; Oppserve uses a lower cap of 10. The implementation uses `generateContent`, which Google now calls legacy but says remains fully supported. URL Context itself has no separate fee, but retrieved tokens count as model input. The Gemini free tier says submitted content may be used to improve Google products; the adapter sends only public announcement URLs and generic extraction instructions, never reader preferences or identity. These limits, terms, and prices can change and must be checked again before provider setup: [URL Context documentation](https://ai.google.dev/gemini-api/docs/url-context), [Interactions API overview](https://ai.google.dev/gemini-api/docs/interactions), [Gemini pricing](https://ai.google.dev/gemini-api/docs/pricing).
+## Resource and retry controls
 
-## Review state
+- Cloudflare Worker cron: source collection every 12 hours; Gemini once daily at 01:00 UTC.
+- Per source sweep: up to six due source checks. Daily source scan budget: 12.
+- Source setup: up to three trusted sources per 12-hour tick. Failed automatic setup is audit-logged and cooled down for seven days so a blocked source does not repeatedly occupy the setup batch.
+- AI: 8,500 app budget units per day, with a 10,000-unit provider hard ceiling. Two extraction/triage batches are possible only when the first batch is full and budget remains. Provider throttling defers the queue instead of retrying in a hot loop.
+- If a feature control, provider key or required database is unavailable, that stage stops; source collection, the public site and the catalogue remain independently usable.
 
-- `npm run build`: passed during implementation.
-- `npm run lint`: passed after correcting a hook-rule violation in the endpoint picker; existing non-blocking warnings remain in the repository.
-- `git diff --check`: passed; Git emitted only working-tree line-ending notices.
-- Local smoke scripts now compare the applied migration count with the migration directory, so the new migrations do not leave their startup assertions stale. The shared count helper passed `node --check`; the smoke scripts themselves were not run.
-- Automated test suites were not run in this implementation pass.
-- The new D1 migrations have not been applied to a local or production database in this pass.
-- No Gemini API key or production credentials were configured, and no deployment change was made in this pass.
+## Security and data handling
 
-## Remaining validation before deployment
+- Public opportunity data is not confidential, but the Worker still validates user-supplied URLs and never follows arbitrary external links during extraction.
+- Gemini receives public source URLs or public structured facts, not reader preferences, saved items or user identity.
+- Staff APIs require Google identity authorization and server-side role checks. Source setup is limited to trusted registered hosts and robots-allowed URLs.
+- Full copyrighted page text is not stored as a lasting research archive; retain only useful metadata, structured facts and short evidence excerpts.
 
-- Apply migrations `0022`, `0023`, and `0024` to a disposable local D1 database and inspect the seeded source/policy rows.
-- Exercise feed, HTML, sitemap, robots, unknown-domain, and date-freshness cases with controlled fixtures.
-- Make one explicit, budget-limited Gemini request with an approved test URL and inspect URL retrieval metadata, quote matching, date labels, and rate-limit handling.
-- Review the admin source-policy flow at mobile and desktop sizes, including path scoping for item pages.
-- Only after that review, decide whether to enable live source collection or configure provider credentials.
+## Production status (2026-12-03)
+
+- Public site: **https://oppserve.pages.dev/**. Cloudflare Pages and Worker service `app` are connected by the `OPPSERVE_API` service binding. The `app.gemoppserve.workers.dev` host is a Worker endpoint, not the public app URL.
+- Pages and Worker deployments both show commit `e45cbdb` as Ready. Production D1 contains migration `0025_ai_triage_and_publication_origin.sql` structures.
+- Google sign-in at `oppserve.pages.dev` was verified with an approved administrator account.
+- The registry contains 12 trusted sources; only ICOM, CIPEG and E-RIHS were monitored at the last read. Public catalogue was empty at the last page check.
+- One attempt to monitor AHA Calls returned HTTP 422. This is a source-specific setup failure, not a Pages/Worker connectivity failure. The earlier UI hid the response behind a generic message; source-specific messaging and retry-cooldown improvements are being implemented.
+- The first scheduled Gemini run and any resulting AI-published record are still unverified. Check the next scheduled run, admin candidate/review queues, catalogue and inference budget before calling the discovery pipeline live-operational.
+- The deployment build passed. Automated test suites were not run in that pass.

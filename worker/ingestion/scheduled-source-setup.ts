@@ -7,11 +7,14 @@ export interface ScheduledSourceSetupEnv {
 }
 
 const MAX_NEW_SOURCE_POLICIES_PER_RUN = 3
+const SOURCE_SETUP_RETRY_COOLDOWN_DAYS = 7
 
 /** Auto-configure only already-trusted sources; endpoint discovery stays same-origin and robots-aware. */
 export async function configureTrustedSourceNetwork(env: ScheduledSourceSetupEnv, now = new Date()): Promise<{ configured: number; skipped: number }> {
   if (env.SOURCE_COLLECTION_ENABLED !== 'enabled' || !env.CATALOGUE_DB || !Number.isFinite(now.getTime())) return { configured: 0, skipped: 0 }
   const db = env.CATALOGUE_DB
+  const retryBefore = new Date(now.getTime() - SOURCE_SETUP_RETRY_COOLDOWN_DAYS * 86_400_000)
+    .toISOString().replace(/\.\d{3}Z$/, 'Z')
   try {
     const control = await db.prepare(`
       SELECT enabled FROM operational_feature_controls WHERE feature_key = 'source_collection' LIMIT 1
@@ -26,14 +29,28 @@ export async function configureTrustedSourceNetwork(env: ScheduledSourceSetupEnv
     LEFT JOIN source_collection_policies p ON p.source_id = s.source_id
     WHERE s.trust_state = 'trusted' AND s.homepage_url IS NOT NULL
       AND p.source_id IS NULL
+      AND NOT EXISTS (
+        SELECT 1 FROM administrative_audit a
+        WHERE a.target_type = 'source' AND a.target_id = s.source_id
+          AND a.action = 'source_monitor_setup_failed'
+          AND datetime(a.occurred_at) > datetime(?)
+      )
     ORDER BY s.trust_rating DESC, s.created_at, s.source_id LIMIT ?
-  `).bind(MAX_NEW_SOURCE_POLICIES_PER_RUN).all<{ source_id: string; homepage_url: string }>()
+  `).bind(retryBefore, MAX_NEW_SOURCE_POLICIES_PER_RUN).all<{ source_id: string; homepage_url: string }>()
   let configured = 0
   let skipped = 0
 
   for (const source of sources.results ?? []) {
+    const recordSetupFailure = async (reason: string) => {
+      skipped++
+      try {
+        await db.prepare(`INSERT INTO administrative_audit (event_id, actor_staff_principal_id, action, target_type, target_id, details_json, occurred_at)
+          VALUES (?, NULL, 'source_monitor_setup_failed', 'source', ?, json_object('reason', ?), ?)`)
+          .bind(crypto.randomUUID(), source.source_id, reason, now.toISOString().replace(/\.\d{3}Z$/, 'Z')).run()
+      } catch { /* A failed diagnostic write must not stop other trusted source setup attempts. */ }
+    }
     const discovery = await discoverSourceCollectionEndpoints(source.homepage_url)
-    if (!discovery.ok) { skipped++; continue }
+    if (!discovery.ok) { await recordSetupFailure(discovery.reason); continue }
     const permitted = discovery.endpoints.filter(endpoint => endpoint.robotsAllowed === true)
     const endpoint = permitted.find(item => item.fetchKind === 'rss' || item.fetchKind === 'api')
       ?? permitted.find(item => item.discoveredFrom === 'robots_sitemap' || item.discoveredFrom === 'common_path_probe')
@@ -42,7 +59,7 @@ export async function configureTrustedSourceNetwork(env: ScheduledSourceSetupEnv
         fetchKind: 'html' as const,
         robotsAllowed: true,
       } : null)
-    if (!endpoint) { skipped++; continue }
+    if (!endpoint) { await recordSetupFailure('no_permitted_source_page'); continue }
 
     const endpointUrl = new URL(endpoint.url)
     const at = now.toISOString().replace(/\.\d{3}Z$/, 'Z')
@@ -61,7 +78,10 @@ export async function configureTrustedSourceNetwork(env: ScheduledSourceSetupEnv
       policyReviewedAt: at,
       robotsReviewedAt: at,
     })
-    if (!policy.success || !checkSourceUrl(policy.data, policy.data.collectionUrl).allowed) { skipped++; continue }
+    if (!policy.success || !checkSourceUrl(policy.data, policy.data.collectionUrl).allowed) {
+      await recordSetupFailure('source_setup_invalid')
+      continue
+    }
 
     const eventId = crypto.randomUUID()
     try {
@@ -91,8 +111,8 @@ export async function configureTrustedSourceNetwork(env: ScheduledSourceSetupEnv
           .bind(eventId, source.source_id, policy.data.collectionUrl, policy.data.fetchKind, at),
       ])
       if (writes[0]?.meta.changes === 1 && writes[1]?.success && writes[8]?.meta.changes === 1 && writes.at(-1)?.success) configured++
-      else skipped++
-    } catch { skipped++ }
+      else await recordSetupFailure('source_setup_failed')
+    } catch { await recordSetupFailure('source_setup_failed') }
   }
   return { configured, skipped }
 }

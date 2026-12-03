@@ -346,6 +346,14 @@ function describeError(error: unknown): string {
   if (typeof error === 'object' && error !== null && 'code' in error && error.code === 'bad_response') return 'The staff API is not available in this frontend-only preview. Connect the Worker and staff database before using staff actions.'
   if (error instanceof Error && error.message === 'source_already_exists') return 'That official homepage is already in the source registry.'
   if (error instanceof Error && error.message === 'invalid_homepage_url') return 'Use an official HTTPS homepage with a public domain and no custom port.'
+  if (error instanceof Error && error.message === 'no_permitted_source_page') return 'No feed or sitemap could be monitored for this source. It remains off until a permitted source page is available.'
+  if (error instanceof Error && error.message === 'robots_unavailable') return 'The source’s robots.txt could not be checked, so monitoring remains off. Try again later.'
+  if (error instanceof Error && error.message === 'robots_disallowed') return 'The source’s published crawl rules disallow monitoring, so it remains off.'
+  if (error instanceof Error && error.message === 'redirect_rejected') return 'The source redirected to another website. Update its official homepage before monitoring it.'
+  if (error instanceof Error && error.message === 'homepage_unavailable') return 'The source homepage could not be reached. Monitoring remains off.'
+  if (error instanceof Error && error.message === 'response_too_large') return 'The source page is too large to check safely. Monitoring remains off.'
+  if (error instanceof Error && error.message === 'source_setup_invalid') return 'The source details could not be checked safely. Monitoring remains off.'
+  if (error instanceof Error && error.message === 'source_setup_failed') return 'The source could not be added to monitoring. No collection was enabled.'
   if (error instanceof Error && error.message === 'source_not_reviewable') return 'The source could not be changed. Refresh the registry and try again.'
   if (error instanceof Error && error.message === 'candidate_not_promotable') return 'This candidate has already been reviewed or its source is no longer trusted. Refresh the queue.'
   if (error instanceof Error && error.message === 'candidate_not_reviewable_or_unauthorized') return 'This candidate was already reviewed or is no longer available. Refresh the review queue.'
@@ -1119,7 +1127,7 @@ export default function StaffConsole() {
 
         {activeSection === 'staff-sources' && <section id="staff-sources" className="staff-section staff-source-registry" aria-labelledby="source-registry-title">
           <div className="staff-section-head"><div><div className="staff-eyebrow">TRUSTED SOURCE WORKSPACE</div><h2 id="source-registry-title" tabIndex={-1}>Source registry</h2></div><span className="staff-count">{sources.length}{sources.length >= 100 ? '+' : ''} shown · up to 100</span></div>
-          <p className="staff-section-intro">Ratings rank source authority, not an opportunity’s quality: 5 is an official organizer or professional body; 4 is a curated field-wide source. Collection stays off until an administrator reviews its fetch policy.</p>
+          <p className="staff-section-intro">Ratings rank source authority, not opportunity quality. Monitoring checks official-site feeds and robots.txt; unreachable or disallowed sources stay off.</p>
           {sourceError && <div className="staff-inline-error" role="status">{sourceError}</div>}
           {sourceSuggestionHint && <p className="staff-admin-note" role="status">{sourceSuggestionHint}</p>}
           <details className="staff-disclosure staff-source-suggestion">
