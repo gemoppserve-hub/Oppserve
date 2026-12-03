@@ -2,7 +2,7 @@ import { checkSourceUrl } from '../../src/domain/source.js'
 import { loadTrustedSourcePolicy } from './source-policy-store.js'
 import { fetchApprovedSourcePage } from './safe-fetch.js'
 import { extractAnnouncementText } from './announcement-text.js'
-import { GeminiUrlContextAdapter, GeminiUrlContextError, type UrlInferenceItem } from './batch-url-inference.js'
+import { GeminiUrlContextAdapter, GeminiUrlContextError, quotaDiagnosticCode, type UrlInferenceItem } from './batch-url-inference.js'
 import { releaseInferenceReservation, reserveInferenceBudget, settleInferenceReservation } from './inference-budget-store.js'
 
 export interface GeminiUrlBatchEnv {
@@ -165,10 +165,10 @@ export async function runGeminiUrlBatch(
       const settled = await settleInferenceReservation(env, { reservationId: reservation.reservationId, actualUnits: estimate })
       if (settled) reservedInferenceId = null
       if (settled && error instanceof GeminiUrlContextError && error.status === 429) {
-        return { ok: false, status: 200, error: 'inference_deferred', state: 'deferred', reason: 'provider_rate_limit' }
+        return { ok: false, status: 200, error: 'inference_deferred', state: 'deferred', reason: quotaDiagnosticCode(error) }
       }
       const providerError = error instanceof GeminiUrlContextError
-        ? `provider_http_${error.status}`
+        ? error.status === 429 ? quotaDiagnosticCode(error) : `provider_http_${error.status}_${error.providerStatus ?? 'unknown'}`
         : 'provider_response_invalid'
       return { ok: false, status: settled ? 502 : 503, error: settled ? providerError : 'usage_settlement_failed' }
     }

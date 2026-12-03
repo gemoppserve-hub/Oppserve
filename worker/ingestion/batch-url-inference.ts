@@ -43,12 +43,67 @@ const MAX_OUTPUT_TOKENS = 12_000
 
 export class GeminiUrlContextError extends Error {
   readonly status: number
+  readonly providerStatus: string | null
+  readonly quotaMetric: string | null
+  readonly quotaId: string | null
+  readonly retryAfterSeconds: number | null
 
-  constructor(status: number) {
+  constructor(status: number, details: { providerStatus?: string | null; quotaMetric?: string | null; quotaId?: string | null; retryAfterSeconds?: number | null } = {}) {
     super(`Gemini request failed with ${status}`)
     this.name = 'GeminiUrlContextError'
     this.status = status
+    this.providerStatus = details.providerStatus ?? null
+    this.quotaMetric = details.quotaMetric ?? null
+    this.quotaId = details.quotaId ?? null
+    this.retryAfterSeconds = details.retryAfterSeconds ?? null
   }
+}
+
+function safeProviderCode(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  const safe = value.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase()
+    .replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 72)
+  return safe || null
+}
+
+function readGeminiErrorDetails(payload: unknown): {
+  providerStatus: string | null; quotaMetric: string | null; quotaId: string | null; retryAfterSeconds: number | null
+} {
+  const root = typeof payload === 'object' && payload !== null ? payload as Record<string, unknown> : {}
+  const error = typeof root.error === 'object' && root.error !== null ? root.error as Record<string, unknown> : {}
+  const details = Array.isArray(error.details) ? error.details : []
+  let quotaMetric: string | null = null
+  let quotaId: string | null = null
+  let retryAfterSeconds: number | null = null
+  for (const item of details) {
+    if (typeof item !== 'object' || item === null) continue
+    const detail = item as Record<string, unknown>
+    if (typeof detail.retryDelay === 'string') {
+      const match = detail.retryDelay.match(/^(\d+(?:\.\d+)?)s$/)
+      if (match) retryAfterSeconds = Math.min(86_400, Math.ceil(Number(match[1])))
+    }
+    if (Array.isArray(detail.violations)) {
+      const violation = detail.violations.find(value => typeof value === 'object' && value !== null) as Record<string, unknown> | undefined
+      if (violation) {
+        quotaMetric ??= safeProviderCode(violation.quotaMetric)
+        quotaId ??= safeProviderCode(violation.quotaId)
+      }
+    }
+  }
+  return {
+    providerStatus: safeProviderCode(error.status),
+    quotaMetric,
+    quotaId,
+    retryAfterSeconds: retryAfterSeconds !== null && Number.isFinite(retryAfterSeconds) ? retryAfterSeconds : null,
+  }
+}
+
+export function quotaDiagnosticCode(error: GeminiUrlContextError): string {
+  const evidence = `${error.quotaMetric ?? ''} ${error.quotaId ?? ''}`
+  if (/requests?_per_day|requestsperday|rpd/.test(evidence)) return 'provider_quota_requests_per_day'
+  if (/requests?_per_minute|requestsperminute|rpm/.test(evidence)) return 'provider_quota_requests_per_minute'
+  if (/tokens?_per_minute|tokensperminute|input_tokens|output_tokens|tpm/.test(evidence)) return 'provider_quota_tokens_per_minute'
+  return error.providerStatus === 'resource_exhausted' ? 'provider_quota_exhausted_unspecified' : `provider_http_${error.status}`
 }
 
 /** Provider adapter for the Google Gemini URL Context API. No result is persisted. */
@@ -130,12 +185,14 @@ export class GeminiUrlContextAdapter implements BatchUrlInferenceProvider {
       signal: AbortSignal.timeout(45_000),
     })
     if (!response.ok) {
+      const details = readGeminiErrorDetails(await response.json().catch(() => null))
       console.error(JSON.stringify({
         event: 'gemini_url_context_http_error',
         status: response.status,
         model: this.model,
+        ...details,
       }))
-      throw new GeminiUrlContextError(response.status)
+      throw new GeminiUrlContextError(response.status, details)
     }
     const payload = await response.json() as GeminiResponse
     const text = payload.candidates?.[0]?.content?.parts?.map(part => part.text ?? '').join('')

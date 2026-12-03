@@ -78,6 +78,18 @@ type ManualDiscoveryRun = {
   sources: Record<string, number>
   candidatesAdded: number
 }
+
+function discoveryRunFailureLabel(code: string): string {
+  if (code === 'provider_quota_requests_per_day') return 'Paused: Google Gemini daily request quota reached. Check the Gemini project quota and reset time in Google AI Studio.'
+  if (code === 'provider_quota_requests_per_minute') return 'Paused: Google Gemini request rate limit reached. The provider should allow another request after its cooldown.'
+  if (code === 'provider_quota_tokens_per_minute') return 'Paused: Google Gemini token rate limit reached. The next batch is waiting for provider capacity.'
+  if (code === 'provider_quota_exhausted_unspecified') return 'Paused: Google Gemini returned a quota limit, but did not identify which quota. Check the project and model usage in Google AI Studio.'
+  if (code.startsWith('provider_http_')) return `Paused: Google Gemini API returned ${code.replaceAll('_', ' ')}.`
+  if (code === 'candidate_page_unavailable') return 'Paused before Gemini: an announcement page could not be fetched or read as HTML.'
+  if (code === 'daily_scan_limit') return 'Paused by Oppserve: today’s source scan allowance is used.'
+  if (code === 'inference_budget_exceeded' || code === 'inference_daily_budget_exceeded') return 'Paused by Oppserve: today’s AI processing allowance is used.'
+  return `Paused: ${code.replaceAll('_', ' ')}`
+}
 type CandidateCursor = { trustRating: number; observedAt: string; candidateId: string }
 type StaffSectionHeading = { title: string; description: string }
 const staffSectionHeadings: Record<string, StaffSectionHeading> = {
@@ -1293,7 +1305,7 @@ export default function StaffConsole() {
               <p>{manualRun.candidatesAdded} new candidates · {manualRun.ai_candidates} assessed by Gemini</p>
               {(manualRun.ai_auto_published > 0 || manualRun.ai_staff_review > 0 || manualRun.ai_suppressed > 0) &&
                 <p>{manualRun.ai_auto_published} published · {manualRun.ai_staff_review} sent to staff review · {manualRun.ai_suppressed} suppressed</p>}
-              {manualRun.last_error && <small>Paused: {manualRun.last_error.replaceAll('_', ' ')}</small>}
+              {manualRun.last_error && <small>{discoveryRunFailureLabel(manualRun.last_error)}</small>}
             </div>}
             {manualRunError && <p className="staff-manual-run-error" role="status">{manualRunError}</p>}
           </section>}
