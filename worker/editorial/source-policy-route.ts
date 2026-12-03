@@ -55,6 +55,114 @@ export async function handleSourcePolicyRequest(
   access: AccessIdentityContext | undefined,
 ): Promise<Response> {
   const url = new URL(request.url)
+  const monitorMatch = url.pathname.match(/^\/api\/editorial\/sources\/([a-z0-9]+(?:-[a-z0-9]+)*)\/monitor$/)
+  if (monitorMatch) {
+    const auth = await authorizeStaffRequest(request, env, configuredStaffIdentityVerifier(access, env), 'sources.manage')
+    if (!auth.ok) return json({ error: auth.reason }, auth.reason === 'unauthenticated' ? 401 : auth.reason === 'forbidden' ? 403 : 503)
+    if (auth.role !== 'administrator') return json({ error: 'forbidden' }, 403)
+    if (!env.CATALOGUE_DB) return json({ error: 'service_unavailable' }, 503)
+    if (request.method !== 'POST') return json({ error: 'method_not_allowed' }, 405)
+    if (!sameOrigin(request)) return json({ error: 'invalid_request' }, 400)
+    const body = await readJson(request)
+    if (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).length !== 1 || typeof (body as { enabled?: unknown }).enabled !== 'boolean') {
+      return json({ error: 'invalid_request' }, 400)
+    }
+    const enabled = (body as { enabled: boolean }).enabled
+    const db = env.CATALOGUE_DB
+    const sourceId = monitorMatch[1]
+    const now = new Date().toISOString().replace(/\.\d{3}Z$/, 'Z')
+    const eventId = crypto.randomUUID()
+    try {
+      const source = await db.prepare(`SELECT homepage_url FROM sources WHERE source_id = ? AND trust_state = 'trusted' LIMIT 1`)
+        .bind(sourceId).first<{ homepage_url: string | null }>()
+      if (!source?.homepage_url) return json({ error: 'trusted_source_homepage_required' }, 409)
+
+      if (!enabled) {
+        await db.batch([
+          db.prepare(`UPDATE sources SET enabled = 0 WHERE source_id = ? AND trust_state = 'trusted'`).bind(sourceId),
+          db.prepare(`UPDATE source_collection_policies SET enabled = 0 WHERE source_id = ?`).bind(sourceId),
+          db.prepare(`INSERT INTO administrative_audit (event_id, actor_staff_principal_id, action, target_type, target_id, details_json, occurred_at)
+            VALUES (?, ?, 'source_monitoring_paused', 'source', ?, json_object('enabled', false), ?)`)
+            .bind(eventId, auth.principalId, sourceId, now),
+        ])
+        return json({ ok: true, collectionEnabled: false, notice: null })
+      }
+
+      const discovery = await discoverSourceCollectionEndpoints(source.homepage_url)
+      if (!discovery.ok) return json({ error: discovery.reason }, 422)
+      const permitted = discovery.endpoints.filter(endpoint => endpoint.robotsAllowed === true)
+      const endpoint = permitted.find(item => item.fetchKind === 'rss' || item.fetchKind === 'api')
+        ?? permitted.find(item => item.discoveredFrom === 'robots_sitemap' || item.discoveredFrom === 'common_path_probe')
+        ?? (discovery.homepageAllowed ? {
+          url: source.homepage_url,
+          fetchKind: 'html' as const,
+          discoveredFrom: 'homepage' as const,
+          robotsAllowed: true,
+        } : null)
+      if (!endpoint) return json({ error: 'no_permitted_source_page' }, 422)
+
+      const endpointUrl = new URL(endpoint.url)
+      const policy = sourceCollectionPolicySchema.safeParse({
+        sourceId,
+        collectionUrl: endpointUrl.toString(),
+        approvedHosts: [endpointUrl.hostname.toLowerCase()],
+        // Link targets stay on this exact HTTPS host. robots.txt is fetched again for every scan.
+        allowedPathPrefixes: ['/'],
+        robotsAllowedPathPrefixes: ['/'],
+        fetchKind: endpoint.fetchKind,
+        cadenceMinutes: 1440,
+        timeoutMs: 10_000,
+        maxResponseBytes: 524_288,
+        maxRedirects: 2,
+        enabled: true,
+        policyReviewedAt: now,
+        robotsReviewedAt: now,
+      })
+      if (!policy.success || !checkSourceUrl(policy.data, policy.data.collectionUrl).allowed) {
+        return json({ error: 'source_setup_invalid' }, 422)
+      }
+
+      const statements: D1PreparedStatement[] = [
+        db.prepare(`UPDATE sources SET enabled = 1 WHERE source_id = ? AND trust_state = 'trusted'`).bind(sourceId),
+        db.prepare(`INSERT INTO source_collection_policies (
+            source_id, collection_url, fetch_kind, cadence_minutes, timeout_ms, max_response_bytes, max_redirects,
+            enabled, robots_reviewed_at, policy_reviewed_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
+          ON CONFLICT(source_id) DO UPDATE SET collection_url = excluded.collection_url, fetch_kind = excluded.fetch_kind,
+            cadence_minutes = excluded.cadence_minutes, timeout_ms = excluded.timeout_ms,
+            max_response_bytes = excluded.max_response_bytes, max_redirects = excluded.max_redirects,
+            enabled = 0, robots_reviewed_at = excluded.robots_reviewed_at, policy_reviewed_at = excluded.policy_reviewed_at`)
+          .bind(sourceId, policy.data.collectionUrl, policy.data.fetchKind, policy.data.cadenceMinutes, policy.data.timeoutMs,
+            policy.data.maxResponseBytes, policy.data.maxRedirects, now, now),
+        db.prepare(`DELETE FROM source_allowed_hosts WHERE source_id = ?`).bind(sourceId),
+        db.prepare(`DELETE FROM source_allowed_paths WHERE source_id = ?`).bind(sourceId),
+        db.prepare(`DELETE FROM source_robots_allowed_paths WHERE source_id = ?`).bind(sourceId),
+        ...policy.data.approvedHosts.map(host => db.prepare(`INSERT INTO source_allowed_hosts (source_id, hostname) VALUES (?, ?)`).bind(sourceId, host)),
+        ...policy.data.allowedPathPrefixes.map(path => db.prepare(`INSERT INTO source_allowed_paths (source_id, path_prefix) VALUES (?, ?)`).bind(sourceId, path)),
+        ...policy.data.robotsAllowedPathPrefixes.map(path => db.prepare(`INSERT INTO source_robots_allowed_paths (source_id, path_prefix) VALUES (?, ?)`).bind(sourceId, path)),
+        db.prepare(`UPDATE source_collection_policies SET enabled = 1 WHERE source_id = ? AND EXISTS (
+          SELECT 1 FROM sources WHERE source_id = ? AND trust_state = 'trusted' AND enabled = 1)`)
+          .bind(sourceId, sourceId),
+        db.prepare(`UPDATE source_candidate_ai_jobs SET state = 'queued', attempt_count = 0, next_attempt_at = ?,
+            lease_token = NULL, lease_expires_at = NULL, last_error = NULL, updated_at = ?
+          WHERE last_error = 'item_url_outside_reviewed_paths'
+            AND candidate_id IN (SELECT candidate_id FROM source_candidates WHERE source_id = ? AND review_state = 'needs_review')`)
+          .bind(now, now, sourceId),
+        db.prepare(`INSERT INTO administrative_audit (event_id, actor_staff_principal_id, action, target_type, target_id, details_json, occurred_at)
+          VALUES (?, ?, 'source_monitoring_enabled', 'source', ?, json_object('collection_url', ?, 'fetch_kind', ?, 'automatically_configured', true), ?)`)
+          .bind(eventId, auth.principalId, sourceId, policy.data.collectionUrl, policy.data.fetchKind, now),
+      ]
+      const results = await db.batch(statements)
+      if (results[0]?.meta.changes !== 1 || results[1]?.success !== true || results[8]?.meta.changes !== 1 || results.at(-1)?.success !== true) {
+        return json({ error: 'source_setup_failed' }, 503)
+      }
+      return json({
+        ok: true,
+        collectionEnabled: true,
+        notice: discovery.notice,
+      })
+    } catch { return json({ error: 'source_setup_failed' }, 503) }
+  }
   const discoveryMatch = url.pathname.match(/^\/api\/editorial\/sources\/([a-z0-9]+(?:-[a-z0-9]+)*)\/discover-policy$/)
   if (discoveryMatch) {
     const auth = await authorizeStaffRequest(request, env, configuredStaffIdentityVerifier(access, env), 'sources.manage')

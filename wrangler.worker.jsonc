@@ -27,7 +27,7 @@
 		"enabled": true
 	},
 	"vars": {
-		// AI remains gated by provider configuration and the administrator control; suggestions stay editor-reviewed.
+		// AI runs only when provider configuration and the administrator control are both enabled.
 		"AI_EXTRACTION_ENABLED": "enabled",
 		"GEMINI_URL_CONTEXT_ENABLED": "enabled",
 		"GEMINI_URL_CONTEXT_MODEL": "gemini-3.5-flash-lite",

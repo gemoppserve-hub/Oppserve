@@ -97,12 +97,31 @@ const actionabilityClaimSchema = z.object({
   }
 })
 
+const fundingStatusSchema = z.object({
+  state: z.enum(['supported', 'unknown', 'conflicting']),
+  values: z.array(z.object({
+    text: z.enum(['confirmed_support', 'explicitly_unavailable']),
+    quote: z.string().trim().min(1).max(500),
+  }).strict()).max(2),
+}).strict().superRefine((claim, context) => {
+  if (claim.state === 'supported' && claim.values.length !== 1) {
+    context.addIssue({ code: 'custom', path: ['values'], message: 'A funding status needs one quoted value' })
+  }
+  if (claim.state === 'unknown' && claim.values.length !== 0) {
+    context.addIssue({ code: 'custom', path: ['values'], message: 'Unknown funding status cannot contain a value' })
+  }
+  if (claim.state === 'conflicting' && claim.values.length < 2) {
+    context.addIssue({ code: 'custom', path: ['values'], message: 'Conflicting funding status needs two quoted alternatives' })
+  }
+})
+
 /** Exact keys keep provider output bounded and exclude model-supplied metadata. */
 export const extractionSuggestionSchema = z.object({
   title: claimSchema,
   organizer: claimSchema,
   opportunityType: claimSchema,
   actionability: actionabilityClaimSchema,
+  fundingStatus: fundingStatusSchema,
   fields: researchFieldsClaimSchema,
   interestTags: interestTagsClaimSchema.default(unknownClaim),
   eventScope: eventScopeClaimSchema.default(unknownClaim),

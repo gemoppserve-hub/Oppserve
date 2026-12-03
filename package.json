@@ -16,7 +16,7 @@
 		"smoke:telegram:local": "node scripts/local-telegram-smoke.mjs",
 		"smoke:operations:local": "node scripts/local-operations-smoke.mjs",
 		"smoke:interest-verification:local": "node scripts/local-interest-verification-smoke.mjs",
-		"build": "tsc -b && vite build",
+		"build": "node scripts/check-wrangler-secrets.mjs && tsc -b && vite build",
 		"lint": "oxlint",
 		"preview": "npm run build && vite preview",
 		"deploy": "npm run build && wrangler deploy --config wrangler.worker.jsonc",

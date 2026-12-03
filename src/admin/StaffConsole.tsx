@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import './StaffConsole.css'
-import SourcePolicyEditor from './SourcePolicyEditor.js'
 import SourceProfileEditor from './SourceProfileEditor.js'
 import EditorialDraftEditor from './EditorialDraftEditor.js'
 import { fields, type FieldId } from '../domain/taxonomy.js'
@@ -37,6 +36,14 @@ type Candidate = {
       evidenceCheck: string
       dates: { eventDate: string; deadline: string }
       suggestion: Record<string, { state: string; values: Array<{ text: string; quote: string }> }>
+      triage?: {
+        disposition: 'auto_publish' | 'staff_review' | 'suppress'
+        relevanceScore: number
+        confidence: number
+        reasonCode: string
+        appliedOutcome: string
+        appliedReason: string
+      }
     }
   } | null
   aiProcessingState: 'queued' | 'processing' | 'ready_for_review' | 'failed' | null
@@ -60,7 +67,7 @@ const staffSectionHeadings: Record<string, StaffSectionHeading> = {
   'staff-signin': { title: 'Staff workspace', description: 'Restricted tools for source review, publication, and administration.' },
   'staff-review': { title: 'Review candidates', description: 'Verify source leads and promote relevant items into private drafts.' },
   'staff-drafts': { title: 'Drafts', description: 'Complete evidence and editorial checks before publication.' },
-  'staff-sources': { title: 'Sources', description: 'Review source authority and configure collection policies.' },
+  'staff-sources': { title: 'Sources', description: 'Review source authority and choose which trusted sources to monitor.' },
   'staff-published': { title: 'Published opportunities', description: 'Review public records and correct details when needed.' },
   'staff-archived': { title: 'Archived opportunities', description: 'Reopen records that need another round of review.' },
   'staff-operations': { title: 'System health', description: 'See what needs attention first, then open the resource and service details you need.' },
@@ -840,8 +847,10 @@ export default function StaffConsole() {
   function renderStoredGeminiExtraction(candidate: Candidate) {
     const analysis = candidate.aiExtraction
     if (analysis) return <details className="staff-ai-suggestions" open>
-      <summary>AI suggestions · human review required · {analysis.providerId} / {analysis.modelId} · {analysis.usageUnits} budget units</summary>
-      <p>Evidence: {analysis.result.evidenceCheck.replaceAll('_', ' ')}. Event date: {aiDateReviewLabel(analysis.result.dates.eventDate, analysis.result.suggestion.eventDate, 'eventDate')}. Deadline: {aiDateReviewLabel(analysis.result.dates.deadline, analysis.result.suggestion.deadline, 'deadline')}.</p>
+      <summary>AI evidence review · {analysis.providerId} / {analysis.modelId} · {analysis.usageUnits} budget units</summary>
+      <p>{analysis.result.triage
+        ? `AI disposition: ${analysis.result.triage.appliedOutcome.replaceAll('_', ' ')} · relevance ${Math.round(analysis.result.triage.relevanceScore * 100)}% · confidence ${Math.round(analysis.result.triage.confidence * 100)}% · ${analysis.result.triage.appliedReason.replaceAll('_', ' ')}.`
+        : 'AI triage is pending; this candidate remains in staff review.'} Evidence: {analysis.result.evidenceCheck.replaceAll('_', ' ')}. Event date: {aiDateReviewLabel(analysis.result.dates.eventDate, analysis.result.suggestion.eventDate, 'eventDate')}. Deadline: {aiDateReviewLabel(analysis.result.dates.deadline, analysis.result.suggestion.deadline, 'deadline')}.</p>
       {analysis.result.retrievedUrl && <a href={analysis.result.retrievedUrl} target="_blank" rel="noopener noreferrer">Open retrieved page <ExternalLinkIcon /></a>}
       {renderExtractionClaims(analysis.result.suggestion)}
     </details>
@@ -915,6 +924,21 @@ export default function StaffConsole() {
     try {
       await api(`/api/editorial/sources/${source.sourceId}/trust`, { method: 'PUT', body: JSON.stringify({ trustState }) })
       setNotice(`Source marked ${trustState}. Automated collection remains off.`)
+      await load()
+    } catch (reason) { setSourceError(describeError(reason)) }
+    finally { setBusy('') }
+  }
+
+  async function setSourceMonitoring(source: SourceRecord, enabled: boolean) {
+    setBusy(`source-monitor:${source.sourceId}`)
+    setSourceError('')
+    setNotice('')
+    try {
+      const result = await api<{ ok: true; collectionEnabled: boolean; notice?: string | null }>(`/api/editorial/sources/${source.sourceId}/monitor`, {
+        method: 'POST',
+        body: JSON.stringify({ enabled }),
+      })
+      setNotice(result.notice?.trim() || `${source.name} ${result.collectionEnabled ? 'is now monitored.' : 'monitoring is off.'}`)
       await load()
     } catch (reason) { setSourceError(describeError(reason)) }
     finally { setBusy('') }
@@ -1110,16 +1134,16 @@ export default function StaffConsole() {
           </details>
           {sources.length ? <div className="staff-source-registry-list">{sources.map(source => <article key={source.sourceId}>
             <div className="staff-source-registry-main"><div><b>{source.name}</b><small>{sourceCategoryLabels[source.sourceCategory]} · {source.sourceSpecialties.length ? source.sourceSpecialties.map(id => fields.find(field => field.id === id)?.label ?? id).join(', ') : 'No field tags'} · priority {source.trustRating}/5 · {source.trustState} · suggested by {source.addedBy.replace('_', ' ')} · added {when(source.createdAt)}</small></div>{source.homepageUrl && <a href={source.homepageUrl} target="_blank" rel="noopener noreferrer">Official homepage <ExternalLinkIcon /></a>}</div>
-            <div className="staff-source-registry-state"><span>{source.collectionConfigured ? source.policyEnabled ? source.collectionEnabled ? 'Policy enabled · collection active' : 'Policy enabled · source or global switch off' : 'Policy configured · collection off' : 'No collection policy'}</span><span>{source.latestRunState ? `Latest run: ${source.latestRunState}` : source.lastCheckedAt ? `Last checked ${when(source.lastCheckedAt)}` : 'Not collected'}</span></div>
+            <div className="staff-source-registry-state"><span>{source.trustState === 'paused' ? 'Paused' : source.collectionEnabled ? 'Monitored' : 'Not monitored'}</span><span>{source.latestRunState ? `Latest run: ${source.latestRunState}` : source.lastCheckedAt ? `Last checked ${when(source.lastCheckedAt)}` : 'Not collected'}</span></div>
             {session.role === 'administrator' && <div className="staff-source-registry-actions">
               <label>Source trust rating<select aria-label={`Source trust rating for ${source.name}`} value={source.trustRating} onChange={event => void changeSourceTrustRating(source, Number(event.target.value))} disabled={Boolean(busy)}>{[5, 4, 3, 2, 1].map(rating => <option key={rating} value={rating}>{rating} of 5</option>)}</select></label>
               {(source.trustState === 'suggested' || source.trustState === 'pending' || source.trustState === 'paused') && <button type="button" onClick={() => void changeSourceTrust(source, 'trusted')} disabled={Boolean(busy)}>Trust source</button>}
               {(source.trustState === 'suggested' || source.trustState === 'pending' || source.trustState === 'trusted') && <button type="button" onClick={() => void changeSourceTrust(source, source.trustState === 'trusted' ? 'paused' : 'rejected')} disabled={Boolean(busy)}>{source.trustState === 'trusted' ? 'Pause trust' : 'Reject'}</button>}
               {source.trustState === 'rejected' && <button type="button" onClick={() => void changeSourceTrust(source, 'pending')} disabled={Boolean(busy)}>Restore to review</button>}
+              {source.trustState === 'trusted' && <button type="button" onClick={() => void setSourceMonitoring(source, !source.collectionEnabled)} disabled={Boolean(busy)}>{busy === `source-monitor:${source.sourceId}` ? 'Saving…' : source.collectionEnabled ? 'Stop monitoring' : 'Monitor source'}</button>}
               {source.collectionEnabled && <button type="button" onClick={() => void runSourceCheck(source)} disabled={Boolean(busy) || !operations?.sourceCollectionEnabled} title={!operations?.sourceCollectionEnabled ? 'Resume source collection in Operations first.' : 'Runs one safe, budgeted check of this approved source.'}>{busy === `source-check:${source.sourceId}` ? 'Checking…' : 'Check source now'}</button>}
             </div>}
             {session.role === 'administrator' && <details className="staff-source-policy"><summary>Edit source classification</summary><SourceProfileEditor sourceId={source.sourceId} sourceCategory={source.sourceCategory} sourceSpecialties={source.sourceSpecialties} profileVersion={source.sourceProfileVersion} onSaved={() => void load()} /></details>}
-            {session.role === 'administrator' && source.trustState === 'trusted' && <details className="staff-source-policy"><summary>{source.collectionConfigured ? 'Edit fetch policy' : 'Configure fetch policy'}</summary><SourcePolicyEditor sourceId={source.sourceId} homepageUrl={source.homepageUrl} onSaved={() => void load()} /></details>}
           </article>)}</div> : <div className="staff-empty staff-source-empty">No sources in the registry yet.</div>}
           {session.role !== 'administrator' && <p className="staff-admin-note">Editors can suggest sources. An administrator must decide whether a source is trusted.</p>}
         </section>}

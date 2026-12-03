@@ -195,9 +195,12 @@ export function validateCatalogueBundle(input: unknown): CatalogueBundle {
       if (opportunity.sourceIds.some(id => bundle.sources.find(source => source.id === id)?.trustState !== 'trusted')) throw new Error(`Verified opportunity ${opportunity.id} uses an untrusted source`)
       if (opportunity.evidenceIds.some(id => evidenceById.get(id)?.reviewState !== 'accepted')) throw new Error(`Verified opportunity ${opportunity.id} contains unreviewed evidence`)
       if (!opportunity.checkedAt) throw new Error(`Verified opportunity ${opportunity.id} needs a source check timestamp`)
-      const requiredEvidence = [
-        ['title', 'title'], ['organizer', 'organizer'], ['eventDate', 'eventDate'], ['deadline', 'deadline'], ['eligibility', 'eligibility'],
-      ] as const
+      const requiredEvidence: Array<[string, EvidenceRecord['fieldPath']]> = [
+        ['title', 'title'], ['organizer', 'organizer'],
+      ]
+      if (['confirmed', 'estimated'].includes(opportunity.eventDate.state)) requiredEvidence.push(['eventDate', 'eventDate'])
+      if (['confirmed', 'estimated'].includes(opportunity.deadline.state)) requiredEvidence.push(['deadline', 'deadline'])
+      if (opportunity.eligibility.state === 'stated') requiredEvidence.push(['eligibility', 'eligibility'])
       for (const [label, fieldPath] of requiredEvidence) {
         if (!opportunity.evidenceIds.some(id => evidenceById.get(id)?.fieldPath === fieldPath)) throw new Error(`Verified opportunity ${opportunity.id} needs evidence for ${label}`)
       }

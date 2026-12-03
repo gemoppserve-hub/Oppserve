@@ -21,7 +21,7 @@ export type SourceSweepResult =
   | { state: 'protected'; selected: number; succeeded: number; failed: number; deferred: number }
   | { state: 'unavailable' }
 
-const MAX_SOURCES_PER_SWEEP = 3
+const MAX_SOURCES_PER_SWEEP = 6
 
 /** Selects only trusted, enabled, due feed or reviewed HTML/sitemap policies. */
 export async function listDueTrustedFeedSourceIds(

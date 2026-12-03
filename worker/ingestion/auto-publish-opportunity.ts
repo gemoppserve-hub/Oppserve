@@ -1,0 +1,256 @@
+import { opportunityTypes, participationFormats, type OpportunityType, type ParticipationFormat } from '../../src/domain/taxonomy.js'
+import type { UrlInferenceResult } from './batch-url-inference.js'
+import type { GeminiTriageResult } from './gemini-triage.js'
+
+export interface AutoPublishEnv {
+  CATALOGUE_DB?: D1Database
+}
+
+export type AutoPublishResult =
+  | { outcome: 'auto_published'; opportunityId: string }
+  | { outcome: 'staff_review'; reason: string }
+  | { outcome: 'suppressed'; reason: string }
+
+const MIN_RELEVANCE = 0.9
+const MIN_CONFIDENCE = 0.9
+
+/** Publish only when the separate Gemini triage and deterministic evidence gates agree. */
+export async function publishHighConfidenceCandidate(input: {
+  env: AutoPublishEnv
+  candidateId: string
+  sourceTrustRating: number
+  result: UrlInferenceResult
+  decision: GeminiTriageResult
+  now?: Date
+}): Promise<AutoPublishResult> {
+  const { env, candidateId, result, decision } = input
+  if (!env.CATALOGUE_DB) return { outcome: 'staff_review', reason: 'database_unavailable' }
+  if (decision.disposition === 'suppress') return { outcome: 'suppressed', reason: decision.reasonCode }
+  if (decision.disposition !== 'auto_publish') return { outcome: 'staff_review', reason: decision.reasonCode }
+  if (decision.relevanceScore < MIN_RELEVANCE || decision.confidence < MIN_CONFIDENCE || input.sourceTrustRating < 4) {
+    return { outcome: 'staff_review', reason: 'below_auto_publish_threshold' }
+  }
+
+  const suggestion = result.suggestion
+  const title = supportedValue(suggestion.title)
+  const organizer = supportedValue(suggestion.organizer)
+  const summary = supportedValue(suggestion.summary)
+  const typeText = supportedValue(suggestion.opportunityType)
+  const actionability = supportedValue(suggestion.actionability)
+  const type = typeText as OpportunityType | null
+  const fields = suggestion.fields.state === 'supported' ? uniqueValues(suggestion.fields.values.map(value => value.text)) : []
+  const date = supportedValue(suggestion.eventDate)
+  const deadline = supportedValue(suggestion.deadline)
+  const eventDate = result.dates.eventDate === 'iso_date' ? date : null
+  const submissionDeadline = result.dates.deadline === 'iso_date' ? deadline : null
+  const today = (input.now ?? new Date()).toISOString().slice(0, 10)
+  const nextRelevantDate = [eventDate?.text, submissionDeadline?.text].filter((value): value is string => Boolean(value)).some(value => value >= today)
+
+  if (result.retrievalStatus !== 'URL_RETRIEVAL_STATUS_SUCCESS' || result.evidenceCheck !== 'all_quotes_matched' || !result.retrievedUrl) {
+    return { outcome: 'staff_review', reason: 'source_evidence_not_fully_confirmed' }
+  }
+  if (Object.values(suggestion).some(claim => claim.state === 'conflicting')) {
+    return { outcome: 'staff_review', reason: 'conflicting_source_claims' }
+  }
+  if (!title || title.text.length > 240 || !organizer || organizer.text.length > 180 || !summary || summary.text.length < 30 ||
+    !type || !opportunityTypes.includes(type) ||
+    actionability?.text !== 'actionable_opportunity' || !fields.length || !nextRelevantDate) {
+    return { outcome: 'staff_review', reason: 'required_opportunity_facts_missing' }
+  }
+
+  const db = env.CATALOGUE_DB
+  const itemUrl = canonicalHttpsUrl(result.retrievedUrl)
+  if (!itemUrl) return { outcome: 'staff_review', reason: 'invalid_source_url' }
+  const hash = candidateId.slice('candidate-'.length)
+  const opportunityId = `opp-${hash.slice(0, 32)}`
+  const alreadyPublished = await db.prepare(`SELECT opportunity_id FROM opportunities WHERE opportunity_id = ? AND publication_origin = 'ai' AND editorial_state = 'published'`)
+    .bind(opportunityId).first<{ opportunity_id: string }>()
+  if (alreadyPublished) return { outcome: 'auto_published', opportunityId: alreadyPublished.opportunity_id }
+  const source = await db.prepare(`
+    SELECT s.source_category, s.trust_state, s.enabled, c.title, c.item_url
+    FROM source_candidates c JOIN sources s ON s.source_id = c.source_id
+    WHERE c.candidate_id = ? AND c.review_state = 'needs_review' LIMIT 1
+  `).bind(candidateId).first<{ source_category: string; trust_state: string; enabled: number; title: string; item_url: string | null }>()
+  if (!source || source.trust_state !== 'trusted' || source.enabled !== 1 || !source.item_url || canonicalHttpsUrl(source.item_url) !== itemUrl) {
+    return { outcome: 'staff_review', reason: 'candidate_source_changed' }
+  }
+
+  const duplicate = await db.prepare(`
+    SELECT o.opportunity_id FROM opportunities o
+    WHERE o.editorial_state IN ('published', 'in_review', 'draft') AND (
+      EXISTS (SELECT 1 FROM evidence_observations e WHERE e.opportunity_id = o.opportunity_id AND e.page_url = ?)
+      OR (lower(trim(o.title)) = lower(trim(?)) AND lower(trim(o.organizer)) = lower(trim(?)))
+    ) LIMIT 1
+  `).bind(itemUrl, title.text, organizer.text).first<{ opportunity_id: string }>()
+  if (duplicate) return { outcome: 'staff_review', reason: 'possible_existing_opportunity' }
+
+  const now = (input.now ?? new Date()).toISOString().replace(/\.\d{3}Z$/, 'Z')
+  const evidenceByField = new Map<string, string>()
+  const evidenceRows: Array<{ id: string; field: string; excerpt: string; confidence: number }> = []
+  const evidenceClaims: Array<{ field: string; claimKind: string }> = []
+  const claimFields: Array<[string, string]> = [
+    ['title', 'title'], ['organizer', 'organizer'], ['opportunityType', 'other'], ['summary', 'other'],
+    ['actionability', 'other'], ['fundingStatus', 'funding'], ['fields', 'other'], ['interestTags', 'other'], ['eventScope', 'other'],
+    ['participationFormat', 'format'], ['location', 'location'], ['eventDate', 'eventDate'], ['deadline', 'deadline'],
+    ['eligibility', 'eligibility'], ['fee', 'fee'], ['participationCosts', 'other'], ['funding', 'funding'],
+  ]
+  const evidenceClaimsByField: Record<string, string> = {}
+  for (const [claimField, evidenceField] of claimFields) {
+    const claim = suggestion[claimField as keyof typeof suggestion]
+    if (claim.state !== 'supported') continue
+    for (const value of claim.values) {
+      const key = `${evidenceField}:${value.quote}`
+      let evidenceId = evidenceByField.get(key)
+      if (!evidenceId) {
+        evidenceId = `evidence-${hash.slice(0, 24)}-${evidenceRows.length.toString(36)}`
+        evidenceByField.set(key, evidenceId)
+        evidenceRows.push({ id: evidenceId, field: evidenceField, excerpt: value.quote, confidence: decision.confidence })
+      }
+      const claimKind = claimField === 'eventDate' ? 'event_date' : claimField === 'deadline' ? 'deadline'
+        : claimField === 'eligibility' ? 'eligibility' : claimField === 'fee' ? 'fee'
+          : claimField === 'funding' || claimField === 'fundingStatus' ? 'funding' : ''
+      if (claimKind) evidenceClaims.push({ field: evidenceId, claimKind })
+      evidenceClaimsByField[claimField] = evidenceId
+    }
+  }
+  if (!evidenceRows.some(item => item.field === 'title') || !evidenceRows.some(item => item.field === 'organizer')) {
+    return { outcome: 'staff_review', reason: 'required_evidence_missing' }
+  }
+
+  const eventDateClaim = makeDateClaim(eventDate, evidenceClaimsByField.eventDate, 'Event date not confirmed')
+  const deadlineClaim = makeDateClaim(submissionDeadline, evidenceClaimsByField.deadline, 'Deadline not confirmed')
+  const eligibility = supportedValue(suggestion.eligibility)
+  const fee = supportedValue(suggestion.fee)
+  const funding = supportedValue(suggestion.funding)
+  const fundingStatus = supportedValue(suggestion.fundingStatus)
+  const costs = supportedValue(suggestion.participationCosts)
+  const formats = mapFormats(suggestion.participationFormat.values.map(value => value.text))
+  const locationText = supportedValue(suggestion.location)?.text ?? ''
+  const locationMode = /\b(hybrid|online|virtual|remote)\b/i.test(locationText)
+    ? (/\b(in person|in-person|hybrid)\b/i.test(locationText) ? 'hybrid' : 'online')
+    : locationText ? 'in_person' : 'unknown'
+  const locationLabel = locationText.slice(0, 160) || 'Location not stated'
+  const deadlineIsFuture = Boolean(submissionDeadline && submissionDeadline.text >= today)
+  const openState = deadlineIsFuture ? 'open' : 'unknown'
+  const topics = uniqueValues(suggestion.interestTags.values.map(value => value.text)).slice(0, 12)
+
+  const statements: D1PreparedStatement[] = [
+    db.prepare(`INSERT OR IGNORE INTO opportunities (
+      opportunity_id, title, organizer, opportunity_type, summary, location_mode, location_label,
+      open_state, editorial_state, record_mode, featured, created_at, updated_at, checked_at, published_at, publication_origin
+    ) SELECT ?, ?, ?, ?, ?, ?, ?, ?, 'published', 'verified', 0, ?, ?, ?, ?, 'ai'
+      WHERE EXISTS (SELECT 1 FROM source_candidates c JOIN sources s ON s.source_id = c.source_id
+        WHERE c.candidate_id = ? AND c.review_state = 'needs_review' AND s.trust_state = 'trusted' AND s.enabled = 1)`)
+      .bind(opportunityId, title.text, organizer.text, type, summary.text.slice(0, 1200), locationMode, locationLabel,
+        openState, now, now, now, now, candidateId),
+    ...evidenceRows.map(row => db.prepare(`INSERT OR IGNORE INTO evidence_observations (
+      evidence_id, opportunity_id, source_id, field_path, authority_role, page_url, excerpt, observed_at,
+      extraction_method, confidence, review_state
+    ) SELECT ?, ?, c.source_id, ?, ?, ?, ?, ?, 'ai', ?, 'accepted'
+      FROM source_candidates c JOIN sources s ON s.source_id = c.source_id
+      WHERE c.candidate_id = ? AND c.review_state = 'needs_review' AND s.trust_state = 'trusted' AND s.enabled = 1
+        AND EXISTS (SELECT 1 FROM opportunities o WHERE o.opportunity_id = ? AND o.publication_origin = 'ai')`)
+      .bind(row.id, opportunityId, row.field, source.source_category === 'aggregator_newsletter' ? 'discovery' : 'primary',
+        itemUrl, row.excerpt.slice(0, 500), now, row.confidence, candidateId, opportunityId)),
+    db.prepare(`INSERT OR IGNORE INTO source_opportunities (source_id, opportunity_id)
+      SELECT c.source_id, ? FROM source_candidates c WHERE c.candidate_id = ?
+        AND EXISTS (SELECT 1 FROM opportunities o WHERE o.opportunity_id = ? AND o.publication_origin = 'ai')`)
+      .bind(opportunityId, candidateId, opportunityId),
+    ...(['event_date', 'deadline', 'eligibility', 'fee', 'funding'] as const).map(kind => {
+      const claimId = `claim-opp-${hash.slice(0, 32)}-${kind.replace('_', '-')}`
+      const value = kind === 'event_date' ? eventDate : kind === 'deadline' ? submissionDeadline
+        : kind === 'eligibility' ? eligibility : kind === 'fee' ? fee : funding
+      const state = kind === 'event_date' ? eventDateClaim.state : kind === 'deadline' ? deadlineClaim.state
+        : kind === 'eligibility' ? (value ? 'stated' : 'not_stated')
+          : kind === 'funding'
+            ? (fundingStatus?.text === 'confirmed_support' ? 'confirmed' : fundingStatus?.text === 'explicitly_unavailable' ? 'not_found' : 'unclear')
+            : value ? 'confirmed' : 'unclear'
+      const displayLabel = kind === 'event_date' ? eventDateClaim.displayLabel : kind === 'deadline' ? deadlineClaim.displayLabel
+        : kind === 'funding' && fundingStatus?.text === 'explicitly_unavailable' ? 'Participant support explicitly unavailable'
+          : value?.text.slice(0, 160) ?? (kind === 'eligibility' ? 'Eligibility not stated' : kind === 'funding' ? 'Funding information unclear' : 'Fee information unclear')
+      const feeSummary = [
+        fee?.text ? `Registration/submission fees: ${fee.text}` : null,
+        costs?.text ? `Other participation costs: ${costs.text}` : null,
+      ].filter((part): part is string => Boolean(part)).join('\n')
+      const claimSummary = kind === 'funding' ? (value?.text ?? (fundingStatus?.text === 'explicitly_unavailable'
+        ? 'The source explicitly states participant support is unavailable.'
+        : 'The source did not provide confirmed participant funding information.'))
+        : kind === 'fee' ? (feeSummary || 'The source did not provide confirmed participation fee or other participation cost information.')
+          : kind === 'eligibility' ? (value?.text ?? 'Eligibility is not stated in the reviewed announcement.')
+            : value?.text ?? null
+      const startsOn = kind === 'event_date' ? eventDateClaim.startsOn : kind === 'deadline' ? deadlineClaim.startsOn : null
+      return db.prepare(`INSERT OR IGNORE INTO opportunity_claims (
+        claim_id, opportunity_id, claim_kind, state, display_label, starts_on, ends_on, amount, currency, summary
+      ) SELECT ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?
+        WHERE EXISTS (SELECT 1 FROM opportunities WHERE opportunity_id = ? AND publication_origin = 'ai')`)
+        .bind(claimId, opportunityId, kind, state, displayLabel, startsOn, claimSummary, opportunityId)
+    }),
+    ...evidenceClaims.map(item => {
+      const claimId = `claim-opp-${hash.slice(0, 32)}-${item.claimKind.replace('_', '-')}`
+      return db.prepare(`INSERT OR IGNORE INTO claim_evidence (claim_id, opportunity_id, evidence_id)
+        SELECT ?, ?, ? WHERE EXISTS (SELECT 1 FROM opportunity_claims c WHERE c.claim_id = ? AND c.opportunity_id = ?)
+          AND EXISTS (SELECT 1 FROM evidence_observations e WHERE e.evidence_id = ? AND e.opportunity_id = ?)`)
+        .bind(claimId, opportunityId, item.field, claimId, opportunityId, item.field, opportunityId)
+    }),
+    ...uniqueValues(fields).map(field => db.prepare(`INSERT OR IGNORE INTO opportunity_specialties (opportunity_id, specialty_id)
+      SELECT ?, ? WHERE EXISTS (SELECT 1 FROM specialties WHERE specialty_id = ? AND active = 1)
+        AND EXISTS (SELECT 1 FROM opportunities WHERE opportunity_id = ? AND publication_origin = 'ai')`)
+      .bind(opportunityId, field, field, opportunityId)),
+    ...topics.map(topic => db.prepare(`INSERT OR IGNORE INTO opportunity_topics (opportunity_id, topic)
+      SELECT ?, ? WHERE EXISTS (SELECT 1 FROM opportunities WHERE opportunity_id = ? AND publication_origin = 'ai')`)
+      .bind(opportunityId, topic, opportunityId)),
+    ...formats.map(format => db.prepare(`INSERT OR IGNORE INTO opportunity_formats (opportunity_id, format_id)
+      SELECT ?, ? WHERE EXISTS (SELECT 1 FROM opportunities WHERE opportunity_id = ? AND publication_origin = 'ai')`)
+      .bind(opportunityId, format, opportunityId)),
+  ]
+
+  try {
+    const writes = await db.batch(statements)
+    if (writes[0]?.meta.changes !== 1 || writes.slice(1).some(write => !write.success)) {
+      return { outcome: 'staff_review', reason: 'publication_write_incomplete' }
+    }
+    return { outcome: 'auto_published', opportunityId }
+  } catch {
+    return { outcome: 'staff_review', reason: 'publication_write_failed' }
+  }
+}
+
+function supportedValue(claim: { state: string; values: Array<{ text: string; quote: string }> } | undefined) {
+  return claim?.state === 'supported' && claim.values.length === 1 ? claim.values[0] : null
+}
+
+function uniqueValues<T extends string>(values: T[]): T[] {
+  return [...new Set(values)]
+}
+
+function canonicalHttpsUrl(raw: string): string | null {
+  try {
+    const url = new URL(raw)
+    if (url.protocol !== 'https:' || url.username || url.password) return null
+    url.hash = ''
+    return url.toString()
+  } catch { return null }
+}
+
+function makeDateClaim(value: { text: string; quote: string } | null, evidenceId: string | undefined, fallback: string) {
+  if (value && evidenceId && /^\d{4}-\d{2}-\d{2}$/.test(value.text)) {
+    return { state: 'confirmed', displayLabel: value.text, startsOn: value.text, evidenceId }
+  }
+  return { state: 'unclear', displayLabel: value?.text.slice(0, 160) ?? fallback, startsOn: null, evidenceId: evidenceId ?? null }
+}
+
+function mapFormats(values: string[]): ParticipationFormat[] {
+  const mapped = values.map(value => {
+    const normalized = value.toLowerCase().replace(/[^a-z]+/g, '_').replace(/^_|_$/g, '')
+    if (participationFormats.includes(normalized as ParticipationFormat)) return normalized as ParticipationFormat
+    if (/poster/.test(normalized)) return 'poster'
+    if (/paper|abstract/.test(normalized)) return 'paper'
+    if (/panel|sympos/.test(normalized)) return 'panel'
+    if (/talk|presentation|oral/.test(normalized)) return 'short_talk'
+    if (/article|chapter|publication/.test(normalized)) return 'article'
+    if (/train/.test(normalized)) return 'training'
+    if (/workshop/.test(normalized)) return 'workshop'
+    return 'other'
+  })
+  return uniqueValues(mapped).length ? uniqueValues(mapped) : ['other']
+}

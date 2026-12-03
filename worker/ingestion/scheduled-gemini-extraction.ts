@@ -1,18 +1,21 @@
 import { runGeminiUrlBatch, storeGeminiUrlBatchResults, type GeminiUrlBatchEnv } from './gemini-url-batch-service.js'
 import { checkSourceUrl } from '../../src/domain/source.js'
 import { loadTrustedSourcePolicy } from './source-policy-store.js'
+import { triageGeminiResults } from './gemini-triage-service.js'
+import type { UrlInferenceResult } from './batch-url-inference.js'
 
-export interface ScheduledGeminiExtractionEnv extends GeminiUrlBatchEnv {}
+export interface ScheduledGeminiExtractionEnv extends GeminiUrlBatchEnv { GEMINI_TRIAGE_MODEL?: string }
 
 export type ScheduledGeminiExtractionResult =
   | { state: 'disabled' | 'unavailable' | 'idle' }
-  | { state: 'completed'; candidates: number; usageUnits: number }
+  | { state: 'completed'; candidates: number; usageUnits: number; autoPublished?: number; staffReview?: number; suppressed?: number }
   | { state: 'deferred'; candidates: number; reason: string }
   | { state: 'retry_scheduled' | 'failed'; candidates: number; reason: string }
 
 const MAX_QUEUED_PER_SWEEP = 50
 const MAX_ACTIVE_QUEUE = 100
-const MAX_ITEMS_PER_BATCH = 10
+// Seven candidates leave room for the separate triage inference while keeping two full daily batches below the app ceiling.
+const MAX_ITEMS_PER_BATCH = 7
 const MAX_ATTEMPTS = 3
 const LEASE_MINUTES = 5
 
@@ -35,6 +38,27 @@ export async function runScheduledGeminiExtraction(
   try {
     const control = await env.CATALOGUE_DB.prepare(`SELECT enabled FROM operational_feature_controls WHERE feature_key = 'ai_extraction' LIMIT 1`).first<{ enabled: number }>()
     if (control?.enabled !== 1) return { state: 'disabled' }
+
+    const pendingTriage = await env.CATALOGUE_DB.prepare(`
+      SELECT j.result_json FROM source_candidate_ai_jobs j
+      WHERE j.state = 'ready_for_review' AND j.result_json IS NOT NULL
+        AND NOT EXISTS (SELECT 1 FROM source_candidate_ai_triage t WHERE t.candidate_id = j.candidate_id)
+      ORDER BY j.updated_at, j.candidate_id LIMIT ?
+    `).bind(MAX_ITEMS_PER_BATCH).all<{ result_json: string }>()
+    const pendingResults = (pendingTriage.results ?? []).flatMap(row => {
+      try {
+        const parsed = JSON.parse(row.result_json) as UrlInferenceResult
+        return parsed && typeof parsed.candidateId === 'string' && parsed.suggestion && parsed.dates ? [parsed] : []
+      } catch { return [] }
+    })
+    if (pendingResults.length) {
+      const triage = await triageGeminiResults(env, pendingResults, now)
+      if (triage.state === 'completed') return {
+        state: 'completed', candidates: pendingResults.length, usageUnits: triage.usageUnits,
+        autoPublished: triage.autoPublished, staffReview: triage.staffReview, suppressed: triage.suppressed,
+      }
+      return { state: 'deferred', candidates: pendingResults.length, reason: `triage_${triage.reason}` }
+    }
 
     const enqueued = await env.CATALOGUE_DB.prepare(`
       INSERT OR IGNORE INTO source_candidate_ai_jobs (candidate_id, state, attempt_count, next_attempt_at, created_at, updated_at)
@@ -130,7 +154,14 @@ export async function runScheduledGeminiExtraction(
         await reschedule(env, eligible, nowIso, leaseToken, 'result_persistence_failed', MAX_ATTEMPTS)
         return { state: 'retry_scheduled', candidates: eligible.length, reason: 'result_persistence_failed' }
       }
-      return { state: 'completed', candidates: result.results.length, usageUnits: result.usageUnits }
+      const triage = await triageGeminiResults(env, result.results, now)
+      if (triage.state === 'completed') {
+        return {
+          state: 'completed', candidates: result.results.length, usageUnits: result.usageUnits + triage.usageUnits,
+          autoPublished: triage.autoPublished, staffReview: triage.staffReview, suppressed: triage.suppressed,
+        }
+      }
+      return { state: 'deferred', candidates: result.results.length, reason: `triage_${triage.reason}` }
     }
     if (result.state === 'deferred') {
       await env.CATALOGUE_DB.prepare(`

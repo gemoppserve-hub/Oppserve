@@ -1,6 +1,7 @@
 import { handleCatalogueRequest, handleDiscoveryRequest, type CatalogueApiEnv } from './catalogue-api.js'
 import { runScheduledSourceSweep, type SourceSchedulerEnv } from './ingestion/scheduler.js'
 import { runScheduledGeminiExtraction } from './ingestion/scheduled-gemini-extraction.js'
+import { configureTrustedSourceNetwork } from './ingestion/scheduled-source-setup.js'
 import { withWorkerSecurityHeaders } from './security-headers.js'
 import type { Ai } from '@cloudflare/workers-types'
 import {
@@ -27,6 +28,7 @@ type AppEnv = CatalogueApiEnv & SourceSchedulerEnv & TelegramOptInEnv & Telegram
   GEMINI_URL_CONTEXT_ENABLED?: string
   GEMINI_API_KEY?: string
   GEMINI_URL_CONTEXT_MODEL?: string
+  GEMINI_TRIAGE_MODEL?: string
   INFERENCE_DAILY_BUDGET_UNITS?: string
   INFERENCE_PROVIDER_HARD_LIMIT_UNITS?: string
   INITIAL_ADMIN_BOOTSTRAP_TOKEN?: string
@@ -66,7 +68,7 @@ export default {
       url.pathname === '/api/editorial/drafts' || url.pathname.startsWith('/api/editorial/drafts/') || url.pathname.startsWith('/api/editorial/candidates/')) {
       return withWorkerSecurityHeaders(await handleEditorialCandidatesRequest(request, env, ctx.access))
     }
-    if (url.pathname.startsWith('/api/editorial/sources/') && (url.pathname.endsWith('/policy') || url.pathname.endsWith('/discover-policy'))) {
+    if (url.pathname.startsWith('/api/editorial/sources/') && (url.pathname.endsWith('/policy') || url.pathname.endsWith('/discover-policy') || url.pathname.endsWith('/monitor'))) {
       return withWorkerSecurityHeaders(await handleSourcePolicyRequest(request, env, ctx.access))
     }
     if (url.pathname.startsWith('/api/editorial/sources/') && url.pathname.endsWith('/collect')) {
@@ -81,15 +83,15 @@ export default {
   async scheduled(controller, env: AppEnv) {
     if (controller.cron === '0 1 * * *') {
       const firstBatch = await runScheduledGeminiExtraction(env)
-      // Gemini URL Context accepts at most ten item URLs per compound request.
-      // A second request drains another batch only after a full first batch; the shared
-      // daily inference budget remains the hard stop if actual usage is higher than estimated.
-      if (firstBatch.state === 'completed' && firstBatch.candidates === 10) {
+      // A second seven-candidate batch is allowed only after a full first batch.
+      // Seven leaves room for a separate triage inference inside the shared daily budget.
+      if (firstBatch.state === 'completed' && firstBatch.candidates === 7) {
         await runScheduledGeminiExtraction(env)
       }
       return
     }
     await cleanupExpiredTelegramLinkChallenges(env)
+    await configureTrustedSourceNetwork(env)
     await runScheduledSourceSweep(env)
     await runScheduledTelegramDigests(env)
   },

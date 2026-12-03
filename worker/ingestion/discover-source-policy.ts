@@ -12,7 +12,7 @@ export type DiscoveredCollectionEndpoint = {
 }
 
 export type PolicyDiscoveryResult =
-  | { ok: true; endpoints: DiscoveredCollectionEndpoint[]; notice: string | null }
+  | { ok: true; endpoints: DiscoveredCollectionEndpoint[]; notice: string | null; homepageAllowed: boolean }
   | { ok: false; reason: 'invalid_homepage' | 'robots_unavailable' | 'robots_disallowed' | 'homepage_unavailable' | 'redirect_rejected' | 'response_too_large' }
 
 function safeUrl(value: string, origin: string): URL | null {
@@ -175,6 +175,7 @@ export async function discoverSourceCollectionEndpoints(homepageUrl: string): Pr
     return {
       ok: true,
       endpoints: allowedSitemaps,
+      homepageAllowed: false,
       notice: allowedSitemaps.length
         ? 'The homepage path is disallowed, so only sitemap endpoints with permitted paths are shown.'
         : 'robots.txt disallows the homepage and no permitted sitemap was declared.',
@@ -186,7 +187,7 @@ export async function discoverSourceCollectionEndpoints(homepageUrl: string): Pr
   if (homepageResponse === 'too_large') return { ok: false, reason: 'response_too_large' }
   if (homepageResponse === 'unavailable' || homepageResponse.status === 404 || homepageResponse.status === 410) return { ok: false, reason: 'homepage_unavailable' }
   if (!/^(text\/html|application\/xhtml\+xml)(?:;|$)/i.test(homepageResponse.contentType.trim())) {
-    return { ok: true, endpoints: [...endpoints.values()], notice: 'The homepage is not HTML; only robots.txt sitemap declarations were checked.' }
+    return { ok: true, endpoints: [...endpoints.values()], notice: 'The homepage is not HTML; only robots.txt sitemap declarations were checked.', homepageAllowed: true }
   }
   for (const candidate of parseAlternateFeeds(homepageResponse.body, homepage)) {
     const decision = evaluateRobotsTxt(robots, new URL(candidate.url), 'OppserveBot')
@@ -197,5 +198,6 @@ export async function discoverSourceCollectionEndpoints(homepageUrl: string): Pr
     ok: true,
     endpoints: [...endpoints.values()].slice(0, 12),
     notice: endpoints.size ? null : 'No feed or sitemap declaration was found on this homepage or in robots.txt.',
+    homepageAllowed: true,
   }
 }

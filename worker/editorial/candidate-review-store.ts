@@ -205,6 +205,7 @@ export async function listSourceCandidatesForReview(
       JOIN sources s ON s.source_id = c.source_id
       LEFT JOIN source_candidate_ai_jobs ai ON ai.candidate_id = c.candidate_id
       WHERE c.review_state = 'needs_review' AND NOT (${freshCandidateSql})
+        AND NOT EXISTS (SELECT 1 FROM source_candidate_ai_triage hidden WHERE hidden.candidate_id = c.candidate_id AND hidden.outcome IN ('auto_published', 'suppressed'))
     `).bind(...freshnessBindings).first<{ count: number }>())?.count ?? 0
     const freshnessClause = input.includeOlder ? '' : `AND (${freshCandidateSql})`
     const queueFreshnessBindings = input.includeOlder ? [] : freshnessBindings
@@ -214,11 +215,14 @@ export async function listSourceCandidatesForReview(
         c.parser_kind, c.published_at, c.observed_at, c.created_at,
         ai.state AS ai_state, ai.provider_id AS ai_provider_id, ai.model_id AS ai_model_id,
         ai.result_json AS ai_result_json, ai.usage_units AS ai_usage_units,
-        ai.updated_at AS ai_updated_at, ai.last_error AS ai_last_error
+        ai.updated_at AS ai_updated_at, ai.last_error AS ai_last_error,
+        triage.decision_json AS ai_decision_json
       FROM source_candidates c
       JOIN sources s ON s.source_id = c.source_id
       LEFT JOIN source_candidate_ai_jobs ai ON ai.candidate_id = c.candidate_id
+      LEFT JOIN source_candidate_ai_triage triage ON triage.candidate_id = c.candidate_id
       WHERE c.review_state = 'needs_review'
+        AND NOT EXISTS (SELECT 1 FROM source_candidate_ai_triage hidden WHERE hidden.candidate_id = c.candidate_id AND hidden.outcome IN ('auto_published', 'suppressed'))
         ${freshnessClause}
         AND (? IS NULL OR s.trust_rating < ? OR (s.trust_rating = ? AND (c.observed_at < ? OR (c.observed_at = ? AND c.candidate_id < ?))))
       ORDER BY s.trust_rating DESC, c.observed_at DESC, c.candidate_id DESC
@@ -247,6 +251,7 @@ export async function listSourceCandidatesForReview(
         ai_usage_units: number | null
         ai_updated_at: string | null
         ai_last_error: string | null
+        ai_decision_json: string | null
       }>()
     const rows = result.results ?? []
     const hasMore = rows.length > limit
@@ -383,10 +388,15 @@ function parseCandidateAiExtraction(row: {
   ai_usage_units: number | null
   ai_updated_at: string | null
   ai_result_json: string | null
+  ai_decision_json?: string | null
 }): CandidateReviewRow['aiExtraction'] {
   if (!row.ai_provider_id || !row.ai_model_id || row.ai_usage_units === null || !row.ai_updated_at || !row.ai_result_json) return null
   try {
-    const result = JSON.parse(row.ai_result_json) as unknown
+    const parsed = JSON.parse(row.ai_result_json) as unknown
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return null
+    const result = row.ai_decision_json
+      ? { ...parsed, triage: JSON.parse(row.ai_decision_json) as unknown }
+      : parsed
     if (typeof result !== 'object' || result === null || Array.isArray(result)) return null
     return { providerId: row.ai_provider_id, modelId: row.ai_model_id, usageUnits: row.ai_usage_units, updatedAt: row.ai_updated_at, result: result as Record<string, unknown> }
   } catch { return null }
