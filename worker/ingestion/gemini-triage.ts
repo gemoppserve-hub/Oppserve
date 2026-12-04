@@ -83,10 +83,7 @@ export class GeminiTriageAdapter {
   }
 
   estimateMaximumUnits(items: GeminiTriageItem[]): number {
-    validateBatch(items)
-    // Input is capped at 75 KB and output at 2,500 tokens; 1,000 units reserve
-    // up to 100,000 tokens, conservatively covering prompt and model overhead.
-    return 1_000
+    return estimateTriageUnits(validateBatch(items))
   }
 
   async triage(items: GeminiTriageItem[]): Promise<GeminiTriageResponse> {
@@ -151,8 +148,7 @@ export class OpenRouterFreeTriageAdapter {
   }
 
   estimateMaximumUnits(items: GeminiTriageItem[]): number {
-    validateBatch(items)
-    return 1_000
+    return estimateTriageUnits(validateBatch(items))
   }
 
   async triage(items: GeminiTriageItem[]): Promise<GeminiTriageResponse> {
@@ -230,6 +226,11 @@ function validateBatch(items: GeminiTriageItem[]): Array<z.infer<typeof requestI
   if (new Set(parsed.map(item => item.candidateId)).size !== parsed.length) throw new Error('Duplicate Gemini triage candidate ID')
   if (new TextEncoder().encode(JSON.stringify(parsed)).byteLength > 75_000) throw new Error('Gemini triage evidence exceeds size limit')
   return parsed
+}
+
+function estimateTriageUnits(items: Array<z.infer<typeof requestItemSchema>>): number {
+  const inputBytes = new TextEncoder().encode(buildTriagePrompt(items)).byteLength
+  return Math.ceil((inputBytes + 2_500) * 1.25 / 100)
 }
 
 interface GeminiResponse {

@@ -63,17 +63,6 @@ async function advanceCollection(env: ManualDiscoveryRunEnv, runId: string, leas
   const staleBefore = new Date(now.getTime() - LEASE_MINUTES * 60_000).toISOString()
   await db.prepare(`UPDATE manual_discovery_run_sources SET state = 'queued', started_at = NULL
     WHERE run_id = ? AND state = 'running' AND started_at <= ?`).bind(runId, staleBefore).run()
-  await db.prepare(`
-    UPDATE manual_discovery_run_sources
-    SET state = 'not_run', failure_code = 'source_not_due', finished_at = ?
-    WHERE run_id = ? AND state = 'queued' AND EXISTS (
-      SELECT 1 FROM sources s
-      JOIN source_collection_policies p ON p.source_id = s.source_id
-      WHERE s.source_id = manual_discovery_run_sources.source_id
-        AND s.last_checked_at IS NOT NULL
-        AND datetime(s.last_checked_at, '+' || p.cadence_minutes || ' minutes') > datetime(?)
-    )
-  `).bind(nowIso, runId, nowIso).run()
   const next = await db.prepare(`
     SELECT r.source_id FROM manual_discovery_run_sources r
     JOIN sources s ON s.source_id = r.source_id
@@ -125,7 +114,9 @@ async function advanceCollection(env: ManualDiscoveryRunEnv, runId: string, leas
   }
 
   let result: Awaited<ReturnType<typeof collectConfiguredSource>>
-  try { result = await collectConfiguredSource(env, next.source_id) }
+  // A staff-requested update is an explicit early scan. The global daily scan
+  // budget remains authoritative and prevents repeated clicks from running freely.
+  try { result = await collectConfiguredSource(env, next.source_id, fetch, { allowEarlyRun: true }) }
   catch { result = { ok: false, reason: 'collection_failed' } }
   if (!result.ok && result.reason === 'source_not_due') {
     await releaseSourceScan(env, reservation.reservationId)
@@ -178,9 +169,14 @@ async function advanceExtraction(env: ManualDiscoveryRunEnv, runId: string, leas
   if (result.state === 'idle') {
     const pending = await db.prepare(`
       SELECT COUNT(*) AS total FROM source_candidate_ai_jobs j
-      WHERE (j.state = 'queued' AND j.next_attempt_at <= ?) OR (j.state = 'processing' AND j.lease_expires_at > ?)
-        OR (j.state = 'ready_for_review' AND j.result_json IS NOT NULL
-        AND NOT EXISTS (SELECT 1 FROM source_candidate_ai_triage t WHERE t.candidate_id = j.candidate_id))
+      JOIN source_candidates c ON c.candidate_id = j.candidate_id
+      JOIN sources s ON s.source_id = c.source_id
+      JOIN source_collection_policies p ON p.source_id = s.source_id
+      WHERE c.review_state = 'needs_review' AND s.enabled = 1 AND s.trust_state = 'trusted'
+        AND p.enabled = 1 AND p.fetch_kind != 'manual'
+        AND ((j.state = 'queued' AND j.next_attempt_at <= ?) OR (j.state = 'processing' AND j.lease_expires_at > ?)
+          OR (j.state = 'ready_for_review' AND j.result_json IS NOT NULL
+            AND NOT EXISTS (SELECT 1 FROM source_candidate_ai_triage t WHERE t.candidate_id = j.candidate_id)))
     `).bind(now.toISOString(), now.toISOString()).first<{ total: number }>()
     if ((pending?.total ?? 0) > 0) return
     const incompleteSources = await db.prepare(`SELECT COUNT(*) AS total FROM manual_discovery_run_sources

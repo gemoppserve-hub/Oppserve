@@ -117,23 +117,23 @@ const fundingStatusSchema = z.object({
 
 /** Exact keys keep provider output bounded and exclude model-supplied metadata. */
 export const extractionSuggestionSchema = z.object({
-  title: claimSchema,
-  organizer: claimSchema,
-  opportunityType: claimSchema,
-  actionability: actionabilityClaimSchema,
-  fundingStatus: fundingStatusSchema,
-  fields: researchFieldsClaimSchema,
+  title: claimSchema.default(unknownClaim),
+  organizer: claimSchema.default(unknownClaim),
+  opportunityType: claimSchema.default(unknownClaim),
+  actionability: actionabilityClaimSchema.default(unknownClaim),
+  fundingStatus: fundingStatusSchema.default(unknownClaim),
+  fields: researchFieldsClaimSchema.default(unknownClaim),
   interestTags: interestTagsClaimSchema.default(unknownClaim),
   eventScope: eventScopeClaimSchema.default(unknownClaim),
-  summary: claimSchema,
-  participationFormat: claimSchema,
-  location: claimSchema,
-  eventDate: claimSchema,
-  deadline: claimSchema,
-  eligibility: claimSchema,
-  fee: claimSchema,
+  summary: claimSchema.default(unknownClaim),
+  participationFormat: claimSchema.default(unknownClaim),
+  location: claimSchema.default(unknownClaim),
+  eventDate: claimSchema.default(unknownClaim),
+  deadline: claimSchema.default(unknownClaim),
+  eligibility: claimSchema.default(unknownClaim),
+  fee: claimSchema.default(unknownClaim),
   participationCosts: claimSchema.default(unknownClaim),
-  funding: claimSchema,
+  funding: claimSchema.default(unknownClaim),
 }).strict()
 
 export type ExtractionSuggestion = z.infer<typeof extractionSuggestionSchema>

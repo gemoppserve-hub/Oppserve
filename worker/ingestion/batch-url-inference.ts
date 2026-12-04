@@ -32,10 +32,7 @@ export interface BatchUrlInferenceProvider {
 }
 
 const responseSchema = z.object({
-  results: z.array(z.object({
-    candidateId: z.string().regex(/^candidate-[a-f0-9]{64}$/),
-    suggestion: extractionSuggestionSchema,
-  }).strict()).max(20),
+  results: z.array(z.object({ suggestion: extractionSuggestionSchema }).strict()).max(20),
 }).strict()
 
 const MAX_BATCH_URLS = 10
@@ -54,8 +51,8 @@ function buildOpportunityPrompt(items: UrlInferenceItem[], mode: 'url_context' |
     'Judge freshness against each candidate AS_OF_DATE below. A feed publication date alone does not make a still-open call or future event stale, and a recent post can describe a completed event. Exclude a call only when its relevant deadline has passed and no still-open route is stated; exclude an event only when it has ended with no future participation opportunity stated. If dates are absent, ambiguous, or inconsistent, mark actionability unknown for human review instead of guessing that it is current or expired. Do not reject an opportunity only because it is scheduled in a later year. Preserve explicit future years and event dates. Distinguish submission, registration, funding-application, and event dates in the relevant claim text.',
     'For each candidate return every field. For ordinary detail claims, use state supported, unknown, or conflicting. Every supported or conflicting detail value must include a short exact quote copied from that candidate’s SOURCE_TEXT/page. Never turn silence into a confirmed absence.',
     'Assess whether this exact page announces a concrete current or future opportunity that someone can apply to, submit to, attend, present at, or receive support from. For generic organizational/about pages, generic calendars, non-actionable news, or unrelated opportunities, return actionability supported as not_an_opportunity with a short exact quote from the page demonstrating its actual purpose or lack of an opportunity. Return actionable_opportunity only when the page itself contains evidence of both a concrete participation route and current/future relevance. If the page cannot be retrieved or evidence is genuinely insufficient, use unknown with no values.',
-    `Classify relevant research fields only with these exact IDs: ${fields.map(field => field.id).join(', ')}. Return fields as state supported with one or more quoted field IDs, or unknown with no values when the page does not support a field. Do not use conflicting for fields.`,
-    `Classify specific researcher interests only with these exact labels: ${[...new Set([...fields.flatMap(field => field.interests), ...crossDisciplinaryInterests])].join(' | ')}. Return interestTags as state supported with exact label values and a quote that demonstrates the topic is relevant, or unknown with no values. Use as many relevant labels as evidence supports, avoid broad tagging, and never invent a taxonomy label.`,
+    `Classify relevant research fields only with these exact IDs: ${fields.map(field => field.id).join(', ')}. The fields object must be {"state":"supported","values":[{"text":"<exact field ID>","quote":"<short exact source quote>"}]}; when no field is supported use {"state":"unknown","values":[]}. Do not use plain strings or another property shape, and do not use conflicting for fields.`,
+    `Classify specific researcher interests only with these exact labels: ${[...new Set([...fields.flatMap(field => field.interests), ...crossDisciplinaryInterests])].join(' | ')}. The interestTags object must be {"state":"supported","values":[{"text":"<exact interest label>","quote":"<short exact source quote>"}]}; when no interest is supported use {"state":"unknown","values":[]}. Do not use plain strings or another property shape. Use only exact labels, avoid broad tagging, and never invent a taxonomy label.`,
     'For eventScope, classify only explicitly stated reach as international, regional, national, or local, with one exact quote. If scope is not stated, use unknown; do not infer scale from the organizer name or event title.',
     'Use summary for a concise, factual description of the opportunity and why a relevant researcher might consider it. Keep the wording useful on a small opportunity card; mention scale only when the source states it. Do not add promotional language.',
     'For fee, extract registration/submission fees, currency, fee tiers, membership discounts, early-bird rates, and fee-waiver conditions when stated. For participationCosts, extract stated non-registration expenses such as travel, accommodation, meals/per diem, local transport, visa, materials, or accessibility costs.',
@@ -64,12 +61,12 @@ function buildOpportunityPrompt(items: UrlInferenceItem[], mode: 'url_context' |
     'For eligibility, capture career stage, discipline, membership, country/residency, institution type, and restrictions that affect a researcher from Egypt or an international applicant. Do not assume eligibility based on location or language.',
     'For eventDate and deadline, normalize an unambiguous single calendar date to YYYY-MM-DD in text and quote the source wording exactly. Do not invent a single date for ranges or ambiguous formats; preserve the source wording in text so it is flagged for human review. If several distinct deadlines are given, retain the labels and exact wording together rather than silently choosing one.',
     'Use unknown with an empty values array when a detail is not stated. Use conflicting only when the page itself gives incompatible alternatives.',
-    'Return only JSON shaped as {"results":[{"candidateId":"...","suggestion":{"title":...,"organizer":...,"opportunityType":...,"actionability":...,"fundingStatus":...,"fields":...,"interestTags":...,"eventScope":...,"summary":...,"participationFormat":...,"location":...,"eventDate":...,"deadline":...,"eligibility":...,"fee":...,"participationCosts":...,"funding":...}}]}.',
+    'Return only JSON shaped as {"results":[{"suggestion":{"title":...,"organizer":...,"opportunityType":...,"actionability":...,"fundingStatus":...,"fields":...,"interestTags":...,"eventScope":...,"summary":...,"participationFormat":...,"location":...,"eventDate":...,"deadline":...,"eligibility":...,"fee":...,"participationCosts":...,"funding":...}}]}.',
     'Each ordinary detail claim must be {"state":"supported|unknown|conflicting","values":[{"text":"...","quote":"..."}]}; fields, interestTags, and eventScope follow their separate schemas above.',
-    'Return exactly one result per candidate and do not add other keys.',
+    'Return exactly one result per candidate in the same order as listed. Do not return candidate IDs, indexes, markdown, or extra keys.',
     'Candidates:',
-    ...items.map(item => [
-      `candidateId=${item.candidateId}`,
+    ...items.map((item, index) => [
+      `CANDIDATE_NUMBER=${index + 1}`,
       `CANDIDATE_URL=${item.url}`,
       `AS_OF_DATE=${(item.evaluatedAt ?? new Date().toISOString()).slice(0, 10)}`,
       `DISCOVERED_AT=${item.observedAt}`,
@@ -108,7 +105,7 @@ function safeProviderCode(value: unknown): string | null {
 }
 
 function readGeminiErrorDetails(payload: unknown): {
-  providerStatus: string | null; quotaMetric: string | null; quotaId: string | null; retryAfterSeconds: number | null
+  providerStatus: string | null; providerMessage: string | null; quotaMetric: string | null; quotaId: string | null; retryAfterSeconds: number | null
 } {
   const root = typeof payload === 'object' && payload !== null ? payload as Record<string, unknown> : {}
   const error = typeof root.error === 'object' && root.error !== null ? root.error as Record<string, unknown> : {}
@@ -133,6 +130,7 @@ function readGeminiErrorDetails(payload: unknown): {
   }
   return {
     providerStatus: safeProviderCode(error.status),
+    providerMessage: typeof error.message === 'string' ? error.message.replace(/[\r\n\t]+/g, ' ').slice(0, 240) : null,
     quotaMetric,
     quotaId,
     retryAfterSeconds: retryAfterSeconds !== null && Number.isFinite(retryAfterSeconds) ? retryAfterSeconds : null,
@@ -206,11 +204,28 @@ export class GeminiUrlContextAdapter implements BatchUrlInferenceProvider {
     }
     const payload = await response.json() as GeminiResponse
     const text = payload.candidates?.[0]?.content?.parts?.map(part => part.text ?? '').join('')
-    if (!text?.trim()) throw new Error('Gemini returned no JSON content')
-    const parsed = responseSchema.parse(JSON.parse(text))
-    const expectedIds = new Set(parsedItems.map(item => item.candidateId))
-    if (parsed.results.length !== parsedItems.length || new Set(parsed.results.map(item => item.candidateId)).size !== parsed.results.length ||
-      parsed.results.some(item => !expectedIds.has(item.candidateId))) throw new Error('Gemini returned an incomplete or unexpected candidate set')
+    if (!text?.trim()) {
+      console.error(JSON.stringify({ event: 'gemini_response_invalid', stage: 'empty_model_text', candidateCount: parsedItems.length,
+        finishReason: payload.candidates?.[0]?.finishReason ?? null, hasUsage: Boolean(payload.usageMetadata ?? payload.usage_metadata) }))
+      throw new Error('Gemini returned no JSON content')
+    }
+    let responseJson: unknown
+    try { responseJson = JSON.parse(text) }
+    catch {
+      console.error(JSON.stringify({ event: 'gemini_response_invalid', stage: 'invalid_json', candidateCount: parsedItems.length,
+        responseLength: text.length, finishReason: payload.candidates?.[0]?.finishReason ?? null }))
+      throw new Error('Gemini returned invalid JSON')
+    }
+    const parsed = responseSchema.safeParse(responseJson)
+    if (!parsed.success) {
+      console.error(JSON.stringify({ event: 'gemini_response_invalid', stage: 'invalid_schema', candidateCount: parsedItems.length,
+        issueCodes: parsed.error.issues.slice(0, 8).map(issue => ({ code: issue.code, path: issue.path.slice(0, 5) })) }))
+      throw new Error('Gemini returned an invalid response schema')
+    }
+    if (parsed.data.results.length !== parsedItems.length) {
+      console.error(JSON.stringify({ event: 'gemini_response_invalid', stage: 'incomplete_results', expected: parsedItems.length, actual: parsed.data.results.length }))
+      throw new Error('Gemini returned an incomplete candidate set')
+    }
 
     const metadata = payload.candidates?.[0]?.urlContextMetadata?.urlMetadata ?? payload.candidates?.[0]?.url_context_metadata?.url_metadata ?? []
     const retrievalByUrl = new Map<string, string>()
@@ -219,9 +234,8 @@ export class GeminiUrlContextAdapter implements BatchUrlInferenceProvider {
       const status = item.urlRetrievalStatus ?? item.url_retrieval_status
       if (retrievedUrl && status) retrievalByUrl.set(retrievedUrl, status)
     }
-    const itemsById = new Map(parsedItems.map(item => [item.candidateId, item]))
-    const results = parsed.results.map(item => {
-      const source = itemsById.get(item.candidateId)!
+    const results = parsed.data.results.map((item, index) => {
+      const source = parsedItems[index]!
       const requestedUrl = source.url
       const retrievalStatus = retrievalByUrl.get(normalizeUrl(requestedUrl)) ?? 'URL_RETRIEVAL_STATUS_NOT_CONFIRMED'
       const retrieved = retrievalStatus === 'URL_RETRIEVAL_STATUS_SUCCESS'
@@ -231,7 +245,7 @@ export class GeminiUrlContextAdapter implements BatchUrlInferenceProvider {
         sourceContext: { sourceId: source.sourceId, sourcePageUrl: requestedUrl, observedAt: source.observedAt },
       }) : null
       return {
-        candidateId: item.candidateId,
+        candidateId: source.candidateId,
         suggestion: evidenceBound ? evidenceBound.claims as ExtractionSuggestion : unknownSuggestion(),
         retrievedUrl: retrieved ? requestedUrl : null,
         retrievalStatus,
@@ -244,8 +258,14 @@ export class GeminiUrlContextAdapter implements BatchUrlInferenceProvider {
       }
     })
     const usage = payload.usageMetadata?.totalTokenCount ?? payload.usage_metadata?.total_token_count
-    if (!Number.isSafeInteger(usage) || Number(usage) < 0) throw new Error('Gemini usage metadata is missing')
-    return { results, usageUnits: Math.ceil(Number(usage) / 100) }
+    const hasUsage = Number.isSafeInteger(usage) && Number(usage) >= 0
+    const usageUnits = hasUsage
+      ? Math.ceil(Number(usage) / 100)
+      : this.estimateMaximumUnits(parsedItems)
+    if (!hasUsage) {
+      console.warn(JSON.stringify({ event: 'gemini_usage_metadata_missing_estimate_used', model: this.model, candidateCount: parsedItems.length, estimatedUnits: usageUnits }))
+    }
+    return { results, usageUnits }
   }
 }
 
@@ -322,25 +342,22 @@ export class OpenRouterFreeUrlAdapter implements BatchUrlInferenceProvider {
         : ''
       if (!text.trim()) throw new Error()
       parsed = responseSchema.parse(JSON.parse(text))
-      const expectedIds = new Set(parsedItems.map(item => item.candidateId))
-      if (parsed.results.length !== parsedItems.length || new Set(parsed.results.map(item => item.candidateId)).size !== parsed.results.length ||
-        parsed.results.some(item => !expectedIds.has(item.candidateId))) throw new Error()
+      if (parsed.results.length !== parsedItems.length) throw new Error()
     } catch {
       throw new Error('OpenRouter returned invalid JSON or schema')
     }
     const usage = payload.usage?.total_tokens
     if (!Number.isSafeInteger(usage) || Number(usage) < 0) throw new Error('OpenRouter usage metadata is missing')
     const model = typeof payload.model === 'string' && /^[a-z0-9./:_-]{1,160}$/i.test(payload.model) ? payload.model : this.model
-    const itemsById = new Map(parsedItems.map(item => [item.candidateId, item]))
-    const results = parsed.results.map(item => {
-      const source = itemsById.get(item.candidateId)!
+    const results = parsed.results.map((item, index) => {
+      const source = parsedItems[index]!
       const evidenceBound = bindExtractionEvidence({
         suggestion: item.suggestion,
         sourceText: source.evidenceText,
         sourceContext: { sourceId: source.sourceId, sourcePageUrl: source.url, observedAt: source.observedAt },
       })
       return {
-        candidateId: item.candidateId,
+        candidateId: source.candidateId,
         suggestion: evidenceBound ? evidenceBound.claims as ExtractionSuggestion : unknownSuggestion(),
         retrievedUrl: source.url,
         retrievalStatus: 'URL_RETRIEVAL_STATUS_SUCCESS',
@@ -365,6 +382,7 @@ interface OpenRouterResponse {
 interface GeminiResponse {
   candidates?: Array<{
     content?: { parts?: Array<{ text?: string }> }
+    finishReason?: string
     urlContextMetadata?: { urlMetadata?: Array<ContextMetadataItem> }
     url_context_metadata?: { url_metadata?: Array<ContextMetadataItem> }
   }>

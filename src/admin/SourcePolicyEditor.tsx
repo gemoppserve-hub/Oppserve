@@ -50,9 +50,10 @@ function lines(value: string): string[] {
   return [...new Set(value.split(/\r?\n/).map(item => item.trim()).filter(Boolean))]
 }
 
-export default function SourcePolicyEditor({ sourceId, homepageUrl, onSaved }: {
+export default function SourcePolicyEditor({ sourceId, homepageUrl, authorizationToken, onSaved }: {
   sourceId: string
   homepageUrl: string | null
+  authorizationToken: string | null
   onSaved: () => void
 }) {
   const [draft, setDraft] = useState<Draft>(() => initialDraft(homepageUrl))
@@ -65,9 +66,16 @@ export default function SourcePolicyEditor({ sourceId, homepageUrl, onSaved }: {
   const [discoveryNotice, setDiscoveryNotice] = useState('')
   const [endpoints, setEndpoints] = useState<DiscoveredEndpoint[]>([])
 
+  function authHeaders(contentType = false) {
+    const headers = new Headers()
+    if (contentType) headers.set('Content-Type', 'application/json')
+    if (authorizationToken) headers.set('Authorization', `Bearer ${authorizationToken}`)
+    return headers
+  }
+
   useEffect(() => {
     let active = true
-    void fetch(`/api/editorial/sources/${sourceId}/policy`, { cache: 'no-store' })
+    void fetch(`/api/editorial/sources/${sourceId}/policy`, { cache: 'no-store', headers: authHeaders() })
       .then(async response => {
         const body = await response.json() as { policy?: Policy | null; error?: string }
         if (!response.ok) throw new Error(body.error ?? 'Could not load this collection policy.')
@@ -91,7 +99,7 @@ export default function SourcePolicyEditor({ sourceId, homepageUrl, onSaved }: {
       .catch(reason => { if (active) setError(reason instanceof Error ? reason.message : 'Could not load this collection policy.') })
       .finally(() => { if (active) setLoading(false) })
     return () => { active = false }
-  }, [sourceId])
+  }, [sourceId, authorizationToken])
 
   function update<K extends keyof Draft>(key: K, value: Draft[K]) {
     setDraft(current => {
@@ -111,7 +119,7 @@ export default function SourcePolicyEditor({ sourceId, homepageUrl, onSaved }: {
     setEndpoints([])
     try {
       const response = await fetch(`/api/editorial/sources/${sourceId}/discover-policy`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, cache: 'no-store', body: '{}',
+        method: 'POST', headers: authHeaders(true), cache: 'no-store', body: '{}',
       })
       const body = await response.json() as { discovery?: { endpoints: DiscoveredEndpoint[]; notice: string | null }; error?: string }
       if (!response.ok) throw new Error(body.error ?? 'Could not check this source homepage.')
@@ -146,7 +154,7 @@ export default function SourcePolicyEditor({ sourceId, homepageUrl, onSaved }: {
     try {
       const response = await fetch(`/api/editorial/sources/${sourceId}/policy`, {
         method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
+        headers: authHeaders(true),
         cache: 'no-store',
         body: JSON.stringify({
           collectionUrl: draft.collectionUrl.trim(),

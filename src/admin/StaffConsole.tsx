@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import './StaffConsole.css'
 import SourceProfileEditor from './SourceProfileEditor.js'
+import SourcePolicyEditor from './SourcePolicyEditor.js'
 import EditorialDraftEditor from './EditorialDraftEditor.js'
 import { fields, type FieldId } from '../domain/taxonomy.js'
 import { sourceCategories, sourceCategoryLabels, type SourceCategory } from '../domain/source.js'
@@ -1261,6 +1262,7 @@ export default function StaffConsole() {
               {source.collectionEnabled && <button type="button" onClick={() => void runSourceCheck(source)} disabled={Boolean(busy) || !operations?.sourceCollectionEnabled} title={!operations?.sourceCollectionEnabled ? 'Resume source collection in Operations first.' : 'Runs one safe, budgeted check of this approved source.'}>{busy === `source-check:${source.sourceId}` ? 'Checking…' : 'Check source now'}</button>}
             </div>}
             {session.role === 'administrator' && <details className="staff-source-policy"><summary>Edit source classification</summary><SourceProfileEditor sourceId={source.sourceId} sourceCategory={source.sourceCategory} sourceSpecialties={source.sourceSpecialties} profileVersion={source.sourceProfileVersion} onSaved={() => void load()} /></details>}
+            {session.role === 'administrator' && <details className="staff-source-policy"><summary>Collection settings</summary><SourcePolicyEditor sourceId={source.sourceId} homepageUrl={source.homepageUrl} authorizationToken={googleStaffIdToken} onSaved={() => void load()} /></details>}
           </article>)}</div> : <div className="staff-empty staff-source-empty">No sources in the registry yet.</div>}
           {session.role !== 'administrator' && <p className="staff-admin-note">Editors can suggest sources. An administrator must decide whether a source is trusted.</p>}
         </section>}
