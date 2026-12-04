@@ -23,6 +23,7 @@ import { isConfiguredGoogleClientId, isConfiguredStaffIdentityKey } from './iden
 import { runScheduledTelegramDigests, type TelegramDeliveryEnv } from './notifications/telegram-delivery.js'
 import { handleInterestRequest } from './interest-route.js'
 import { handleOpportunityVerificationRequest } from './identity/opportunity-verification.js'
+import { handleAdminResearchWorkflowRequest } from './identity/research-workflow-route.js'
 
 type AppEnv = CatalogueApiEnv & SourceSchedulerEnv & TelegramOptInEnv & TelegramDeliveryEnv & {
   AI?: Ai
@@ -65,6 +66,9 @@ export default {
     }
     if (url.pathname === '/api/admin/discovery-run' || url.pathname.startsWith('/api/admin/discovery-run/')) {
       return withWorkerSecurityHeaders(await handleManualDiscoveryRunRequest(request, env, ctx.access))
+    }
+    if (url.pathname === '/api/admin/research-workflow' || url.pathname.startsWith('/api/admin/research-workflow/')) {
+      return withWorkerSecurityHeaders(await handleAdminResearchWorkflowRequest(request, env, ctx.access))
     }
     if (url.pathname === '/api/admin/operations' || url.pathname.startsWith('/api/admin/operations/')) {
       return withWorkerSecurityHeaders(await handleAdminOperationsRequest(request, env, ctx.access))
