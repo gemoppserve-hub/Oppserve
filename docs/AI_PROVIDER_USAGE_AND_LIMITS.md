@@ -14,8 +14,8 @@ Each provider has separate counters and limit states. The dashboard never adds G
 
 Provider events retain only provider/model IDs, task, timestamp, outcome, HTTP/provider error metadata, and provider-reported token counts. They do not retain prompts, source page text, model output, or API keys. A missing provider quota API or missing error response is displayed as unknown; it is not interpreted as exhausted or available.
 
-The historical `resource_budget_windows` table may contain old AI counter rows. Current AI code does not read or update that table. Source collection, Telegram delivery, Telegram linking, and shared-interest safeguards remain separate app controls.
+The historical `resource_budget_windows` table may contain old AI counter rows. Current AI code does not read or update that table. Oppserve no longer applies a daily source-scan ceiling. Telegram delivery, Telegram linking, and shared-interest safeguards remain separate app controls.
 
 ## Limits that remain in code
 
-Per-request payload limits, provider request-size constraints, Worker execution timeouts, source-fetch limits, and provider-native rate/usage enforcement remain. These bound individual calls and runtime safety; they are not a project-wide AI budget.
+Per-request payload limits, provider request-size constraints, Worker execution timeouts, approved-host and robots checks, source response-size limits, and provider-native rate/usage enforcement remain. These bound individual calls and runtime safety; they are not project-wide source or AI usage budgets. Overdue sources continue draining through minute ticks; AI work remains grouped into provider-sized requests.

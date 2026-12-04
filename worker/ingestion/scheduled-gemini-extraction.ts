@@ -12,8 +12,6 @@ export type ScheduledGeminiExtractionResult =
   | { state: 'deferred'; candidates: number; reason: string }
   | { state: 'retry_scheduled' | 'failed'; candidates: number; reason: string }
 
-const MAX_QUEUED_PER_SWEEP = 50
-const MAX_ACTIVE_QUEUE = 100
 // Keep the extraction and triage requests within each provider's request-size and Worker-time limits.
 const MAX_ITEMS_PER_BATCH = 7
 const MAX_ATTEMPTS = 3
@@ -35,8 +33,7 @@ export async function runScheduledGeminiExtraction(
     const control = await env.CATALOGUE_DB.prepare(`SELECT enabled FROM operational_feature_controls WHERE feature_key = 'ai_extraction' LIMIT 1`).first<{ enabled: number }>()
     if (control?.enabled !== 1) return { state: 'disabled' }
 
-    // Editorial decisions make queued work ineligible. Retire it before the active-queue
-    // cap is calculated so dismissed items neither run again nor block new candidates.
+    // Editorial decisions make queued work ineligible; retire it before queuing current work.
     await env.CATALOGUE_DB.prepare(`
       UPDATE source_candidate_ai_jobs
       SET state = 'failed', lease_token = NULL, lease_expires_at = NULL,
@@ -97,16 +94,8 @@ export async function runScheduledGeminiExtraction(
           )
           AND NOT EXISTS (SELECT 1 FROM source_candidate_ai_jobs j WHERE j.candidate_id = c.candidate_id)
         ORDER BY s.trust_rating DESC, c.published_at DESC, c.observed_at DESC
-        LIMIT MIN(?, MAX(0, ? - (
-          SELECT COUNT(*) FROM source_candidate_ai_jobs j
-          JOIN source_candidates c ON c.candidate_id = j.candidate_id
-          JOIN sources s ON s.source_id = c.source_id
-          JOIN source_collection_policies p ON p.source_id = s.source_id
-          WHERE j.state IN ('queued', 'processing') AND c.review_state = 'needs_review'
-            AND s.enabled = 1 AND s.trust_state = 'trusted' AND p.enabled = 1 AND p.fetch_kind != 'manual'
-        )))
       )
-    `).bind(nowIso, nowIso, nowIso, MAX_QUEUED_PER_SWEEP, MAX_ACTIVE_QUEUE).run()
+    `).bind(nowIso, nowIso, nowIso).run()
     if (!enqueued.success) return { state: 'unavailable' }
 
     await env.CATALOGUE_DB.prepare(`

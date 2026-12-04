@@ -32,8 +32,7 @@
 		"GEMINI_URL_CONTEXT_ENABLED": "enabled",
 		"GEMINI_URL_CONTEXT_MODEL": "gemini-3.5-flash-lite",
 		"GOOGLE_OAUTH_CLIENT_ID": "846928484969-sa4381ob1vrhft86ltbs5lrg8e7cuugt.apps.googleusercontent.com",
-		"SOURCE_COLLECTION_ENABLED": "enabled",
-		"SOURCE_SCAN_DAILY_BUDGET": "12"
+		"SOURCE_COLLECTION_ENABLED": "enabled"
 	},
 	"triggers": {
 		"crons": ["0 */12 * * *", "0 1 * * *", "* * * * *"]

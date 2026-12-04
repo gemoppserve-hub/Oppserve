@@ -77,7 +77,6 @@ async function main() {
     const adminAccess = { getIdentity: async () => ({ user_uuid: adminSubject }) }
     const env = {
       CATALOGUE_DB: db,
-      SOURCE_SCAN_DAILY_BUDGET: '10',
       SHARED_INTEREST_DAILY_MARK_BUDGET: '1000',
       TELEGRAM_LINK_DAILY_BUDGET: '50',
       TELEGRAM_DELIVERY_DAILY_BUDGET: '30',
@@ -113,10 +112,6 @@ async function main() {
         (run_id, source_id, started_at, finished_at, state, failure_code)
         VALUES ('local-operations-blocked-run', ?, ?, ?, 'blocked', 'policy_disabled')`)
         .bind(sourceId, timestamp, timestamp),
-      db.prepare(`INSERT INTO source_scan_budget_windows
-        (window_start, daily_budget_scans, used_scans, reserved_scans, updated_at)
-        VALUES (?, 10, 7, 0, ?)`)
-        .bind(today, timestamp),
       db.prepare(`INSERT INTO ai_provider_usage_events
         (event_id, provider_id, task, model_id, outcome, observed_at, status_code, quota_metric, quota_id, retry_after_seconds, input_tokens, output_tokens, total_tokens)
         VALUES ('gemini-limit', 'gemini', 'url_extraction', 'gemini-test', 'rate_limited', ?, 429, 'requests_per_day', 'daily-quota', 3600, NULL, NULL, NULL)`)
@@ -142,7 +137,14 @@ async function main() {
         VALUES (1, ?, 1000, 700, ?)`)
         .bind(today, timestamp),
     ])
-    log(`${localMigrationCount(projectRoot)} migrations and synthetic editor, administrator, source, run, and budget records prepared`)
+    await db.prepare(`INSERT INTO manual_discovery_runs
+      (run_id, requested_by, state, sources_total, created_at, updated_at, finished_at)
+      VALUES ('source-count-over-100', ?, 'completed', 101, ?, ?, ?)`)
+      .bind(adminPrincipal, timestamp, timestamp, timestamp).run()
+    assert.equal((await db.prepare("SELECT sources_total FROM manual_discovery_runs WHERE run_id = 'source-count-over-100'").first()).sources_total, 101,
+      'manual discovery has no Oppserve source-count ceiling')
+    await db.prepare("DELETE FROM manual_discovery_runs WHERE run_id = 'source-count-over-100'").run()
+    log(`${localMigrationCount(projectRoot)} migrations and synthetic editor, administrator, source, provider, and control records prepared`)
 
     await expectStatus(await handleAdminOperationsRequest(makeRequest('/api/admin/operations'), {}), 401, 'anonymous dashboard read')
     await expectStatus(await handleAdminOperationsRequest(makeRequest('/api/admin/operations'), env, editorAccess), 403, 'editor dashboard read')
@@ -153,8 +155,7 @@ async function main() {
     assert.equal(dashboard.catalogue.overdueSources, 1)
     assert.equal(dashboard.sourceRunsToday.total, 1)
     assert.equal(dashboard.sourceRunsToday.blocked, 1)
-    assert.equal(dashboard.sourceScans.percent, 70)
-    assert.equal(dashboard.sourceScans.mode, 'protect')
+    assert.equal(dashboard.sourceScans, undefined, 'source scans are not subject to an Oppserve-owned daily ceiling')
     assert.equal(dashboard.sharedInterestMarks.percent, 70)
     assert.equal(dashboard.sharedInterestMarks.mode, 'protect')
     assert.equal(dashboard.sharedInterestMarkWindowInitialized, true)
@@ -171,7 +172,7 @@ async function main() {
     assert.equal(dashboard.telegramLinkSetup.budget.mode, 'protect')
     const serializedDashboard = JSON.stringify(dashboard)
     assert.doesNotMatch(serializedDashboard, /staffPrincipalId|providerSubject|userUuid|chatId|phone|email|actor/i)
-    log('dashboard role gates, app-only budget meters, isolated provider readings, actual Gemini 429 details, and privacy boundary passed')
+    log('dashboard role gates, remaining app controls, isolated provider readings, actual Gemini 429 details, and privacy boundary passed')
 
     await expectStatus(await handleAdminOperationsRequest(
       makeRequest('/api/admin/operations/source-collection', { method: 'PUT', body: { enabled: true }, origin: 'https://other.test' }), env, adminAccess,

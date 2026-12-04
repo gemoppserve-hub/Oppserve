@@ -1,12 +1,10 @@
 import { collectConfiguredSource } from './collect-source.js'
-import { releaseSourceScan, reserveSourceScan, settleSourceScan, sourceScanBudgetConfigSchema } from './source-scan-budget.js'
 import { runScheduledGeminiExtraction, type ScheduledGeminiExtractionEnv } from './scheduled-gemini-extraction.js'
 import type { Ai } from '@cloudflare/workers-types'
 
 export interface ManualDiscoveryRunEnv extends ScheduledGeminiExtractionEnv {
   AI?: Ai
   SOURCE_COLLECTION_ENABLED?: string
-  SOURCE_SCAN_DAILY_BUDGET?: string
   AI_EXTRACTION_ENABLED?: string
   GEMINI_URL_CONTEXT_ENABLED?: string
   GEMINI_API_KEY?: string
@@ -18,7 +16,7 @@ export interface ManualDiscoveryRunEnv extends ScheduledGeminiExtractionEnv {
 
 const LEASE_MINUTES = 10
 
-/** Advances one durable run by one bounded source scan or one Gemini batch. */
+/** Advances one durable run by one source scan or one provider-sized Gemini batch. */
 export async function processManualDiscoveryRun(env: ManualDiscoveryRunEnv, now = new Date()): Promise<void> {
   const db = env.CATALOGUE_DB
   if (!db || !Number.isFinite(now.getTime())) return
@@ -79,7 +77,7 @@ async function advanceCollection(env: ManualDiscoveryRunEnv, runId: string, leas
   const control = await db.prepare(`SELECT enabled FROM operational_feature_controls WHERE feature_key = 'source_collection' LIMIT 1`)
     .first<{ enabled: number }>()
   if (env.SOURCE_COLLECTION_ENABLED !== 'enabled' || control?.enabled !== 1) {
-    await db.prepare(`UPDATE manual_discovery_run_sources SET state = 'budget_skipped', failure_code = 'collection_paused', finished_at = ? WHERE run_id = ? AND state = 'queued'`)
+    await db.prepare(`UPDATE manual_discovery_run_sources SET state = 'blocked', failure_code = 'collection_paused', finished_at = ? WHERE run_id = ? AND state = 'queued'`)
       .bind(nowIso, runId).run()
     await db.prepare(`UPDATE manual_discovery_runs SET state = 'extracting', last_error = 'collection_paused', updated_at = ? WHERE run_id = ? AND lease_token = ?`)
       .bind(nowIso, runId, leaseToken).run()
@@ -90,36 +88,12 @@ async function advanceCollection(env: ManualDiscoveryRunEnv, runId: string, leas
     .bind(nowIso, runId, next.source_id).run()
   if (started.meta.changes !== 1) return
 
-  const rawBudget = env.SOURCE_SCAN_DAILY_BUDGET === undefined ? 12 : Number(env.SOURCE_SCAN_DAILY_BUDGET)
-  const config = sourceScanBudgetConfigSchema.safeParse({ dailyBudgetScans: rawBudget })
-  if (!config.success) {
-    await finishRun(env, runId, leaseToken, 'partial', 'scan_budget_configuration_invalid', now)
-    return
-  }
-  const reservation = await reserveSourceScan(env, { config: config.data, now })
-  if (!reservation.ok) {
-    if (reservation.reason === 'budget_protect') {
-      await db.prepare(`UPDATE manual_discovery_run_sources SET state = 'budget_skipped', failure_code = 'daily_scan_limit', finished_at = ? WHERE run_id = ? AND state = 'queued'`)
-        .bind(nowIso, runId).run()
-      await db.prepare(`UPDATE manual_discovery_run_sources SET state = 'budget_skipped', failure_code = 'daily_scan_limit', finished_at = ? WHERE run_id = ? AND source_id = ? AND state = 'running'`)
-        .bind(nowIso, runId, next.source_id).run()
-      await db.prepare(`UPDATE manual_discovery_runs SET state = 'extracting', last_error = 'daily_scan_limit', updated_at = ? WHERE run_id = ? AND lease_token = ?`)
-        .bind(nowIso, runId, leaseToken).run()
-      return
-    }
-    await db.prepare(`UPDATE manual_discovery_run_sources SET state = 'failed', failure_code = 'scan_budget_unavailable', finished_at = ? WHERE run_id = ? AND source_id = ?`)
-      .bind(nowIso, runId, next.source_id).run()
-    await finishRun(env, runId, leaseToken, 'partial', 'scan_budget_unavailable', now)
-    return
-  }
-
   let result: Awaited<ReturnType<typeof collectConfiguredSource>>
-  // A staff-requested update is an explicit early scan. The global daily scan
-  // budget remains authoritative and prevents repeated clicks from running freely.
+  // A staff-requested update is an explicit early scan. Per-source cadence still
+  // governs scheduled work, while this durable request is processed one source per tick.
   try { result = await collectConfiguredSource(env, next.source_id, fetch, { allowEarlyRun: true }) }
   catch { result = { ok: false, reason: 'collection_failed' } }
   if (!result.ok && result.reason === 'source_not_due') {
-    await releaseSourceScan(env, reservation.reservationId)
     await db.prepare(`UPDATE manual_discovery_run_sources
       SET state = 'not_run', failure_code = 'source_not_due', finished_at = ?
       WHERE run_id = ? AND source_id = ? AND state = 'running'`)
@@ -127,23 +101,17 @@ async function advanceCollection(env: ManualDiscoveryRunEnv, runId: string, leas
     return
   }
   if (!result.ok && result.reason === 'run_in_progress') {
-    await releaseSourceScan(env, reservation.reservationId)
     await db.prepare(`UPDATE manual_discovery_run_sources SET state = 'queued', started_at = NULL
       WHERE run_id = ? AND source_id = ? AND state = 'running'`).bind(runId, next.source_id).run()
     return
   }
-  const settled = await settleSourceScan(env, reservation.reservationId)
   const completedAt = new Date().toISOString()
   const status = result.ok ? 'succeeded' : result.reason.includes('robots') || result.reason.includes('policy') || result.reason.includes('url_rejected') ? 'blocked' : 'failed'
   await db.prepare(`
     UPDATE manual_discovery_run_sources SET state = ?, fetch_run_id = ?, candidates_added = ?, items_skipped = ?,
       failure_code = ?, finished_at = ? WHERE run_id = ? AND source_id = ? AND state = 'running'
   `).bind(status, result.ok ? result.runId : result.runId ?? null, result.ok ? result.added : 0,
-    result.ok ? result.skipped : 0, result.ok ? (settled ? null : 'scan_settlement_failed') : result.reason, completedAt, runId, next.source_id).run()
-  if (!settled) {
-    await finishRun(env, runId, leaseToken, 'partial', 'scan_settlement_failed', new Date(completedAt))
-    return
-  }
+    result.ok ? result.skipped : 0, result.ok ? null : result.reason, completedAt, runId, next.source_id).run()
   await db.prepare(`UPDATE manual_discovery_runs SET updated_at = ? WHERE run_id = ? AND lease_token = ?`)
     .bind(completedAt, runId, leaseToken).run()
 }

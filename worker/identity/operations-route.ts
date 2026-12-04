@@ -9,7 +9,6 @@ export interface OperationsRouteEnv {
   GOOGLE_OAUTH_CLIENT_ID?: string
   STAFF_IDENTITY_HMAC_KEY?: string
   SOURCE_COLLECTION_ENABLED?: string
-  SOURCE_SCAN_DAILY_BUDGET?: string
   SHARED_INTEREST_DAILY_MARK_BUDGET?: string
   TELEGRAM_ALERTS_ENABLED?: string
   TELEGRAM_RETENTION_POLICY_VERSION?: string
@@ -32,12 +31,6 @@ const headers = { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosnif
 
 function json(body: unknown, status = 200): Response {
   return Response.json(body, { status, headers })
-}
-
-function readScanBudget(value: string | undefined): number {
-  if (value === undefined) return 12
-  const parsed = Number(value)
-  return Number.isInteger(parsed) && parsed >= 1 && parsed <= 10_000 ? parsed : 12
 }
 
 function readSharedInterestBudget(value: string | undefined): number {
@@ -217,12 +210,11 @@ export async function handleAdminOperationsRequest(
   const nowIso = now.toISOString()
   const today = nowIso.slice(0, 10)
   const dayStart = `${today}T00:00:00.000Z`
-  const scanBudget = readScanBudget(env.SOURCE_SCAN_DAILY_BUDGET)
   const sharedInterestBudget = readSharedInterestBudget(env.SHARED_INTEREST_DAILY_MARK_BUDGET)
 
   try {
     const activitySince = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000).toISOString()
-    const [summaryResult, scanResult, runResult, sourcesResult, controlResult, telegramControlResult, deliveryControlResult, aiControlResult, deliveryResult, linkBudgetResult, interestBudgetResult, activityResult] = await env.CATALOGUE_DB.batch([
+    const [summaryResult, runResult, sourcesResult, controlResult, telegramControlResult, deliveryControlResult, aiControlResult, deliveryResult, linkBudgetResult, interestBudgetResult, activityResult] = await env.CATALOGUE_DB.batch([
       env.CATALOGUE_DB.prepare(`
         SELECT
           (SELECT COUNT(*) FROM sources WHERE trust_state = 'trusted' AND enabled = 1) AS trusted_enabled_sources,
@@ -235,10 +227,6 @@ export async function handleAdminOperationsRequest(
           (SELECT COUNT(*) FROM opportunities WHERE editorial_state = 'published') AS published_opportunities,
           (SELECT COUNT(*) FROM opportunities WHERE editorial_state IN ('draft', 'in_review')) AS unpublished_opportunities
       `).bind(nowIso),
-      env.CATALOGUE_DB.prepare(`
-        SELECT daily_budget_scans, used_scans, reserved_scans, updated_at
-        FROM source_scan_budget_windows WHERE window_start = ? LIMIT 1
-      `).bind(today),
       env.CATALOGUE_DB.prepare(`
         SELECT COUNT(*) AS total,
           SUM(CASE WHEN state = 'succeeded' THEN 1 ELSE 0 END) AS succeeded,
@@ -317,12 +305,6 @@ export async function handleAdminOperationsRequest(
       pending_candidates: number
       published_opportunities: number
       unpublished_opportunities: number
-    } | undefined
-    const scan = scanResult.results?.[0] as {
-      daily_budget_scans: number
-      used_scans: number
-      reserved_scans: number
-      updated_at: string
     } | undefined
     const runs = runResult.results?.[0] as {
       total: number
@@ -468,8 +450,6 @@ export async function handleAdminOperationsRequest(
         staffChanges: activity.staff_changes ?? 0,
         controlChanges: activity.control_changes ?? 0,
       },
-      sourceScans: usage(scan?.used_scans ?? 0, scan?.reserved_scans ?? 0, Math.min(scanBudget, scan?.daily_budget_scans ?? scanBudget)),
-      sourceScanWindowInitialized: Boolean(scan),
       sharedInterestMarks: usage(interestBudget?.used_marks ?? 0, 0,
         Math.min(sharedInterestBudget, interestBudget?.daily_budget_marks ?? sharedInterestBudget)),
       sharedInterestMarkWindowInitialized: Boolean(interestBudget),

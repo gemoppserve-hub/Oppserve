@@ -87,6 +87,7 @@ export default {
   async scheduled(controller, env: AppEnv) {
     if (controller.cron === '* * * * *') {
       await processManualDiscoveryRun(env)
+      await runScheduledSourceSweep(env)
       return
     }
     if (controller.cron === '0 1 * * *') {

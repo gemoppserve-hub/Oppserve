@@ -1,36 +1,25 @@
 import type { SourceCollectionEnv } from './collect-source.js'
 import type { GeminiUrlBatchEnv } from './gemini-url-batch-service.js'
 import { collectConfiguredSource, type SourceCollectionResult } from './collect-source.js'
-import {
-  reserveSourceScan,
-  settleSourceScan,
-  sourceScanBudgetConfigSchema,
-  type SourceScanBudgetStoreEnv,
-} from './source-scan-budget.js'
 
-export interface SourceSchedulerEnv extends SourceCollectionEnv, SourceScanBudgetStoreEnv, GeminiUrlBatchEnv {
+export interface SourceSchedulerEnv extends SourceCollectionEnv, GeminiUrlBatchEnv {
   /** Must be explicitly set to "enabled" after source and retention gates are cleared. */
   SOURCE_COLLECTION_ENABLED?: string
-  /** App-level daily cap; keep well below account-wide provider limits. */
-  SOURCE_SCAN_DAILY_BUDGET?: string
 }
 
 export type SourceSweepResult =
   | { state: 'disabled' }
   | { state: 'completed'; selected: number; succeeded: number; failed: number }
-  | { state: 'protected'; selected: number; succeeded: number; failed: number; deferred: number }
   | { state: 'unavailable' }
 
-const MAX_SOURCES_PER_SWEEP = 6
-
-/** Selects only trusted, enabled, due feed or reviewed HTML/sitemap policies. */
+/** Selects the next due trusted source. The durable source timestamps form the queue. */
 export async function listDueTrustedFeedSourceIds(
   env: SourceSchedulerEnv,
   now = new Date(),
-  limit = MAX_SOURCES_PER_SWEEP,
+  limit = 1,
 ): Promise<string[] | null> {
   if (!env.CATALOGUE_DB) return null
-  if (!Number.isFinite(now.getTime()) || !Number.isInteger(limit) || limit < 1 || limit > MAX_SOURCES_PER_SWEEP) return []
+  if (!Number.isFinite(now.getTime()) || !Number.isInteger(limit) || limit < 1) return []
   const nowIso = now.toISOString()
   try {
     const result = await env.CATALOGUE_DB.prepare(`
@@ -56,7 +45,7 @@ export async function listDueTrustedFeedSourceIds(
   }
 }
 
-/** Does no work unless explicitly enabled; collection stays bounded and sequential. */
+/** Checks one due source per minute tick; overdue work stays due until it is checked. */
 export async function runScheduledSourceSweep(
   env: SourceSchedulerEnv,
   now = new Date(),
@@ -70,28 +59,13 @@ export async function runScheduledSourceSweep(
     `).first<{ enabled: number }>()
     if (control?.enabled !== 1) return { state: 'disabled' }
   } catch {
-    // A missing migration or database problem must never open an optional job.
     return { state: 'unavailable' }
   }
   const sourceIds = await listDueTrustedFeedSourceIds(env, now)
   if (sourceIds === null) return { state: 'unavailable' }
-  const rawDailyBudget = env.SOURCE_SCAN_DAILY_BUDGET === undefined ? 12 : Number(env.SOURCE_SCAN_DAILY_BUDGET)
-  const config = sourceScanBudgetConfigSchema.safeParse({ dailyBudgetScans: rawDailyBudget })
-  if (!config.success) return { state: 'unavailable' }
   let succeeded = 0
   let failed = 0
-  let selected = 0
-  for (let index = 0; index < sourceIds.length; index += 1) {
-    const sourceId = sourceIds[index]
-    const reservation = await reserveSourceScan(env, { config: config.data, now })
-    if (!reservation.ok) {
-      if (reservation.reason === 'budget_protect') {
-        return { state: 'protected', selected, succeeded, failed, deferred: sourceIds.length - index }
-      }
-      return { state: 'unavailable' }
-    }
-
-    selected += 1
+  for (const sourceId of sourceIds) {
     try {
       const result: SourceCollectionResult = await collect(env, sourceId)
       if (result.ok) succeeded += 1
@@ -99,11 +73,6 @@ export async function runScheduledSourceSweep(
     } catch {
       failed += 1
     }
-
-    // A failed/uncertain source scan still consumed fetch/database work.
-    if (!await settleSourceScan(env, reservation.reservationId)) {
-      return { state: 'unavailable' }
-    }
   }
-  return { state: 'completed', selected, succeeded, failed }
+  return { state: 'completed', selected: sourceIds.length, succeeded, failed }
 }

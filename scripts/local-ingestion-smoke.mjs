@@ -112,8 +112,7 @@ async function main() {
     const { handleManualSourceCollectionRequest } = await vite.ssrLoadModule('/worker/editorial/manual-source-collection-route.ts')
     const { handleCatalogueRequest } = await vite.ssrLoadModule('/worker/catalogue-api.ts')
     const { validateCatalogueBundle } = await vite.ssrLoadModule('/src/domain/opportunity.ts')
-    const { reserveSourceScan, settleSourceScan } = await vite.ssrLoadModule('/worker/ingestion/source-scan-budget.ts')
-    const env = { CATALOGUE_DB: db, SOURCE_COLLECTION_ENABLED: 'enabled', SOURCE_SCAN_DAILY_BUDGET: '2' }
+    const env = { CATALOGUE_DB: db, SOURCE_COLLECTION_ENABLED: 'enabled' }
     const adminAccess = { getIdentity: async () => ({ user_uuid: syntheticAdminSubject }) }
     const editorAccess = { getIdentity: async () => ({ user_uuid: syntheticEditorSubject }) }
     const sources = [
@@ -164,17 +163,23 @@ async function main() {
 
     const calls = []
     const fetcher = syntheticFetcher(calls)
-    const sweep = await runScheduledSourceSweep(env, baseTime,
-      (environment, sourceId) => collectConfiguredSource(environment, sourceId, fetcher, { allowEarlyRun: true }))
-    const budgetSnapshot = await db.prepare('SELECT daily_budget_scans, used_scans, reserved_scans FROM source_scan_budget_windows').first()
-    assert.deepEqual(sweep, { state: 'protected', selected: 1, succeeded: 1, failed: 0, deferred: 2 })
+    const sweepResults = []
+    for (let index = 0; index < 3; index += 1) {
+      sweepResults.push(await runScheduledSourceSweep(env, new Date(baseTime.getTime() + index * 60_000),
+        (environment, sourceId) => collectConfiguredSource(environment, sourceId, fetcher, { allowEarlyRun: true })))
+    }
+    assert.deepEqual(sweepResults, [
+      { state: 'completed', selected: 1, succeeded: 1, failed: 0 },
+      { state: 'completed', selected: 1, succeeded: 0, failed: 1 },
+      { state: 'completed', selected: 1, succeeded: 0, failed: 1 },
+    ])
     const requestedOutsideHost = calls.some(value => new URL(value).hostname === 'outside.example.net')
     assert.equal(requestedOutsideHost, false, 'external redirect destination is never fetched')
     assert.equal(calls.some(value => value === 'https://blocked.example.org/feeds/calls.xml'), false,
       'robots-disallowed feed path is never fetched')
-    assert.equal(calls.some(value => value === 'https://redirect.example.org/feeds/calls.xml'), false,
-      'scan budget defers the third source before any request')
-    log('deployment/admin gates and 70% scan protection deferred two due sources after one scan')
+    assert.equal(calls.some(value => value === 'https://redirect.example.org/feeds/calls.xml'), true,
+      'the due-source queue continues past the first source without a daily app cap')
+    log('minute source ticks continue through all due sources without an app-owned daily scan cap')
 
     const blockedCalls = []
     const blockedResult = await collectConfiguredSource(env, blockedSourceId, syntheticFetcher(blockedCalls), { allowEarlyRun: true })
@@ -288,12 +293,10 @@ async function main() {
     assert.equal(finalCandidate.promoted_opportunity_id, opportunityId)
     log('mock feed → review queue → private draft → evidence-backed publication → public catalogue passed')
 
-    assert.equal(budgetSnapshot.used_scans, 1)
-    assert.equal(budgetSnapshot.reserved_scans, 0)
     const runs = await db.prepare('SELECT state, failure_code FROM source_fetch_runs ORDER BY started_at, source_id').all()
     assert.equal(runs.results.filter(item => item.state === 'succeeded').length, 2)
-    assert.equal(runs.results.filter(item => item.state === 'blocked' && item.failure_code === 'robots_disallowed').length, 1)
-    assert.equal(runs.results.filter(item => item.state === 'blocked' && item.failure_code === 'url_rejected').length, 1)
+    assert.equal(runs.results.filter(item => item.state === 'blocked' && item.failure_code === 'robots_disallowed').length, 2)
+    assert.equal(runs.results.filter(item => item.state === 'blocked' && item.failure_code === 'url_rejected').length, 2)
     log('repeat candidates were deduplicated; reviewed candidate was published only after editor approval')
 
     const suggestedSource = await expectStatus(await handleSourceRegistryRequest(makeRequest('/api/editorial/sources', {
@@ -394,43 +397,11 @@ async function main() {
     assert.equal(workflowCandidateCount.count, 2)
     const manualAudit = await db.prepare(`SELECT details_json FROM administrative_audit
       WHERE action = 'source_collection_manually_triggered' AND target_id = ?`).bind(workflowSourceId).first()
-    assert.deepEqual(JSON.parse(manualAudit.details_json), { state: 'succeeded', added: 2, skipped: 0, budget_settled: 1 })
-    log('editor suggestion → admin trust → reviewed policy → budgeted manual fetch → review queue passed')
+    assert.deepEqual(JSON.parse(manualAudit.details_json), { state: 'succeeded', added: 2, skipped: 0 })
+    log('editor suggestion → admin trust → reviewed policy → manual fetch → review queue passed')
 
-    const recoveryStart = new Date('2026-12-07T08:00:00.000Z')
-    const recoveryAfterTimeout = new Date('2026-12-07T08:16:00.000Z')
-    const recoveryConfig = { dailyBudgetScans: 10 }
-    const abandoned = await reserveSourceScan(env, { config: recoveryConfig, now: recoveryStart })
-    assert.equal(abandoned.ok, true)
-    if (!abandoned.ok) throw new Error(`Could not reserve source scan fixture: ${abandoned.reason}`)
-    const recovered = await reserveSourceScan(env, { config: recoveryConfig, now: recoveryAfterTimeout })
-    assert.equal(recovered.ok, true, 'a stale reservation is released before the next scan')
-    if (!recovered.ok) throw new Error(`Could not reserve recovered source scan fixture: ${recovered.reason}`)
-    const recoveryRows = await db.prepare(`SELECT state, COUNT(*) AS count FROM source_scan_budget_reservations
-      WHERE window_start = '2026-12-07' GROUP BY state`).all()
-    assert.deepEqual(Object.fromEntries(recoveryRows.results.map(row => [row.state, row.count])), { released: 1, reserved: 1 })
-    let recoveryWindow = await db.prepare(`SELECT used_scans, reserved_scans FROM source_scan_budget_windows WHERE window_start = '2026-12-07'`).first()
-    assert.deepEqual(recoveryWindow, { used_scans: 0, reserved_scans: 1 })
-    assert.equal(await settleSourceScan(env, recovered.reservationId, recoveryAfterTimeout), true)
-    recoveryWindow = await db.prepare(`SELECT used_scans, reserved_scans FROM source_scan_budget_windows WHERE window_start = '2026-12-07'`).first()
-    assert.deepEqual(recoveryWindow, { used_scans: 1, reserved_scans: 0 })
-    log('abandoned source-scan reservation expires, counters recover, and completed work settles once')
-
-    const concurrentAt = new Date('2026-12-08T08:00:00.000Z')
-    const concurrentResults = await Promise.all(Array.from({ length: 12 }, () =>
-      reserveSourceScan(env, { config: recoveryConfig, now: concurrentAt })))
-    const grantedReservations = concurrentResults.filter(result => result.ok)
-    assert.equal(grantedReservations.length, 6, 'concurrent reservations cannot cross the 70% low-priority-work boundary')
-    const concurrentWindow = await db.prepare(`SELECT used_scans, reserved_scans FROM source_scan_budget_windows WHERE window_start = '2026-12-08'`).first()
-    assert.deepEqual(concurrentWindow, { used_scans: 0, reserved_scans: 6 })
-    assert.equal((await db.prepare(`SELECT COUNT(*) AS count FROM source_scan_budget_reservations
-      WHERE window_start = '2026-12-08' AND state = 'reserved'`).first()).count, 6)
-    const settlements = await Promise.all(grantedReservations.map(result =>
-      settleSourceScan(env, result.reservationId, concurrentAt)))
-    assert.equal(settlements.every(Boolean), true)
-    const settledConcurrentWindow = await db.prepare(`SELECT used_scans, reserved_scans FROM source_scan_budget_windows WHERE window_start = '2026-12-08'`).first()
-    assert.deepEqual(settledConcurrentWindow, { used_scans: 6, reserved_scans: 0 })
-    log('concurrent source reservations stay under the database-enforced threshold and settle without counter drift')
+    assert.equal((await db.prepare("SELECT COUNT(*) AS count FROM sqlite_master WHERE type = 'table' AND name LIKE 'source_scan_budget_%'").first()).count, 0)
+    log('source scan budget storage is removed; provider-native limits and source safety rules remain independent')
   } finally {
     if (vite) await vite.close()
     if (platform) await platform.dispose()

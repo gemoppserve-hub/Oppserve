@@ -64,28 +64,31 @@ export async function handleManualDiscoveryRunRequest(request: Request, env: Man
       workersAiBinding: env.AI,
     }) || !enabled.get('ai_extraction')) return json({ error: 'ai_extraction_unavailable' }, 409)
 
-  const sources = await db.prepare(`
-    SELECT s.source_id FROM sources s JOIN source_collection_policies p ON p.source_id = s.source_id
+  const monitoredSourceCount = await db.prepare(`
+    SELECT COUNT(*) AS total FROM sources s JOIN source_collection_policies p ON p.source_id = s.source_id
     WHERE s.enabled = 1 AND s.trust_state = 'trusted' AND p.enabled = 1
       AND p.fetch_kind IN ('rss', 'api', 'html')
-    ORDER BY s.trust_rating DESC, s.last_checked_at ASC, s.source_id ASC LIMIT 90
-  `).all<{ source_id: string }>()
-  const sourceIds = (sources.results ?? []).map(source => source.source_id)
-  if (!sourceIds.length) return json({ error: 'no_monitored_sources' }, 409)
+  `).first<{ total: number }>()
+  if (!monitoredSourceCount?.total) return json({ error: 'no_monitored_sources' }, 409)
   const runId = crypto.randomUUID()
   const now = new Date().toISOString()
   const statements = [
     db.prepare(`INSERT INTO manual_discovery_runs (run_id, requested_by, state, sources_total, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?)`)
-      .bind(runId, authResult.auth.principalId, 'queued', sourceIds.length, now, now),
-    ...sourceIds.map(sourceId => db.prepare(`INSERT INTO manual_discovery_run_sources (run_id, source_id) VALUES (?, ?)`).bind(runId, sourceId)),
+      SELECT ?, ?, 'queued', COUNT(*), ?, ? FROM sources s JOIN source_collection_policies p ON p.source_id = s.source_id
+      WHERE s.enabled = 1 AND s.trust_state = 'trusted' AND p.enabled = 1 AND p.fetch_kind IN ('rss', 'api', 'html')`)
+      .bind(runId, authResult.auth.principalId, now, now),
+    db.prepare(`INSERT INTO manual_discovery_run_sources (run_id, source_id)
+      SELECT ?, s.source_id FROM sources s JOIN source_collection_policies p ON p.source_id = s.source_id
+      WHERE s.enabled = 1 AND s.trust_state = 'trusted' AND p.enabled = 1 AND p.fetch_kind IN ('rss', 'api', 'html')
+      ORDER BY s.trust_rating DESC, s.last_checked_at ASC, s.source_id ASC`).bind(runId),
     db.prepare(`INSERT INTO administrative_audit (event_id, actor_staff_principal_id, action, target_type, target_id, details_json, occurred_at)
-      VALUES (?, ?, 'manual_discovery_run_started', 'discovery_run', ?, json_object('sources', ?), ?)`)
-      .bind(crypto.randomUUID(), authResult.auth.principalId, runId, sourceIds.length, now),
+      VALUES (?, ?, 'manual_discovery_run_started', 'discovery_run', ?,
+        json_object('sources', (SELECT COUNT(*) FROM manual_discovery_run_sources WHERE run_id = ?)), ?)`)
+      .bind(crypto.randomUUID(), authResult.auth.principalId, runId, runId, now),
   ]
   try {
     await db.batch(statements)
-    return json({ runId, state: 'queued', sourceCount: sourceIds.length }, 202)
+    return json({ runId, state: 'queued', sourceCount: monitoredSourceCount.total }, 202)
   } catch {
     const active = await db.prepare(`SELECT run_id FROM manual_discovery_runs WHERE state IN ('queued', 'collecting', 'extracting') LIMIT 1`)
       .first<{ run_id: string }>()

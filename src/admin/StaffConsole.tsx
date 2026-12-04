@@ -90,7 +90,7 @@ function discoveryRunFailureLabel(code: string): string {
   if (baseCode === 'openrouter_free_rate_limit') return 'Paused: Gemini reached its quota and OpenRouter’s free-model request limit is also reached.'
   if (baseCode.startsWith('openrouter_fallback_')) return `Paused: the OpenRouter free fallback returned ${baseCode.replaceAll('_', ' ')}.`
   if (code === 'candidate_page_unavailable') return 'Paused before Gemini: an announcement page could not be fetched or read as HTML.'
-  if (code === 'daily_scan_limit') return 'Paused by Oppserve: today’s source scan allowance is used.'
+  if (code === 'daily_scan_limit') return 'Older run stopped by the source scan limit. Start a new run to continue.'
   return `Paused: ${baseCode.replaceAll('_', ' ')}`
 }
 type CandidateCursor = { trustRating: number; observedAt: string; candidateId: string }
@@ -335,8 +335,6 @@ type OperationsData = {
     unpublishedOpportunities: number
   }
   activity: { since: string; total: number; published: number; archived: number; reopenedForReview: number; draftsSaved: number; candidateReviews: number; sourceChanges: number; manualSourceChecks: number; staffChanges: number; controlChanges: number }
-  sourceScans: ResourceUse
-  sourceScanWindowInitialized: boolean
   sharedInterestMarks: ResourceUse
   sharedInterestMarkWindowInitialized: boolean
   aiProviders: {
@@ -858,7 +856,7 @@ export default function StaffConsole() {
       await load()
     } catch (reason) {
       const code = reason instanceof Error ? reason.message : ''
-      setError(code === 'collection_disabled' ? 'Source collection is paused by an administrator or deployment setting.' : code === 'source_not_collectable' || code === 'policy_disabled' ? 'This source no longer has an enabled, reviewed feed policy.' : code === 'scan_budget_protected' ? 'The daily source-scan safeguard is active. Try again after the reset time.' : code === 'robots_disallowed' || code === 'robots_unavailable' ? 'The source check was blocked by its robots policy.' : 'The source check did not complete. Review the latest run status before trying again.')
+      setError(code === 'collection_disabled' ? 'Source collection is paused by an administrator or deployment setting.' : code === 'source_not_collectable' || code === 'policy_disabled' ? 'This source no longer has an enabled, reviewed feed policy.' : code === 'scan_budget_protected' ? 'This older deployment paused source scans at its daily limit. Refresh the page and try again.' : code === 'robots_disallowed' || code === 'robots_unavailable' ? 'The source check was blocked by its robots policy.' : 'The source check did not complete. Review the latest run status before trying again.')
       await load()
     } finally { setBusy('') }
   }
@@ -1314,7 +1312,7 @@ export default function StaffConsole() {
                 <strong>{manualRun.state === 'queued' ? 'Waiting to start' : manualRun.state === 'collecting' ? 'Checking sources' : manualRun.state === 'extracting' ? 'AI is reviewing findings' : manualRun.state === 'completed' ? 'Update complete' : manualRun.state === 'partial' ? 'Update finished with gaps' : 'Update failed'}</strong>
                 {manualRun.finished_at && <span>{when(manualRun.finished_at)}</span>}
               </div>
-              <p>{manualRun.sources.succeeded ?? 0} of {manualRun.sources_total} sources checked · {(manualRun.sources.failed ?? 0) + (manualRun.sources.blocked ?? 0)} failed or blocked · {manualRun.sources.budget_skipped ?? 0} skipped by budget · {manualRun.sources.not_run ?? 0} not run</p>
+              <p>{manualRun.sources.succeeded ?? 0} of {manualRun.sources_total} sources checked · {(manualRun.sources.failed ?? 0) + (manualRun.sources.blocked ?? 0)} failed or blocked · {manualRun.sources.budget_skipped ?? 0} previously capped · {manualRun.sources.not_run ?? 0} not run</p>
               <p>{manualRun.candidatesAdded} new candidates · {manualRun.ai_candidates} assessed by AI</p>
               {(manualRun.ai_auto_published > 0 || manualRun.ai_staff_review > 0 || manualRun.ai_suppressed > 0) &&
                 <p>{manualRun.ai_auto_published} published · {manualRun.ai_staff_review} sent to staff review · {manualRun.ai_suppressed} suppressed</p>}
@@ -1357,11 +1355,10 @@ export default function StaffConsole() {
             </details>
             <div className="staff-ops-secondary">
               <details className="staff-disclosure staff-budget-disclosure">
-              <summary><span>Resource budgets and forecasts</span><span className="staff-disclosure-meta">App controls only</span></summary>
+              <summary><span>Resource controls and forecasts</span><span className="staff-disclosure-meta">Messaging and shared saves</span></summary>
               <div className="staff-ops-grid">
               <section className="staff-ops-panel" aria-label="Daily application budgets">
-                <div className="staff-ops-panel-title"><div><span className="staff-eyebrow">DAILY APP BUDGETS</span><h3>Source and messaging controls</h3></div><span>{operations.windowStartUtc} UTC</span></div>
-                <ResourceMeter label="Source scans" item={operations.sourceScans} note={`App-owned UTC counter · pauses before scan ${Math.ceil(operations.sourceScans.budget * 0.7)} at 70% · resets at 00:00 UTC`} />
+                <div className="staff-ops-panel-title"><div><span className="staff-eyebrow">APP CONTROLS</span><h3>Messaging and shared saves</h3></div><span>{operations.windowStartUtc} UTC</span></div>
                 <ResourceMeter label="Anonymous shared saves" item={operations.sharedInterestMarks} note={operations.sharedInterestMarkWindowInitialized ? 'Opt-in mark counter · pauses new marks at 70%; removals stay available' : 'No shared mark today · project ceiling is configured'} />
                 <ResourceMeter label="Telegram setup links" item={operations.telegramLinkSetup.budget} note={`${operations.telegramLinkSetup.activeChallenges} of ${operations.telegramLinkSetup.activeChallengeCap} short-lived links active · pauses at 70% · resets ${new Date(operations.telegramLinkSetup.resetsAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })} local time`} />
                 <ResourceMeter label="Telegram messages" item={operations.telegramDelivery.budget} note={operations.telegramDelivery.budgetWindowInitialized ? 'Project message cap · standard sends stop at 70%; deadlines may use reserve to 85%' : 'No message sent today · project ceiling is configured'} />
