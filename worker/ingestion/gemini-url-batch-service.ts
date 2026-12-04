@@ -40,10 +40,12 @@ export async function claimManualGeminiBatch(
       UPDATE source_candidate_ai_jobs SET state = 'processing', lease_token = ?, lease_expires_at = ?,
         attempt_count = CASE WHEN state = 'failed' THEN 1 ELSE attempt_count + 1 END, updated_at = ?
       WHERE candidate_id = ? AND (
-        (state = 'queued' AND (next_attempt_at <= ? OR last_error = 'provider_http_400_failed_precondition'))
+        -- An explicit staff request may retry a queued item before automatic backoff expires.
+        -- The inference budget reservation still gates every provider call below.
+        state = 'queued'
         OR (state = 'failed' AND last_error != 'item_url_outside_reviewed_paths')
       )
-    `).bind(leaseToken, leaseUntil, at, id, at))
+    `).bind(leaseToken, leaseUntil, at, id))
   }
   try {
     const results = await env.CATALOGUE_DB.batch(statements)
