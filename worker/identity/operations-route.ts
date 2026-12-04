@@ -252,23 +252,42 @@ export async function handleAdminOperationsRequest(
             : 'provider_request_failure'
       return json({ error, statusCode: providerResponse.status }, providerResponse.status === 429 ? 429 : 502)
     }
-    if (typeof providerPayload !== 'object' || providerPayload === null) return json({ error: 'provider_invalid_response' }, 502)
+    if (typeof providerPayload !== 'object' || providerPayload === null) return json({
+      error: 'provider_invalid_response',
+      diagnostics: { httpStatus: providerResponse.status, contentType: providerResponse.headers.get('Content-Type'), responseParsed: false },
+    }, 502)
     const responseBody = providerPayload as Record<string, unknown>
     const choices = Array.isArray(responseBody.choices) ? responseBody.choices : []
     const firstChoice = choices[0]
-    const message = typeof firstChoice === 'object' && firstChoice !== null && typeof (firstChoice as Record<string, unknown>).message === 'object'
-      ? (firstChoice as Record<string, unknown>).message as Record<string, unknown>
+    const choiceRecord = typeof firstChoice === 'object' && firstChoice !== null ? firstChoice as Record<string, unknown> : null
+    const message = typeof choiceRecord?.message === 'object' && choiceRecord.message !== null
+      ? choiceRecord.message as Record<string, unknown>
       : null
-    const content = typeof message?.content === 'string' ? message.content
-      : Array.isArray(message?.content) ? message.content.flatMap(part => typeof part === 'object' && part !== null && typeof (part as Record<string, unknown>).text === 'string' ? [(part as Record<string, unknown>).text as string] : []).join('')
+    const rawContent = message?.content
+    const content = typeof rawContent === 'string' ? rawContent
+      : Array.isArray(rawContent) ? rawContent.flatMap(part => typeof part === 'object' && part !== null && typeof (part as Record<string, unknown>).text === 'string' ? [(part as Record<string, unknown>).text as string] : []).join('')
         : ''
-    if (!content.trim()) return json({ error: 'provider_invalid_response' }, 502)
-    const usage = typeof responseBody.usage === 'object' && responseBody.usage !== null ? responseBody.usage as Record<string, unknown> : null
+    const servedModel = typeof responseBody.model === 'string' ? responseBody.model.slice(0, 160) : null
     const citations = readOpenRouterCitations(message?.annotations)
+    if (!content.trim()) return json({
+      error: 'provider_no_text',
+      diagnostics: {
+        httpStatus: providerResponse.status,
+        responseId: typeof responseBody.id === 'string' ? responseBody.id.slice(0, 120) : null,
+        servedModel,
+        choiceCount: choices.length,
+        finishReason: typeof choiceRecord?.finish_reason === 'string' ? choiceRecord.finish_reason.slice(0, 80) : null,
+        contentKind: rawContent === null ? 'null' : Array.isArray(rawContent) ? 'array' : typeof rawContent,
+        toolCallCount: Array.isArray(message?.tool_calls) ? message.tool_calls.length : 0,
+        citationCount: citations.length,
+        refusalPresent: typeof message?.refusal === 'string' && message.refusal.length > 0,
+      },
+    }, 502)
+    const usage = typeof responseBody.usage === 'object' && responseBody.usage !== null ? responseBody.usage as Record<string, unknown> : null
     return json({
       provider: 'openrouter',
       requestedModel: 'openrouter/free',
-      servedModel: typeof responseBody.model === 'string' ? responseBody.model.slice(0, 160) : null,
+      servedModel,
       webSearchRequested: parsed.data.webSearch,
       response: content.slice(0, 40_000),
       citations,

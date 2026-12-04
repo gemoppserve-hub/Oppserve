@@ -15,12 +15,30 @@ type ApiCall = <T>(path: string, init?: RequestInit) => Promise<T>
 
 function describePromptError(error: unknown): string {
   const code = error instanceof Error ? error.message : ''
+  const details = typeof error === 'object' && error !== null && 'details' in error && typeof error.details === 'object' && error.details !== null
+    ? error.details as Record<string, unknown>
+    : null
+  const diagnostic = details && typeof details.diagnostics === 'object' && details.diagnostics !== null
+    ? details.diagnostics as Record<string, unknown>
+    : null
   if (code === 'openrouter_not_configured') return 'OpenRouter is not configured in this deployment.'
   if (code === 'provider_connection_failure') return 'Oppserve could not connect to OpenRouter. Try again later.'
   if (code === 'provider_authentication_failure') return 'OpenRouter rejected the configured API key.'
   if (code === 'provider_rate_limited') return 'OpenRouter returned a rate limit. Try again later.'
   if (code === 'provider_payment_required') return 'OpenRouter rejected this request because the account or selected search route requires available credits.'
-  if (code === 'provider_invalid_response') return 'OpenRouter returned no usable text response.'
+  if (code === 'provider_no_text') {
+    const fields = [
+      `HTTP ${typeof diagnostic?.httpStatus === 'number' ? diagnostic.httpStatus : 'unknown'}`,
+      `model ${typeof diagnostic?.servedModel === 'string' ? diagnostic.servedModel : 'not reported'}`,
+      `finish ${typeof diagnostic?.finishReason === 'string' ? diagnostic.finishReason : 'not reported'}`,
+      `content ${typeof diagnostic?.contentKind === 'string' ? diagnostic.contentKind : 'not reported'}`,
+      `${typeof diagnostic?.toolCallCount === 'number' ? diagnostic.toolCallCount : 0} tool calls`,
+      `${typeof diagnostic?.citationCount === 'number' ? diagnostic.citationCount : 0} citations`,
+      diagnostic?.refusalPresent === true ? 'refusal present' : null,
+    ].filter(Boolean)
+    return `OpenRouter responded but Oppserve found no text to display (${fields.join(' · ')}).`
+  }
+  if (code === 'provider_invalid_response') return `OpenRouter returned a response Oppserve could not read (HTTP ${typeof diagnostic?.httpStatus === 'number' ? diagnostic.httpStatus : 'unknown'}; ${diagnostic?.responseParsed === false ? 'response was not valid JSON or exceeded the response limit' : 'unexpected response shape'}).`
   if (code === 'provider_request_failure') return 'OpenRouter could not complete this request.'
   return 'The prompt request could not be completed.'
 }
