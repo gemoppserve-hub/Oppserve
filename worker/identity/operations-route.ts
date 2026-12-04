@@ -102,6 +102,75 @@ async function readJson(request: Request): Promise<unknown | null> {
   } catch { return null }
 }
 
+async function readPromptTestJson(request: Request): Promise<unknown | null> {
+  if (!request.headers.get('content-type')?.toLowerCase().startsWith('application/json')) return null
+  const contentLength = Number(request.headers.get('content-length'))
+  if (Number.isFinite(contentLength) && contentLength > 16_384) return null
+  if (!request.body) return null
+  const reader = request.body.getReader()
+  const chunks: Uint8Array[] = []
+  let size = 0
+  try {
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) break
+      if (!value) continue
+      size += value.byteLength
+      if (size > 16_384) { await reader.cancel(); return null }
+      chunks.push(value)
+    }
+    const bytes = new Uint8Array(size)
+    let offset = 0
+    for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength }
+    return JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(bytes)) as unknown
+  } catch { return null }
+}
+
+async function readProviderJson(response: Response): Promise<unknown | null> {
+  if (!response.body) return null
+  const reader = response.body.getReader()
+  const chunks: Uint8Array[] = []
+  let size = 0
+  try {
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) break
+      if (!value) continue
+      size += value.byteLength
+      if (size > 256_000) { await reader.cancel(); return null }
+      chunks.push(value)
+    }
+    const bytes = new Uint8Array(size)
+    let offset = 0
+    for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength }
+    return JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(bytes)) as unknown
+  } catch { return null }
+}
+
+function readOpenRouterCitations(value: unknown): Array<{ url: string; title: string | null; excerpt: string | null }> {
+  if (!Array.isArray(value)) return []
+  const citations: Array<{ url: string; title: string | null; excerpt: string | null }> = []
+  for (const entry of value) {
+    if (typeof entry !== 'object' || entry === null) continue
+    const annotation = entry as Record<string, unknown>
+    const data = typeof annotation.url_citation === 'object' && annotation.url_citation !== null
+      ? annotation.url_citation as Record<string, unknown>
+      : annotation
+    const rawUrl = typeof data.url === 'string' ? data.url : null
+    if (!rawUrl) continue
+    try {
+      const url = new URL(rawUrl)
+      if (url.protocol !== 'https:' || citations.some(item => item.url === url.toString())) continue
+      citations.push({
+        url: url.toString(),
+        title: typeof data.title === 'string' ? data.title.slice(0, 300) : null,
+        excerpt: typeof data.content === 'string' ? data.content.slice(0, 1_000) : null,
+      })
+    } catch { /* Ignore provider citation values that are not valid HTTPS URLs. */ }
+  }
+  return citations.slice(0, 40)
+}
+
 function sameOrigin(request: Request): boolean {
   return request.headers.get('origin') === new URL(request.url).origin
 }
@@ -138,6 +207,78 @@ export async function handleAdminOperationsRequest(
   access: AccessIdentityContext | undefined,
 ): Promise<Response> {
   const url = new URL(request.url)
+  if (url.pathname === '/api/admin/operations/prompt-test') {
+    if (request.method !== 'POST') return json({ error: 'method_not_allowed' }, 405)
+    if (!sameOrigin(request)) return json({ error: 'invalid_request' }, 400)
+    const auth = await authorizeStaffRequest(request, env, configuredStaffIdentityVerifier(access, env), 'operations.control')
+    if (!auth.ok) {
+      const status = auth.reason === 'unauthenticated' ? 401 : auth.reason === 'forbidden' ? 403 : 503
+      return json({ error: auth.reason === 'unauthenticated' ? 'authentication_required' : auth.reason }, status)
+    }
+    if (!env.OPENROUTER_API_KEY?.trim()) return json({ error: 'openrouter_not_configured' }, 503)
+    const payload = await readPromptTestJson(request)
+    const parsed = z.object({ prompt: z.string().trim().min(1).max(12_000), webSearch: z.boolean() }).strict().safeParse(payload)
+    if (!parsed.success) return json({ error: 'invalid_request' }, 400)
+
+    let providerResponse: Response
+    try {
+      providerResponse = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${env.OPENROUTER_API_KEY}`,
+          'HTTP-Referer': 'https://oppserve.pages.dev',
+          'X-Title': 'Oppserve Prompt Playground',
+        },
+        body: JSON.stringify({
+          model: 'openrouter/free',
+          messages: [{ role: 'user', content: parsed.data.prompt }],
+          max_tokens: 3_000,
+          ...(parsed.data.webSearch ? {
+            tools: [{ type: 'openrouter:web_search', parameters: { engine: 'native', max_results: 5, max_uses: 3, max_total_results: 12 } }],
+          } : {}),
+        }),
+        signal: AbortSignal.timeout(120_000),
+      })
+    } catch {
+      return json({ error: 'provider_connection_failure' }, 502)
+    }
+    const providerPayload = await readProviderJson(providerResponse)
+    if (!providerResponse.ok) {
+      const error = providerResponse.status === 401 || providerResponse.status === 403 ? 'provider_authentication_failure'
+        : providerResponse.status === 429 ? 'provider_rate_limited'
+          : providerResponse.status === 402 ? 'provider_payment_required'
+            : 'provider_request_failure'
+      return json({ error, statusCode: providerResponse.status }, providerResponse.status === 429 ? 429 : 502)
+    }
+    if (typeof providerPayload !== 'object' || providerPayload === null) return json({ error: 'provider_invalid_response' }, 502)
+    const responseBody = providerPayload as Record<string, unknown>
+    const choices = Array.isArray(responseBody.choices) ? responseBody.choices : []
+    const firstChoice = choices[0]
+    const message = typeof firstChoice === 'object' && firstChoice !== null && typeof (firstChoice as Record<string, unknown>).message === 'object'
+      ? (firstChoice as Record<string, unknown>).message as Record<string, unknown>
+      : null
+    const content = typeof message?.content === 'string' ? message.content
+      : Array.isArray(message?.content) ? message.content.flatMap(part => typeof part === 'object' && part !== null && typeof (part as Record<string, unknown>).text === 'string' ? [(part as Record<string, unknown>).text as string] : []).join('')
+        : ''
+    if (!content.trim()) return json({ error: 'provider_invalid_response' }, 502)
+    const usage = typeof responseBody.usage === 'object' && responseBody.usage !== null ? responseBody.usage as Record<string, unknown> : null
+    const citations = readOpenRouterCitations(message?.annotations)
+    return json({
+      provider: 'openrouter',
+      requestedModel: 'openrouter/free',
+      servedModel: typeof responseBody.model === 'string' ? responseBody.model.slice(0, 160) : null,
+      webSearchRequested: parsed.data.webSearch,
+      response: content.slice(0, 40_000),
+      citations,
+      usage: usage ? {
+        promptTokens: Number.isSafeInteger(usage.prompt_tokens) ? usage.prompt_tokens : null,
+        completionTokens: Number.isSafeInteger(usage.completion_tokens) ? usage.completion_tokens : null,
+        totalTokens: Number.isSafeInteger(usage.total_tokens) ? usage.total_tokens : null,
+        costUsd: typeof usage.cost === 'number' && Number.isFinite(usage.cost) ? usage.cost : null,
+      } : null,
+    })
+  }
   if (url.pathname === '/api/admin/operations/provider-connectivity') {
     if (request.method !== 'POST') return json({ error: 'method_not_allowed' }, 405)
     if (!sameOrigin(request)) return json({ error: 'invalid_request' }, 400)

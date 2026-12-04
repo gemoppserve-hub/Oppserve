@@ -3,6 +3,7 @@ import './StaffConsole.css'
 import SourceProfileEditor from './SourceProfileEditor.js'
 import SourcePolicyEditor from './SourcePolicyEditor.js'
 import EditorialDraftEditor from './EditorialDraftEditor.js'
+import PromptPlayground from './PromptPlayground.js'
 import { fields, type FieldId } from '../domain/taxonomy.js'
 import { sourceCategories, sourceCategoryLabels, type SourceCategory } from '../domain/source.js'
 import { Glyph } from '../ui/Glyph.js'
@@ -1322,6 +1323,7 @@ export default function StaffConsole() {
           <div className="staff-section-head"><div><div className="staff-eyebrow">ADMINISTRATION</div><h2 id="operations-title" tabIndex={-1}>Operational overview</h2></div><span className="staff-count">{operations ? `Updated ${when(operations.asOf)}` : loading ? 'Loading…' : 'Unavailable'}</span></div>
           <p className="staff-section-intro">Start with the queues and services that may need action. Detailed service status, activity, and source checks are grouped below.</p>
           {operationsError && <div className="staff-inline-error" role="status">{operationsError}</div>}
+          <PromptPlayground apiCall={api} />
           {session?.role === 'administrator' && <section className="staff-manual-run" aria-labelledby="manual-run-title">
             <div className="staff-manual-run-copy">
               <h3 id="manual-run-title">Update opportunities</h3>
