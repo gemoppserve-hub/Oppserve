@@ -234,6 +234,7 @@ export async function handleAdminOperationsRequest(
           model: 'openrouter/free',
           messages: [{ role: 'user', content: parsed.data.prompt }],
           max_tokens: 3_000,
+          ...(parsed.data.webSearch ? { max_tool_calls: 3 } : {}),
           ...(parsed.data.webSearch ? {
             tools: [{ type: 'openrouter:web_search', parameters: { engine: 'native', max_results: 5, max_uses: 3, max_total_results: 12 } }],
           } : {}),
