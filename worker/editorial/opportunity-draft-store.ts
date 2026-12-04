@@ -1,5 +1,5 @@
 import { evidenceRecordSchema, opportunityRecordSchema, validateCatalogueBundle, type CatalogueBundle, type EvidenceRecord, type OpportunityRecord, type SourceRecord } from '../../src/domain/opportunity.js'
-import { fields } from '../../src/domain/taxonomy.js'
+import { fields, participationFormats } from '../../src/domain/taxonomy.js'
 import type { SourceCategory } from '../../src/domain/source.js'
 import { z } from 'zod'
 
@@ -259,14 +259,30 @@ function safeCandidateItemUrl(value: string | null): string | null {
   } catch { return null }
 }
 
+const manualDraftDate = z.string().refine(value => {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false
+  const date = new Date(`${value}T00:00:00.000Z`)
+  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value
+})
 const manualDraftSchema = z.object({
   sourceId: z.string().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/),
   title: opportunityRecordSchema.shape.title,
+  organizer: opportunityRecordSchema.shape.organizer.optional(),
+  type: opportunityRecordSchema.shape.type.optional(),
+  summary: opportunityRecordSchema.shape.summary.optional(),
+  locationMode: opportunityRecordSchema.shape.location.shape.mode.optional(),
+  locationLabel: opportunityRecordSchema.shape.location.shape.label.optional(),
+  openState: opportunityRecordSchema.shape.openState.optional(),
+  eventDate: manualDraftDate.nullable().optional(),
+  deadline: manualDraftDate.nullable().optional(),
+  fields: opportunityRecordSchema.shape.fields.optional().refine(ids => !ids || new Set(ids).size === ids.length),
+  topics: opportunityRecordSchema.shape.topics.optional().refine(topics => !topics || new Set(topics).size === topics.length),
+  formats: z.array(z.enum(participationFormats)).max(12).optional().refine(formats => !formats || new Set(formats).size === formats.length),
   pageUrl: evidenceRecordSchema.shape.pageUrl,
   excerpt: evidenceRecordSchema.shape.excerpt,
 }).strict()
 
-/** Creates a private editorial draft from a trusted source without pretending a scan occurred. */
+/** Creates an unpublished editorial draft from a trusted or explicitly suggested source. */
 export async function createManualEditorialDraft(
   env: OpportunityDraftEnv,
   input: { editorId: string; payload: unknown },
@@ -281,10 +297,10 @@ export async function createManualEditorialDraft(
       SELECT source_id, name, homepage_url, trust_state, added_by, source_category, enabled, created_at, last_checked_at
       FROM sources WHERE source_id = ? LIMIT 1
     `).bind(parsed.data.sourceId).first<SourceRow>()
-    if (!row || row.trust_state !== 'trusted' || row.enabled !== 1) return { ok: false, reason: 'source_not_trusted' }
+    if (!row || !((row.trust_state === 'trusted' && row.enabled === 1) || (row.trust_state === 'suggested' && row.enabled === 0))) return { ok: false, reason: 'source_not_trusted' }
     const source: SourceRecord = {
       id: row.source_id, name: row.name, homepageUrl: row.homepage_url,
-      trustState: row.trust_state, addedBy: row.added_by, enabled: true,
+      trustState: row.trust_state, addedBy: row.added_by, enabled: row.enabled === 1,
       createdAt: row.created_at, lastCheckedAt: row.last_checked_at,
     }
     if (!await evidencePagesBelongToLinkedSources(db, [source], [{ sourceId: source.id, pageUrl: parsed.data.pageUrl }])) {
@@ -296,32 +312,59 @@ export async function createManualEditorialDraft(
     const claimPrefix = `claim-${opportunityId}`
     const eventId = crypto.randomUUID()
     const now = nowSeconds()
-    const summary = 'Draft summary requires editorial completion. Verify the opportunity details against the official source before publication.'
+    const summary = parsed.data.summary ?? 'Draft summary requires editorial completion. Verify the opportunity details against the cited source before publication.'
     const staffGuard = `EXISTS (SELECT 1 FROM staff_access a WHERE a.staff_principal_id = ? AND a.active = 1 AND a.role IN ('editor', 'administrator'))`
     const opportunityGuard = `EXISTS (SELECT 1 FROM opportunities WHERE opportunity_id = ? AND editorial_state = 'draft' AND record_mode = 'illustrative')`
-    const sourceGuard = `EXISTS (SELECT 1 FROM sources WHERE source_id = ? AND trust_state = 'trusted' AND enabled = 1)`
+    const sourceGuard = `EXISTS (SELECT 1 FROM sources WHERE source_id = ? AND ((trust_state = 'trusted' AND enabled = 1) OR (trust_state = 'suggested' AND enabled = 0)))`
+    const suggestedSource = row.trust_state === 'suggested'
+    const evidenceField = suggestedSource ? 'other' : 'title'
+    const evidenceAuthority = suggestedSource ? 'unknown' : row.source_category === 'aggregator_newsletter' ? 'discovery' : 'unknown'
+    const evidenceMethod = suggestedSource ? 'ai' : 'editor'
+    const evidenceConfidence = suggestedSource ? 0.35 : 0.8
     const statements: D1PreparedStatement[] = [
       db.prepare(`INSERT INTO opportunities (
         opportunity_id, title, organizer, opportunity_type, summary, location_mode, location_label,
         open_state, editorial_state, record_mode, featured, created_at, updated_at, checked_at, published_at
-      ) SELECT ?, ?, ?, 'other', ?, 'unknown', 'Needs editor review', 'unknown', 'draft', 'illustrative', 0, ?, ?, NULL, NULL
+      ) SELECT ?, ?, ?, ?, ?, ?, ?, ?, 'draft', 'illustrative', 0, ?, ?, NULL, NULL
         WHERE ${sourceGuard} AND ${staffGuard}`)
-        .bind(opportunityId, parsed.data.title, source.name, summary, now, now, source.id, input.editorId),
+        .bind(opportunityId, parsed.data.title, parsed.data.organizer ?? source.name, parsed.data.type ?? 'other', summary,
+          parsed.data.locationMode ?? 'unknown', parsed.data.locationLabel ?? 'Needs editor review', parsed.data.openState ?? 'unknown', now, now, source.id, input.editorId),
       db.prepare(`INSERT INTO source_opportunities (source_id, opportunity_id)
         SELECT ?, ? WHERE ${opportunityGuard} AND ${sourceGuard} AND ${staffGuard}`)
         .bind(source.id, opportunityId, opportunityId, source.id, input.editorId),
       db.prepare(`INSERT INTO evidence_observations (
         evidence_id, opportunity_id, source_id, field_path, authority_role, page_url, excerpt, observed_at,
         extraction_method, confidence, review_state
-      ) SELECT ?, ?, ?, 'title', ?, ?, ?, ?, 'editor', 0.8, 'unreviewed'
+      ) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'unreviewed'
         WHERE ${opportunityGuard} AND ${sourceGuard} AND ${staffGuard}`)
-        .bind(evidenceId, opportunityId, source.id, row.source_category === 'aggregator_newsletter' ? 'discovery' : 'unknown', parsed.data.pageUrl, parsed.data.excerpt, now, opportunityId, source.id, input.editorId),
+        .bind(evidenceId, opportunityId, source.id, evidenceField, evidenceAuthority, parsed.data.pageUrl, parsed.data.excerpt, now, evidenceMethod, evidenceConfidence, opportunityId, source.id, input.editorId),
+      ...(['event_date', 'deadline'] as const).map((kind, index) => {
+        const date = index === 0 ? parsed.data.eventDate : parsed.data.deadline
+        const state = date ? 'estimated' : 'unclear'
+        const label = date ? `AI proposed ${date}; verify source` : 'Needs editor review'
+        const claimSummary = date ? 'Date copied from an unverified research result. Confirm against the cited announcement.' : 'Not reviewed yet.'
+        return db.prepare(`INSERT INTO opportunity_claims (
+          claim_id, opportunity_id, claim_kind, state, display_label, summary, starts_on
+        ) SELECT ?, ?, ?, ?, ?, ?, ? WHERE ${opportunityGuard} AND ${staffGuard}`)
+          .bind(`${claimPrefix}-${kind}`, opportunityId, kind, state, label, claimSummary, date ?? null, opportunityId, input.editorId)
+      }),
       ...([
-        ['event_date', 'unclear'], ['deadline', 'unclear'], ['eligibility', 'not_stated'], ['fee', 'unclear'], ['funding', 'unclear'],
+        ['eligibility', 'not_stated'], ['fee', 'unclear'], ['funding', 'unclear'],
       ] as const).map(([kind, state]) => db.prepare(`INSERT INTO opportunity_claims (
         claim_id, opportunity_id, claim_kind, state, display_label, summary
       ) SELECT ?, ?, ?, ?, 'Needs editor review', 'Not reviewed yet.' WHERE ${opportunityGuard} AND ${staffGuard}`)
         .bind(`${claimPrefix}-${kind}`, opportunityId, kind, state, opportunityId, input.editorId)),
+      ...(parsed.data.fields ?? []).map(fieldId => {
+        const field = fields.find(item => item.id === fieldId)!
+        return db.prepare(`INSERT INTO specialties (specialty_id, label, active) VALUES (?, ?, 1)
+          ON CONFLICT(specialty_id) DO UPDATE SET label = excluded.label, active = excluded.active`).bind(field.id, field.label)
+      }),
+      ...(parsed.data.fields ?? []).map(fieldId => db.prepare(`INSERT INTO opportunity_specialties (opportunity_id, specialty_id)
+        SELECT ?, ? WHERE ${opportunityGuard} AND ${staffGuard}`).bind(opportunityId, fieldId, opportunityId, input.editorId)),
+      ...(parsed.data.formats ?? []).map(formatId => db.prepare(`INSERT INTO opportunity_formats (opportunity_id, format_id)
+        SELECT ?, ? WHERE ${opportunityGuard} AND ${staffGuard}`).bind(opportunityId, formatId, opportunityId, input.editorId)),
+      ...(parsed.data.topics ?? []).map(topic => db.prepare(`INSERT INTO opportunity_topics (opportunity_id, topic)
+        SELECT ?, ? WHERE ${opportunityGuard} AND ${staffGuard}`).bind(opportunityId, topic, opportunityId, input.editorId)),
       db.prepare(`INSERT INTO administrative_audit (
         event_id, actor_staff_principal_id, action, target_type, target_id, details_json, occurred_at
       ) SELECT ?, ?, 'manual_opportunity_draft_created', 'opportunity', ?, json_object('source_id', ?), ?
@@ -330,7 +373,7 @@ export async function createManualEditorialDraft(
     ]
     const results = await db.batch(statements)
     if (results[0].meta.changes !== 1) return { ok: false, reason: 'source_not_trusted' }
-    if (results.slice(1, 8).some(result => result.meta.changes !== 1) || results[8]?.meta.changes !== 1) {
+    if (results.slice(1, -1).some(result => result.meta.changes !== 1) || results.at(-1)?.meta.changes !== 1) {
       return { ok: false, reason: 'database_error' }
     }
     return { ok: true, opportunityId }

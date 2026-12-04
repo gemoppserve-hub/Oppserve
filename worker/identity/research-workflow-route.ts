@@ -1,6 +1,8 @@
 import { z } from 'zod'
 import { configuredStaffIdentityVerifier, type AccessIdentityContext } from './cloudflare-access.js'
 import { authorizeStaffRequest } from './staff-access.js'
+import { createManualEditorialDraft } from '../editorial/opportunity-draft-store.js'
+import { fields, opportunityTypes, participationFormats } from '../../src/domain/taxonomy.js'
 
 export interface AdminResearchWorkflowEnv {
   CATALOGUE_DB?: D1Database
@@ -12,6 +14,12 @@ const basePath = '/api/admin/research-workflow'
 const stageOrder = ['discover', 'qualify', 'classify', 'format', 'enrich'] as const
 type StageId = (typeof stageOrder)[number]
 const headers = { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' }
+const publicHostname = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/
+const dateOnly = z.string().refine(value => {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false
+  const date = new Date(`${value}T00:00:00.000Z`)
+  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value
+})
 
 function json(body: unknown, status = 200): Response {
   return Response.json(body, { status, headers })
@@ -119,6 +127,112 @@ export async function handleAdminResearchWorkflowRequest(
     } catch { return json({ error: 'database_error' }, 500) }
   }
 
+  const editorialDraftsMatch = url.pathname.match(/^\/api\/admin\/research-workflow\/runs\/([a-f0-9-]{36})\/editorial-drafts$/i)
+  if (editorialDraftsMatch && method === 'POST') {
+    const runId = editorialDraftsMatch[1]
+    const payload = await readJson(request, 80_000)
+    const parsed = z.object({
+      items: z.array(z.object({
+        title: z.string().trim().min(4).max(240),
+        organizer: z.string().trim().min(2).max(180),
+        opportunityType: z.enum(opportunityTypes).optional(),
+        summary: z.string().trim().min(30).max(1_200),
+        locationMode: z.enum(['in_person', 'online', 'hybrid', 'unknown']).optional(),
+        locationLabel: z.string().trim().min(1).max(160).optional(),
+        openState: z.enum(['open', 'closed', 'unknown']).optional(),
+        eventDate: dateOnly.nullable().optional(),
+        deadline: dateOnly.nullable().optional(),
+        fields: z.array(z.string().trim().min(2).max(70)).max(fields.length).optional(),
+        topics: z.array(z.string().trim().min(2).max(70)).max(12).optional(),
+        formats: z.array(z.string().trim().min(2).max(70)).max(12).optional(),
+        sourceUrl: z.string().url().max(2_048),
+        excerpt: z.string().trim().min(1).max(2_000),
+      }).strict()).min(1).max(30),
+    }).strict().safeParse(payload)
+    if (!parsed.success) return json({ error: 'invalid_request' }, 400)
+    for (const item of parsed.data.items) {
+      if (item.fields?.some(field => !fields.some(known => known.id === field)) || item.topics && new Set(item.topics).size !== item.topics.length ||
+        item.formats?.some(format => !participationFormats.includes(format as typeof participationFormats[number])) || item.formats && new Set(item.formats).size !== item.formats.length) {
+        return json({ error: 'invalid_taxonomy' }, 400)
+      }
+    }
+    let runExists = false
+    let formattedResponse: string | null = null
+    try {
+      const [run, formatted] = await Promise.all([
+        env.CATALOGUE_DB.prepare('SELECT run_id FROM prompt_workflow_runs WHERE run_id = ?').bind(runId).first(),
+        env.CATALOGUE_DB.prepare('SELECT response_text FROM prompt_workflow_stage_results WHERE run_id = ? AND stage_id = \'format\'').bind(runId).first<{ response_text: string }>(),
+      ])
+      runExists = Boolean(run)
+      formattedResponse = formatted?.response_text ?? null
+    } catch { return json({ error: 'database_error' }, 500) }
+    if (!runExists) return json({ error: 'run_not_found' }, 404)
+    if (!formattedResponse) return json({ error: 'format_stage_required' }, 409)
+    const formatText = formattedResponse.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '')
+    let savedFormatValue: unknown
+    try { savedFormatValue = JSON.parse(formatText) } catch { return json({ error: 'invalid_saved_format_output' }, 409) }
+    const savedItems = z.array(z.object({ title: z.string(), sourceUrl: z.string().url() }).passthrough()).safeParse(savedFormatValue)
+    if (!savedItems.success) return json({ error: 'invalid_saved_format_output' }, 409)
+    const allowedItems = new Set(savedItems.data.map(item => JSON.stringify([item.title, item.sourceUrl])))
+    if (parsed.data.items.some(item => !allowedItems.has(JSON.stringify([item.title, item.sourceUrl])))) return json({ error: 'item_not_in_saved_format_output' }, 400)
+
+    const created: Array<{ opportunityId: string; title: string }> = []
+    const alreadyPresent: Array<{ opportunityId: string; title: string }> = []
+    const rejected: Array<{ title: string; reason: string }> = []
+    for (const item of parsed.data.items) {
+      let cited: URL
+      try {
+        cited = new URL(item.sourceUrl)
+        if (cited.protocol !== 'https:' || cited.username || cited.password || (cited.port && cited.port !== '443') || !publicHostname.test(cited.hostname.toLowerCase())) throw new Error('unsafe_url')
+      } catch { rejected.push({ title: item.title, reason: 'invalid_source_url' }); continue }
+      const homepageUrl = `${cited.origin}/`
+      const duplicate = await env.CATALOGUE_DB.prepare(`
+        SELECT o.opportunity_id FROM opportunities o JOIN evidence_observations e ON e.opportunity_id = o.opportunity_id
+        WHERE lower(o.title) = lower(?) AND lower(e.page_url) = lower(?) AND o.editorial_state IN ('draft', 'in_review') LIMIT 1
+      `).bind(item.title, item.sourceUrl).first<{ opportunity_id: string }>()
+      if (duplicate) { alreadyPresent.push({ opportunityId: duplicate.opportunity_id, title: item.title }); continue }
+
+      let source = await env.CATALOGUE_DB.prepare(`
+        SELECT source_id, trust_state, enabled FROM sources
+        WHERE lower(homepage_url) = lower(?) OR lower(homepage_url) LIKE lower(?) LIMIT 1
+      `).bind(homepageUrl, `${cited.origin}/%`).first<{ source_id: string; trust_state: string; enabled: number }>()
+      if (source && !((source.trust_state === 'trusted' && source.enabled === 1) || (source.trust_state === 'suggested' && source.enabled === 0))) {
+        rejected.push({ title: item.title, reason: 'source_requires_admin_review' }); continue
+      }
+      if (!source) {
+        const sourceId = `suggested-${crypto.randomUUID().replaceAll('-', '')}`
+        const now = new Date().toISOString()
+        try {
+          const inserted = await env.CATALOGUE_DB.batch([
+            env.CATALOGUE_DB.prepare(`INSERT INTO sources (source_id, name, homepage_url, source_category, trust_state, added_by, enabled, created_at)
+              VALUES (?, ?, ?, 'other', 'suggested', 'editor', 0, ?)`)
+              .bind(sourceId, cited.hostname, homepageUrl, now),
+            env.CATALOGUE_DB.prepare(`INSERT INTO administrative_audit (event_id, actor_staff_principal_id, action, target_type, target_id, details_json, occurred_at)
+              SELECT ?, ?, 'source_suggested', 'source', ?, json_object('trust_state', 'suggested', 'reason', 'prompt_research'), ?
+              WHERE EXISTS (SELECT 1 FROM sources WHERE source_id = ? AND trust_state = 'suggested')`)
+              .bind(crypto.randomUUID(), auth.principalId, sourceId, now, sourceId),
+          ])
+          if (inserted[0].meta.changes !== 1 || inserted[1].meta.changes !== 1) throw new Error('source_insert_failed')
+          source = { source_id: sourceId, trust_state: 'suggested', enabled: 0 }
+        } catch { rejected.push({ title: item.title, reason: 'source_suggestion_failed' }); continue }
+      }
+
+      const draft = await createManualEditorialDraft(env, {
+        editorId: auth.principalId,
+        payload: {
+          sourceId: source.source_id, title: item.title, organizer: item.organizer, type: item.opportunityType,
+          summary: item.summary, locationMode: item.locationMode, locationLabel: item.locationLabel,
+          openState: item.openState, eventDate: item.eventDate, deadline: item.deadline,
+          fields: item.fields, topics: item.topics, formats: item.formats,
+          pageUrl: item.sourceUrl, excerpt: item.excerpt,
+        },
+      })
+      if (draft.ok) created.push({ opportunityId: draft.opportunityId, title: item.title })
+      else rejected.push({ title: item.title, reason: draft.reason })
+    }
+    return json({ created, alreadyPresent, rejected })
+  }
+
   const stageMatch = url.pathname.match(/^\/api\/admin\/research-workflow\/runs\/([a-f0-9-]{36})\/stages\/([a-z]+)$/i)
   if (stageMatch && method === 'POST') {
     const runId = stageMatch[1]
@@ -127,7 +241,7 @@ export async function handleAdminResearchWorkflowRequest(
     const payload = await readJson(request, 80_000)
     const parsed = z.object({
       prompt: z.string().trim().min(1).max(12_000),
-      provider: z.enum(['groq', 'openrouter']),
+      provider: z.enum(['groq', 'openrouter', 'manual']),
       requestedModel: z.string().trim().min(1).max(160),
       servedModel: z.string().trim().max(160).nullable(),
       webSearchRequested: z.boolean(),
@@ -139,11 +253,15 @@ export async function handleAdminResearchWorkflowRequest(
     const data = parsed.data
     const citations = validateCitations(data.citations)
     if (!citations) return json({ error: 'invalid_citations' }, 400)
-    const expectedModel = data.provider === 'groq' ? 'openai/gpt-oss-120b' : 'openrouter/free'
+    const expectedModel = data.provider === 'groq' ? 'openai/gpt-oss-120b' : data.provider === 'openrouter' ? 'openrouter/free' : 'manual'
     if (data.requestedModel !== expectedModel) return json({ error: 'invalid_provider_model' }, 400)
-    if (['discover', 'qualify', 'enrich'].includes(stageId) && data.provider !== 'groq') return json({ error: 'search_requires_groq' }, 400)
-    if (['discover', 'qualify', 'enrich'].includes(stageId) !== data.webSearchRequested) return json({ error: 'invalid_search_capability' }, 400)
-    if (data.provider === 'openrouter' && data.webSearchRequested) return json({ error: 'search_requires_groq' }, 400)
+    if (data.provider === 'manual') {
+      if (data.webSearchRequested || citations.length) return json({ error: 'invalid_manual_result' }, 400)
+    } else {
+      if (['discover', 'qualify', 'enrich'].includes(stageId) && data.provider !== 'groq') return json({ error: 'search_requires_groq' }, 400)
+      if (['discover', 'qualify', 'enrich'].includes(stageId) !== data.webSearchRequested) return json({ error: 'invalid_search_capability' }, 400)
+      if (data.provider === 'openrouter' && data.webSearchRequested) return json({ error: 'search_requires_groq' }, 400)
+    }
     const stageIndex = stageOrder.indexOf(stageId)
     const now = new Date().toISOString()
     const db = env.CATALOGUE_DB
