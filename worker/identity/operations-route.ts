@@ -221,6 +221,8 @@ export async function handleAdminOperationsRequest(
     if (!parsed.success) return json({ error: 'invalid_request' }, 400)
 
     let providerResponse: Response
+    const providerRequestStartedAt = Date.now()
+    const providerRequestTimeoutMs = 120_000
     try {
       providerResponse = await fetch('https://openrouter.ai/api/v1/chat/completions', {
         method: 'POST',
@@ -239,10 +241,22 @@ export async function handleAdminOperationsRequest(
             tools: [{ type: 'openrouter:web_search', parameters: { engine: 'native', max_results: 5, max_uses: 3, max_total_results: 12 } }],
           } : {}),
         }),
-        signal: AbortSignal.timeout(120_000),
+        signal: AbortSignal.timeout(providerRequestTimeoutMs),
       })
-    } catch {
-      return json({ error: 'provider_connection_failure' }, 502)
+    } catch (failure) {
+      const errorName = failure instanceof Error && /^[A-Za-z][A-Za-z0-9]{0,39}$/.test(failure.name)
+        ? failure.name
+        : 'unknown'
+      const timedOut = errorName === 'TimeoutError'
+      return json({
+        error: timedOut ? 'provider_timeout' : 'provider_connection_failure',
+        diagnostics: {
+          phase: 'openrouter_request',
+          elapsedMs: Math.max(0, Date.now() - providerRequestStartedAt),
+          timeoutMs: providerRequestTimeoutMs,
+          errorName,
+        },
+      }, 502)
     }
     const providerPayload = await readProviderJson(providerResponse)
     if (!providerResponse.ok) {
@@ -250,7 +264,11 @@ export async function handleAdminOperationsRequest(
         : providerResponse.status === 429 ? 'provider_rate_limited'
           : providerResponse.status === 402 ? 'provider_payment_required'
             : 'provider_request_failure'
-      return json({ error, statusCode: providerResponse.status }, providerResponse.status === 429 ? 429 : 502)
+      return json({
+        error,
+        statusCode: providerResponse.status,
+        diagnostics: { httpStatus: providerResponse.status },
+      }, providerResponse.status === 429 ? 429 : 502)
     }
     if (typeof providerPayload !== 'object' || providerPayload === null) return json({
       error: 'provider_invalid_response',

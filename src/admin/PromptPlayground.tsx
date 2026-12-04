@@ -21,8 +21,16 @@ function describePromptError(error: unknown): string {
   const diagnostic = details && typeof details.diagnostics === 'object' && details.diagnostics !== null
     ? details.diagnostics as Record<string, unknown>
     : null
+  const elapsedSeconds = typeof diagnostic?.elapsedMs === 'number'
+    ? `${(diagnostic.elapsedMs / 1_000).toFixed(1)}s`
+    : 'unknown duration'
+  const safeErrorName = typeof diagnostic?.errorName === 'string' ? diagnostic.errorName : 'unknown error'
   if (code === 'openrouter_not_configured') return 'OpenRouter is not configured in this deployment.'
-  if (code === 'provider_connection_failure') return 'Oppserve could not connect to OpenRouter. Try again later.'
+  if (code === 'provider_timeout') {
+    const timeoutSeconds = typeof diagnostic?.timeoutMs === 'number' ? diagnostic.timeoutMs / 1_000 : 120
+    return `OpenRouter did not return a response within ${timeoutSeconds} seconds (${elapsedSeconds}; ${safeErrorName}). The request timed out.`
+  }
+  if (code === 'provider_connection_failure') return `Oppserve received no HTTP response from OpenRouter (${safeErrorName}; ${elapsedSeconds}). This points to a network or TLS failure before an HTTP response.`
   if (code === 'provider_authentication_failure') return 'OpenRouter rejected the configured API key.'
   if (code === 'provider_rate_limited') return 'OpenRouter returned a rate limit. Try again later.'
   if (code === 'provider_payment_required') return 'OpenRouter rejected this request because the account or selected search route requires available credits.'
@@ -39,7 +47,12 @@ function describePromptError(error: unknown): string {
     return `OpenRouter responded but Oppserve found no text to display (${fields.join(' · ')}).`
   }
   if (code === 'provider_invalid_response') return `OpenRouter returned a response Oppserve could not read (HTTP ${typeof diagnostic?.httpStatus === 'number' ? diagnostic.httpStatus : 'unknown'}; ${diagnostic?.responseParsed === false ? 'response was not valid JSON or exceeded the response limit' : 'unexpected response shape'}).`
-  if (code === 'provider_request_failure') return 'OpenRouter could not complete this request.'
+  if (code === 'provider_request_failure') {
+    const status = typeof diagnostic?.httpStatus === 'number'
+      ? diagnostic.httpStatus
+      : typeof details?.statusCode === 'number' ? details.statusCode : 'unknown'
+    return `OpenRouter rejected or could not complete this request (HTTP ${status}).`
+  }
   return 'The prompt request could not be completed.'
 }
 
@@ -86,7 +99,7 @@ export default function PromptPlayground({ apiCall }: { apiCall: ApiCall }) {
         </label>
         <button type="submit" disabled={busy || !prompt.trim()}>{busy ? 'Waiting for OpenRouter…' : 'Send prompt'}</button>
       </div>
-      {webSearch && <p className="staff-prompt-playground-cost-note">Search is enabled for this request, with up to 3 searches. OpenRouter may route web search through a separately priced engine; any provider-reported request cost is shown with the result.</p>}
+      {webSearch && <p className="staff-prompt-playground-cost-note">Model-directed search uses provider-native search only, with up to 3 searches. No third-party search-engine fallback is enabled. If the free model route selects an endpoint without native search, the request may fail.</p>}
     </form>
     {error && <p className="staff-prompt-playground-error" role="alert">{error}</p>}
     {result && <div className="staff-prompt-playground-result" aria-live="polite">
