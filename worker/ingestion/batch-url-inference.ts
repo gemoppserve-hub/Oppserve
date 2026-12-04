@@ -38,6 +38,13 @@ const responseSchema = z.object({
 const MAX_BATCH_URLS = 10
 const MAX_OUTPUT_TOKENS = 12_000
 
+export class GeminiResponseError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'GeminiResponseError'
+  }
+}
+
 function buildOpportunityPrompt(items: UrlInferenceItem[], mode: 'url_context' | 'prefetched_text'): string {
   return [
     'You identify and extract useful research opportunities for researchers in archaeology, museums, conservation, heritage science, collections, public engagement, and related fields. Many researchers have limited personal travel and participation budgets.',
@@ -207,24 +214,24 @@ export class GeminiUrlContextAdapter implements BatchUrlInferenceProvider {
     if (!text?.trim()) {
       console.error(JSON.stringify({ event: 'gemini_response_invalid', stage: 'empty_model_text', candidateCount: parsedItems.length,
         finishReason: payload.candidates?.[0]?.finishReason ?? null, hasUsage: Boolean(payload.usageMetadata ?? payload.usage_metadata) }))
-      throw new Error('Gemini returned no JSON content')
+      throw new GeminiResponseError('Gemini returned no JSON content')
     }
     let responseJson: unknown
     try { responseJson = JSON.parse(text) }
     catch {
       console.error(JSON.stringify({ event: 'gemini_response_invalid', stage: 'invalid_json', candidateCount: parsedItems.length,
         responseLength: text.length, finishReason: payload.candidates?.[0]?.finishReason ?? null }))
-      throw new Error('Gemini returned invalid JSON')
+      throw new GeminiResponseError('Gemini returned invalid JSON')
     }
     const parsed = responseSchema.safeParse(responseJson)
     if (!parsed.success) {
       console.error(JSON.stringify({ event: 'gemini_response_invalid', stage: 'invalid_schema', candidateCount: parsedItems.length,
         issueCodes: parsed.error.issues.slice(0, 8).map(issue => ({ code: issue.code, path: issue.path.slice(0, 5) })) }))
-      throw new Error('Gemini returned an invalid response schema')
+      throw new GeminiResponseError('Gemini returned an invalid response schema')
     }
     if (parsed.data.results.length !== parsedItems.length) {
       console.error(JSON.stringify({ event: 'gemini_response_invalid', stage: 'incomplete_results', expected: parsedItems.length, actual: parsed.data.results.length }))
-      throw new Error('Gemini returned an incomplete candidate set')
+      throw new GeminiResponseError('Gemini returned an incomplete candidate set')
     }
 
     const metadata = payload.candidates?.[0]?.urlContextMetadata?.urlMetadata ?? payload.candidates?.[0]?.url_context_metadata?.url_metadata ?? []
