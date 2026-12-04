@@ -39,7 +39,10 @@ export async function claimManualGeminiBatch(
     statements.push(env.CATALOGUE_DB.prepare(`
       UPDATE source_candidate_ai_jobs SET state = 'processing', lease_token = ?, lease_expires_at = ?,
         attempt_count = CASE WHEN state = 'failed' THEN 1 ELSE attempt_count + 1 END, updated_at = ?
-      WHERE candidate_id = ? AND ((state = 'queued' AND next_attempt_at <= ?) OR (state = 'failed' AND last_error != 'item_url_outside_reviewed_paths'))
+      WHERE candidate_id = ? AND (
+        (state = 'queued' AND (next_attempt_at <= ? OR last_error = 'provider_http_400_failed_precondition'))
+        OR (state = 'failed' AND last_error != 'item_url_outside_reviewed_paths')
+      )
     `).bind(leaseToken, leaseUntil, at, id, at))
   }
   try {
@@ -180,7 +183,8 @@ export async function runGeminiUrlBatch(
       const settled = await settleInferenceReservation(env, { reservationId: reservation.reservationId, actualUnits: estimate })
       if (settled) reservedInferenceId = null
       const shouldUseOpenRouter = error instanceof GeminiUrlContextError &&
-        (error.status === 429 || [500, 502, 503, 504].includes(error.status) || error.providerStatus === 'unavailable')
+        (error.status === 429 || [500, 502, 503, 504].includes(error.status) || error.providerStatus === 'unavailable' ||
+          (error.status === 400 && error.providerStatus === 'failed_precondition'))
       if (settled && shouldUseOpenRouter) {
         if (!env.OPENROUTER_API_KEY) {
           const reason = error.status === 429 ? quotaDiagnosticCode(error) : `provider_unavailable_http_${error.status}`
