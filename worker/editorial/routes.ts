@@ -6,6 +6,7 @@ import type { Ai } from '@cloudflare/workers-types'
 import { WorkersAiExtractionAdapter, type WorkersAiExtractionCandidate } from '../ingestion/workers-ai-adapter.js'
 import { runReviewExtraction } from '../ingestion/run-extraction.js'
 import { claimManualGeminiBatch, releaseManualGeminiBatch, runGeminiUrlBatch, storeGeminiUrlBatchResults } from '../ingestion/gemini-url-batch-service.js'
+import { triageGeminiResults } from '../ingestion/gemini-triage-service.js'
 
 const responseHeaders = { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' }
 
@@ -20,6 +21,7 @@ export interface EditorialRouteEnv {
   GEMINI_URL_CONTEXT_ENABLED?: string
   GEMINI_API_KEY?: string
   GEMINI_URL_CONTEXT_MODEL?: string
+  GEMINI_TRIAGE_MODEL?: string
   OPENROUTER_API_KEY?: string
 }
 
@@ -155,7 +157,17 @@ export async function handleEditorialCandidatesRequest(
       await releaseManualGeminiBatch(env, claim.leaseToken, 'result_persistence_failed')
       return json({ error: 'extraction_storage_failed' }, 503)
     }
-    return json({ state: 'ready_for_review', provider: result.provider, model: result.model, usageUnits: result.usageUnits, results: result.results })
+    const triage = await triageGeminiResults(env, result.results)
+    return json({
+      state: 'ready_for_review',
+      provider: result.provider,
+      model: result.model,
+      usageUnits: result.usageUnits + (triage.state === 'completed' ? triage.usageUnits : 0),
+      triage: triage.state === 'completed'
+        ? { state: triage.state, autoPublished: triage.autoPublished, staffReview: triage.staffReview, suppressed: triage.suppressed }
+        : { state: triage.state, reason: triage.reason },
+      results: result.results,
+    })
   }
 
   if (request.method === 'GET' && url.pathname === '/api/editorial/candidates') {
