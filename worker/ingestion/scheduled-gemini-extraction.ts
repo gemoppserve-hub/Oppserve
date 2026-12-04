@@ -19,7 +19,7 @@ const MAX_ITEMS_PER_BATCH = 7
 const MAX_ATTEMPTS = 3
 const LEASE_MINUTES = 5
 
-/** Queues a small backlog and processes one compound request. Every step stays opt-in and budgeted. */
+/** Queues eligible work and processes one provider-sized compound request. */
 export async function runScheduledGeminiExtraction(
   env: ScheduledGeminiExtractionEnv,
   now = new Date(),
@@ -206,7 +206,7 @@ export async function runScheduledGeminiExtraction(
         }
       }
       if (result.results.length === 0) {
-        return { state: 'completed', candidates: 0 }
+        return { state: 'completed', candidates: eligible.length }
       }
       if (!await storeGeminiUrlBatchResults(env, result, now)) {
         await reschedule(env, eligible, nowIso, leaseToken, 'result_persistence_failed', MAX_ATTEMPTS)

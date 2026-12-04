@@ -90,12 +90,13 @@ export default {
       return
     }
     if (controller.cron === '0 1 * * *') {
-      const firstBatch = await runScheduledGeminiExtraction(env)
-      // A second seven-candidate batch is allowed only after a full first batch.
-      // Seven leaves room for a separate triage inference inside the shared daily budget.
-      if (firstBatch.state === 'completed' && firstBatch.candidates === 7) {
-        await runScheduledGeminiExtraction(env)
-      }
+      // Process the full due queue in provider-sized batches. Stop only when there
+      // is no due work or a provider returns a non-completed result; provider-native
+      // limits, rather than an app-generated daily inference cap, decide availability.
+      let batch: Awaited<ReturnType<typeof runScheduledGeminiExtraction>>
+      do {
+        batch = await runScheduledGeminiExtraction(env)
+      } while (batch.state === 'completed' && batch.candidates > 0)
       return
     }
     await cleanupExpiredTelegramLinkChallenges(env)
