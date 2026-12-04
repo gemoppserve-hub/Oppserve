@@ -220,6 +220,72 @@ async function main() {
     await expectStatus(await handleAdminOperationsRequest(makeRequest('/api/admin/operations/not-a-route'), env, adminAccess), 404, 'unknown operations route')
     await expectStatus(await handleAdminOperationsRequest(makeRequest('/api/admin/operations', { method: 'POST' }), env, adminAccess), 405, 'dashboard rejects POST')
     log('unsupported methods and paths are rejected')
+
+    const connectivityPath = '/api/admin/operations/provider-connectivity'
+    const connectivityRequest = (provider, { access = adminAccess, origin = baseUrl } = {}) =>
+      handleAdminOperationsRequest(makeRequest(connectivityPath, { method: 'POST', body: { provider }, origin }), {
+        ...env, GEMINI_API_KEY: 'synthetic-gemini-key', GEMINI_URL_CONTEXT_MODEL: 'gemini-test-model', OPENROUTER_API_KEY: 'synthetic-openrouter-key',
+      }, access)
+    await expectStatus(await connectivityRequest('gemini', { access: null }), 401, 'anonymous provider check')
+    await expectStatus(await connectivityRequest('gemini', { access: editorAccess }), 403, 'editor provider check')
+    await expectStatus(await connectivityRequest('gemini', { origin: 'https://other.test' }), 400, 'cross-origin provider check')
+    const { checkProviderConnectivity } = await vite.ssrLoadModule('/worker/ingestion/provider-connectivity.ts')
+    const unconfigured = await checkProviderConnectivity('gemini', {})
+    assert.equal(unconfigured.state, 'not_configured')
+    assert.equal(unconfigured.configuration, 'missing_key')
+
+    const originalFetch = globalThis.fetch
+    let captured = null
+    try {
+      globalThis.fetch = async (input, init) => {
+        captured = { url: String(input), init, body: JSON.parse(String(init?.body ?? '{}')) }
+        return Response.json({ candidates: [{ content: { parts: [{ text: 'OPPSERVE_CONNECTIVITY_OK' }] } }] })
+      }
+      const geminiCheck = await expectStatus(await connectivityRequest('gemini'), 200, 'Gemini connectivity response')
+      assert.equal(geminiCheck.result.state, 'success')
+      assert.equal(geminiCheck.result.configuration, 'ready')
+      assert.equal(captured.url, 'https://generativelanguage.googleapis.com/v1beta/models/gemini-test-model:generateContent')
+      assert.equal(captured.body.contents[0].parts[0].text, 'Reply with exactly this text and nothing else: OPPSERVE_CONNECTIVITY_OK')
+      assert.equal(captured.body.generationConfig.maxOutputTokens, 16)
+
+      captured = null
+      globalThis.fetch = async (input, init) => {
+        captured = { url: String(input), init, body: JSON.parse(String(init?.body ?? '{}')) }
+        return Response.json({ choices: [{ message: { content: 'OPPSERVE_CONNECTIVITY_OK' } }] })
+      }
+      const openRouterSuccess = await expectStatus(await connectivityRequest('openrouter'), 200, 'OpenRouter connectivity success')
+      assert.equal(openRouterSuccess.result.state, 'success')
+      assert.equal(openRouterSuccess.result.requestedModel, 'openrouter/free')
+      assert.equal(captured.body.model, 'openrouter/free')
+      assert.equal(captured.body.max_tokens, 16)
+
+      captured = null
+      globalThis.fetch = async (input, init) => {
+        captured = { url: String(input), init, body: JSON.parse(String(init?.body ?? '{}')) }
+        return new Response('rate limited', { status: 429 })
+      }
+      const openRouterCheck = await expectStatus(await connectivityRequest('openrouter'), 200, 'OpenRouter connectivity response')
+      assert.equal(openRouterCheck.result.state, 'quota_or_rate_limit')
+      assert.equal(openRouterCheck.result.httpStatus, 429)
+      assert.equal(captured.url, 'https://openrouter.ai/api/v1/chat/completions')
+      assert.equal(captured.body.model, 'openrouter/free')
+      assert.equal(captured.body.messages[0].content, 'Reply with exactly this text and nothing else: OPPSERVE_CONNECTIVITY_OK')
+      assert.equal(captured.body.max_tokens, 16)
+      assert.doesNotMatch(JSON.stringify(captured.body), /candidate|source|catalogue|preference|staff/i)
+
+      globalThis.fetch = async () => new Response('not-json', { status: 200 })
+      const invalid = await checkProviderConnectivity('gemini', { GEMINI_API_KEY: 'synthetic-key', GEMINI_URL_CONTEXT_MODEL: 'gemini-test-model' })
+      assert.equal(invalid.state, 'invalid_response')
+      globalThis.fetch = async () => new Response('denied', { status: 403 })
+      const denied = await checkProviderConnectivity('gemini', { GEMINI_API_KEY: 'synthetic-key', GEMINI_URL_CONTEXT_MODEL: 'gemini-test-model' })
+      assert.equal(denied.state, 'authentication_failure')
+      globalThis.fetch = async () => { throw new Error('synthetic network failure') }
+      const disconnected = await checkProviderConnectivity('openrouter', { OPENROUTER_API_KEY: 'synthetic-key' })
+      assert.equal(disconnected.state, 'connection_failure')
+      log('provider connectivity route authorization, fixed prompts, openrouter/free pin, and safe status mapping passed with mocked fetch only')
+    } finally {
+      globalThis.fetch = originalFetch
+    }
   } finally {
     if (vite) await vite.close()
     if (platform) await platform.dispose()

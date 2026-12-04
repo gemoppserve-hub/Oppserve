@@ -701,3 +701,8 @@
 
 .staff-provider-status p { color: var(--text-secondary, #586b62); }
 .staff-provider-status small { color: var(--muted, #62756e); }
+.staff-provider-check { display: grid !important; justify-content: start !important; gap: 0.45rem !important; }
+.staff-provider-check button { justify-self: start; padding: 0.45rem 0.7rem; border: 1px solid var(--border, #d8ded5); border-radius: 8px; background: var(--surface, #fffefa); color: var(--text-secondary, #586b62); font: inherit; font-size: 0.78rem; cursor: pointer; }
+.staff-provider-check button:disabled { opacity: 0.65; cursor: wait; }
+.staff-provider-check-result.success { color: #4d7654; }
+.staff-provider-check-result.warning { color: #9a614f; }

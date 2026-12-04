@@ -302,6 +302,14 @@ type AiProviderStatus = {
   limitState: 'provider_reported_rate_limit' | 'provider_reported_unavailable' | 'no_provider_limit_response_recorded'
   lastObserved: null | { outcome: string; statusCode: number | null; providerStatus: string | null; quotaMetric: string | null; quotaId: string | null; retryAfterSeconds: number | null; model: string; at: string; inputTokens: number | null; outputTokens: number | null; totalTokens: number | null }
 }
+type ProviderConnectivityResult = {
+  provider: 'gemini' | 'openrouter'
+  state: 'not_configured' | 'connection_failure' | 'authentication_failure' | 'quota_or_rate_limit' | 'model_or_request_failure' | 'invalid_response' | 'success'
+  configuration: 'ready' | 'missing_key' | 'missing_model' | 'invalid_model'
+  requestedModel: string | null
+  httpStatus: number | null
+  checkedAt: string
+}
 type OperationsData = {
   asOf: string
   windowStartUtc: string
@@ -446,6 +454,8 @@ export default function StaffConsole() {
   const [errorHeading, setErrorHeading] = useState('Could not load the staff workspace')
   const [notice, setNotice] = useState('')
   const [busy, setBusy] = useState('')
+  const [connectivityResults, setConnectivityResults] = useState<Partial<Record<'gemini' | 'openrouter', ProviderConnectivityResult>>>({})
+  const [connectivityError, setConnectivityError] = useState('')
   const [newProviderSubject, setNewProviderSubject] = useState('')
   const [newRole, setNewRole] = useState<StaffRole>('editor')
   const [duplicateTargets, setDuplicateTargets] = useState<Record<string, string>>({})
@@ -895,6 +905,20 @@ export default function StaffConsole() {
       await load()
     } catch (reason) { setError(describeError(reason)) }
     finally { setBusy('') }
+  }
+
+  async function checkProvider(provider: 'gemini' | 'openrouter') {
+    setBusy(`provider-check:${provider}`)
+    setConnectivityError('')
+    setConnectivityResults(current => ({ ...current, [provider]: undefined }))
+    try {
+      const response = await api<{ result: ProviderConnectivityResult }>('/api/admin/operations/provider-connectivity', {
+        method: 'POST', body: JSON.stringify({ provider }),
+      })
+      setConnectivityResults(current => ({ ...current, [provider]: response.result }))
+    } catch (reason) {
+      setConnectivityError(reason instanceof Error ? reason.message.replaceAll('_', ' ') : 'Provider check failed')
+    } finally { setBusy('') }
   }
 
   async function extractCandidate(candidate: Candidate) {
@@ -1389,7 +1413,17 @@ export default function StaffConsole() {
                   {label === 'OpenRouter' && account && <small>{account.state === 'reported'
                     ? `Key spend status: usage $${account.usageUsd ?? '—'} · remaining $${account.remainingUsd ?? '—'}${account.freeTierKey === null || account.freeTierKey === undefined ? '' : account.freeTierKey ? ' · free-tier key' : ' · paid-tier key'}`
                     : account.state === 'not_configured' ? 'OpenRouter key is not configured.' : `OpenRouter account status unavailable${account.httpStatus ? ` (HTTP ${account.httpStatus})` : ''}.`}</small>}
+                  {label === 'Google Gemini' && <div className="staff-provider-check">
+                    <button type="button" onClick={() => void checkProvider('gemini')} disabled={Boolean(busy)}>{busy === 'provider-check:gemini' ? 'Checking…' : 'Check Gemini connectivity'}</button>
+                    {connectivityResults.gemini && <ProviderCheckResult result={connectivityResults.gemini} />}
+                  </div>}
+                  {label === 'OpenRouter' && <div className="staff-provider-check">
+                    <button type="button" onClick={() => void checkProvider('openrouter')} disabled={Boolean(busy)}>{busy === 'provider-check:openrouter' ? 'Checking…' : 'Check OpenRouter connectivity'}</button>
+                    {connectivityResults.openrouter && <ProviderCheckResult result={connectivityResults.openrouter} />}
+                  </div>}
                 </article>})}
+                {connectivityError && <p className="staff-inline-error" role="status">{connectivityError}</p>}
+                <p className="staff-ops-caveat">Each check sends one tiny fixed prompt directly to that provider. It uses no candidate, source, catalogue, preference, or staff identity data. A marker match confirms connectivity only; it does not validate extraction or publishing.</p>
                 <p className="staff-ops-caveat">Each provider is reported separately. Gemini quota is shown only after Gemini returns quota details. Workers AI neurons are not estimated here; check Cloudflare for its account allocation and current consumption.</p>
               </section>
               </div>
@@ -1480,4 +1514,28 @@ function ResourceMeter({ label, item, note }: { label: string; item: ResourceUse
 
 function FeatureStatus({ label, enabled, detail }: { label: string; enabled: boolean; detail?: string }) {
   return <div className="staff-feature-status"><div><b>{label}</b>{detail && <small>{detail}</small>}</div><span className={enabled ? 'enabled' : 'disabled'}><i />{enabled ? 'On' : 'Off'}</span></div>
+}
+
+function ProviderCheckResult({ result }: { result: ProviderConnectivityResult }) {
+  const stateCopy: Record<ProviderConnectivityResult['state'], string> = {
+    not_configured: 'Not configured',
+    connection_failure: 'Connection failure',
+    authentication_failure: 'Authentication or permission failure',
+    quota_or_rate_limit: 'Provider quota or rate limit',
+    model_or_request_failure: 'Model or request failure',
+    invalid_response: 'Invalid response; marker did not match',
+    success: 'Success; fixed marker matched',
+  }
+  const configCopy: Record<ProviderConnectivityResult['configuration'], string> = {
+    ready: 'Configuration ready',
+    missing_key: 'API key not configured',
+    missing_model: 'Model not configured',
+    invalid_model: 'Configured model name is invalid',
+  }
+  return <small className={`staff-provider-check-result ${result.state === 'success' ? 'success' : result.state === 'not_configured' ? '' : 'warning'}`} role="status">
+    Connectivity: {stateCopy[result.state]} · {configCopy[result.configuration]}
+    {result.requestedModel ? ` · model ${result.requestedModel}` : ''}
+    {result.httpStatus ? ` · HTTP ${result.httpStatus}` : ''}
+    {` · ${when(result.checkedAt)}`}
+  </small>
 }

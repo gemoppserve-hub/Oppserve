@@ -1,6 +1,7 @@
 import { configuredStaffIdentityVerifier, type AccessIdentityContext } from './cloudflare-access.js'
 import { authorizeStaffRequest } from './staff-access.js'
 import { isAiExtractionProviderConfigured } from '../ingestion/ai-provider-config.js'
+import { checkProviderConnectivity } from '../ingestion/provider-connectivity.js'
 import { z } from 'zod'
 import type { Ai } from '@cloudflare/workers-types'
 
@@ -137,6 +138,19 @@ export async function handleAdminOperationsRequest(
   access: AccessIdentityContext | undefined,
 ): Promise<Response> {
   const url = new URL(request.url)
+  if (url.pathname === '/api/admin/operations/provider-connectivity') {
+    if (request.method !== 'POST') return json({ error: 'method_not_allowed' }, 405)
+    if (!sameOrigin(request)) return json({ error: 'invalid_request' }, 400)
+    const auth = await authorizeStaffRequest(request, env, configuredStaffIdentityVerifier(access, env), 'operations.control')
+    if (!auth.ok) {
+      const status = auth.reason === 'unauthenticated' ? 401 : auth.reason === 'forbidden' ? 403 : 503
+      return json({ error: auth.reason === 'unauthenticated' ? 'authentication_required' : auth.reason }, status)
+    }
+    const payload = await readJson(request)
+    const parsed = z.object({ provider: z.enum(['gemini', 'openrouter']) }).strict().safeParse(payload)
+    if (!parsed.success) return json({ error: 'invalid_request' }, 400)
+    return json({ result: await checkProviderConnectivity(parsed.data.provider, env) })
+  }
   const featureKey = url.pathname === '/api/admin/operations/source-collection' ? 'source_collection'
     : url.pathname === '/api/admin/operations/telegram-linking' ? 'telegram_linking'
       : url.pathname === '/api/admin/operations/telegram-delivery' ? 'telegram_delivery'
