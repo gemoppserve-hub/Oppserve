@@ -8,13 +8,13 @@ export interface ScheduledGeminiExtractionEnv extends GeminiUrlBatchEnv { GEMINI
 
 export type ScheduledGeminiExtractionResult =
   | { state: 'disabled' | 'unavailable' | 'idle' }
-  | { state: 'completed'; candidates: number; usageUnits: number; autoPublished?: number; staffReview?: number; suppressed?: number }
+  | { state: 'completed'; candidates: number; autoPublished?: number; staffReview?: number; suppressed?: number }
   | { state: 'deferred'; candidates: number; reason: string }
   | { state: 'retry_scheduled' | 'failed'; candidates: number; reason: string }
 
 const MAX_QUEUED_PER_SWEEP = 50
 const MAX_ACTIVE_QUEUE = 100
-// Seven candidates leave room for the separate triage inference while keeping two full daily batches below the app ceiling.
+// Keep the extraction and triage requests within each provider's request-size and Worker-time limits.
 const MAX_ITEMS_PER_BATCH = 7
 const MAX_ATTEMPTS = 3
 const LEASE_MINUTES = 5
@@ -28,7 +28,6 @@ export async function runScheduledGeminiExtraction(
     !env.GEMINI_API_KEY || !env.GEMINI_URL_CONTEXT_MODEL) return { state: 'disabled' }
   if (!env.CATALOGUE_DB || !Number.isFinite(now.getTime())) return { state: 'unavailable' }
   const nowIso = now.toISOString().replace(/\.\d{3}Z$/, 'Z')
-  const nextDay = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1, 0, 15)).toISOString().replace(/\.\d{3}Z$/, 'Z')
   const leaseToken = crypto.randomUUID()
   const leaseUntil = new Date(now.getTime() + LEASE_MINUTES * 60_000).toISOString().replace(/\.\d{3}Z$/, 'Z')
 
@@ -78,7 +77,7 @@ export async function runScheduledGeminiExtraction(
     if (pendingResults.length) {
       const triage = await triageGeminiResults(env, pendingResults, now)
       if (triage.state === 'completed') return {
-        state: 'completed', candidates: pendingResults.length, usageUnits: triage.usageUnits,
+        state: 'completed', candidates: pendingResults.length,
         autoPublished: triage.autoPublished, staffReview: triage.staffReview, suppressed: triage.suppressed,
       }
       return { state: 'deferred', candidates: pendingResults.length, reason: `triage_${triage.reason}` }
@@ -207,7 +206,7 @@ export async function runScheduledGeminiExtraction(
         }
       }
       if (result.results.length === 0) {
-        return { state: 'completed', candidates: 0, usageUnits: 0 }
+        return { state: 'completed', candidates: 0 }
       }
       if (!await storeGeminiUrlBatchResults(env, result, now)) {
         await reschedule(env, eligible, nowIso, leaseToken, 'result_persistence_failed', MAX_ATTEMPTS)
@@ -216,7 +215,7 @@ export async function runScheduledGeminiExtraction(
       const triage = await triageGeminiResults(env, result.results, now)
       if (triage.state === 'completed') {
         return {
-          state: 'completed', candidates: result.results.length, usageUnits: result.usageUnits + triage.usageUnits,
+          state: 'completed', candidates: result.results.length,
           autoPublished: triage.autoPublished, staffReview: triage.staffReview, suppressed: triage.suppressed,
         }
       }
@@ -227,8 +226,8 @@ export async function runScheduledGeminiExtraction(
         UPDATE source_candidate_ai_jobs SET state = 'queued', next_attempt_at = ?, lease_token = NULL,
           lease_expires_at = NULL, attempt_count = MAX(0, attempt_count - 1), last_error = ?, updated_at = ?
         WHERE lease_token = ?
-      `).bind(nextDay, result.reason ?? 'budget_cooldown', nowIso, leaseToken).run()
-      return { state: 'deferred', candidates: eligible.length, reason: result.reason ?? 'budget_cooldown' }
+      `).bind(new Date(now.getTime() + 5 * 60_000).toISOString().replace(/\.\d{3}Z$/, 'Z'), result.reason ?? 'provider_deferred', nowIso, leaseToken).run()
+      return { state: 'deferred', candidates: eligible.length, reason: result.reason ?? 'provider_deferred' }
     }
     await reschedule(env, eligible, nowIso, leaseToken, result.error, MAX_ATTEMPTS)
     const failed = await env.CATALOGUE_DB.prepare(`

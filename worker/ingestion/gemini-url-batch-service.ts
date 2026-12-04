@@ -3,7 +3,7 @@ import { loadTrustedSourcePolicy } from './source-policy-store.js'
 import { fetchApprovedSourcePage } from './safe-fetch.js'
 import { extractAnnouncementText } from './announcement-text.js'
 import { GeminiResponseError, GeminiUrlContextAdapter, GeminiUrlContextError, OpenRouterFreeUrlAdapter, OpenRouterInferenceError, quotaDiagnosticCode, type UrlInferenceItem } from './batch-url-inference.js'
-import { releaseInferenceReservation, reserveInferenceBudget, settleInferenceReservation } from './inference-budget-store.js'
+import { recordAiProviderUsage } from './provider-usage.js'
 
 export interface GeminiUrlBatchEnv {
   CATALOGUE_DB?: D1Database
@@ -12,12 +12,10 @@ export interface GeminiUrlBatchEnv {
   GEMINI_API_KEY?: string
   GEMINI_URL_CONTEXT_MODEL?: string
   OPENROUTER_API_KEY?: string
-  INFERENCE_DAILY_BUDGET_UNITS?: string
-  INFERENCE_PROVIDER_HARD_LIMIT_UNITS?: string
 }
 
 export type GeminiUrlBatchResult =
-  | { ok: true; provider: string; model: string; usageUnits: number; results: Awaited<ReturnType<GeminiUrlContextAdapter['extract']>>['results']; skippedCandidates?: Array<{ candidateId: string; reason: string }>; deferredCandidates?: string[] }
+  | { ok: true; provider: string; model: string; reportedTokens: number | null; results: Awaited<ReturnType<GeminiUrlContextAdapter['extract']>>['results']; skippedCandidates?: Array<{ candidateId: string; reason: string }>; deferredCandidates?: string[] }
   | { ok: false; status: number; error: string; state?: 'deferred'; reason?: string }
 
 export async function claimManualGeminiBatch(
@@ -41,7 +39,6 @@ export async function claimManualGeminiBatch(
         attempt_count = CASE WHEN state = 'failed' THEN 1 ELSE attempt_count + 1 END, updated_at = ?
       WHERE candidate_id = ? AND (
         -- An explicit staff request may retry a queued item before automatic backoff expires.
-        -- The inference budget reservation still gates every provider call below.
         state = 'queued'
         OR (state = 'failed' AND last_error != 'item_url_outside_reviewed_paths')
       )
@@ -77,10 +74,6 @@ export async function releaseManualGeminiBatch(
   `).bind(Number(Boolean(cooldownUntil)), retryAt, Number(Boolean(cooldownUntil)), error.slice(0, 80), at, leaseToken).run()
 }
 
-function readUnits(value: string | undefined, fallback: number): number {
-  return value !== undefined && /^\d+$/.test(value) ? Number(value) : fallback
-}
-
 /** Runs one provider call for an explicit or scheduled candidate batch. Source text is transient. */
 export async function runGeminiUrlBatch(
   env: GeminiUrlBatchEnv,
@@ -94,7 +87,6 @@ export async function runGeminiUrlBatch(
   if (!candidateIds.length || candidateIds.length > 10 || new Set(candidateIds).size !== candidateIds.length ||
     candidateIds.some(id => !/^candidate-[a-f0-9]{64}$/.test(id))) return { ok: false, status: 400, error: 'invalid_request' }
 
-  let reservedInferenceId: string | null = null
   try {
     const placeholders = candidateIds.map(() => '?').join(',')
     const [control, rows] = await Promise.all([
@@ -118,10 +110,6 @@ export async function runGeminiUrlBatch(
     if (rowsById.size !== candidateIds.length) return { ok: false, status: 409, error: 'candidate_not_reviewable' }
 
     const provider = new GeminiUrlContextAdapter(env.GEMINI_API_KEY, env.GEMINI_URL_CONTEXT_MODEL)
-    const config = {
-      dailyBudgetUnits: readUnits(env.INFERENCE_DAILY_BUDGET_UNITS, 8_500),
-      providerHardLimitUnits: readUnits(env.INFERENCE_PROVIDER_HARD_LIMIT_UNITS, 10_000),
-    }
     const fetched: Array<{ candidateId: string; item: UrlInferenceItem } | { candidateId: string; reason: string }> = await Promise.all(candidateIds.map(async candidateId => {
       const row = rowsById.get(candidateId)!
       try {
@@ -165,29 +153,22 @@ export async function runGeminiUrlBatch(
     const skippedCandidates = fetched.flatMap(result => 'reason' in result ? [{ candidateId: result.candidateId, reason: result.reason }] : [])
     if (!await markCandidatesUnavailable(env, skippedCandidates, now)) return { ok: false, status: 503, error: 'candidate_status_persistence_failed' }
     if (!items.length) {
-      return { ok: true, provider: 'none', model: 'none', usageUnits: 0, results: [], skippedCandidates }
+      return { ok: true, provider: 'none', model: 'none', reportedTokens: 0, results: [], skippedCandidates }
     }
 
-    let inferenceItems = items
-    let estimate = provider.estimateMaximumUnits(inferenceItems)
-    let reservation = await reserveInferenceBudget(env, { config, estimatedUnits: estimate, administratorEnabled: true, now })
-    while (!reservation.ok && reservation.reason === 'budget_cooldown' && inferenceItems.length > 1) {
-      inferenceItems = inferenceItems.slice(0, Math.floor(inferenceItems.length / 2))
-      estimate = provider.estimateMaximumUnits(inferenceItems)
-      reservation = await reserveInferenceBudget(env, { config, estimatedUnits: estimate, administratorEnabled: true, now })
-    }
-    if (!reservation.ok) return { ok: false, status: 200, error: 'inference_deferred', state: 'deferred', reason: reservation.reason }
-    reservedInferenceId = reservation.reservationId
-    const deferredCandidates = items.slice(inferenceItems.length).map(item => item.candidateId)
+    const inferenceItems = items
     let result: Awaited<ReturnType<typeof provider.extract>>
     try { result = await provider.extract(inferenceItems) }
     catch (error) {
-      const settled = await settleInferenceReservation(env, { reservationId: reservation.reservationId, actualUnits: estimate })
-      if (settled) reservedInferenceId = null
+      await recordAiProviderUsage(env, error instanceof GeminiUrlContextError ? {
+        providerId: 'gemini', task: 'url_extraction', modelId: env.GEMINI_URL_CONTEXT_MODEL!,
+        outcome: error.status === 429 ? 'rate_limited' : error.status === 503 ? 'unavailable' : 'failed', statusCode: error.status,
+        providerStatus: error.providerStatus, quotaMetric: error.quotaMetric, quotaId: error.quotaId, retryAfterSeconds: error.retryAfterSeconds, observedAt: now,
+      } : { providerId: 'gemini', task: 'url_extraction', modelId: env.GEMINI_URL_CONTEXT_MODEL!, outcome: 'failed', observedAt: now })
       const shouldUseOpenRouter = error instanceof GeminiResponseError || (error instanceof GeminiUrlContextError &&
         (error.status === 429 || [500, 502, 503, 504].includes(error.status) || error.providerStatus === 'unavailable' ||
           (error.status === 400 && error.providerStatus === 'failed_precondition')))
-      if (settled && shouldUseOpenRouter) {
+      if (shouldUseOpenRouter) {
         if (!env.OPENROUTER_API_KEY) {
           const reason = error instanceof GeminiUrlContextError
             ? error.status === 429 ? quotaDiagnosticCode(error) : `provider_unavailable_http_${error.status}`
@@ -195,16 +176,12 @@ export async function runGeminiUrlBatch(
           return { ok: false, status: 200, error: 'inference_deferred', state: 'deferred', reason }
         }
         const fallback = new OpenRouterFreeUrlAdapter(env.OPENROUTER_API_KEY)
-        const fallbackEstimate = fallback.estimateMaximumUnits(inferenceItems)
-        const fallbackReservation = await reserveInferenceBudget(env, { config, estimatedUnits: fallbackEstimate, administratorEnabled: true, now })
-        if (!fallbackReservation.ok) {
-          return { ok: false, status: 200, error: 'inference_deferred', state: 'deferred', reason: `openrouter_fallback_budget_${fallbackReservation.reason}` }
-        }
         let fallbackResult: Awaited<ReturnType<typeof fallback.extract>>
         try { fallbackResult = await fallback.extract(inferenceItems) }
         catch (fallbackError) {
-          const fallbackSettled = await settleInferenceReservation(env, { reservationId: fallbackReservation.reservationId, actualUnits: fallbackEstimate, now })
-          if (!fallbackSettled) return { ok: false, status: 503, error: 'usage_settlement_failed' }
+          const status = fallbackError instanceof OpenRouterInferenceError ? fallbackError.status : null
+          await recordAiProviderUsage(env, { providerId: 'openrouter', task: 'url_extraction', modelId: 'openrouter/free',
+            outcome: status === 429 ? 'rate_limited' : status === 503 || status === null ? 'unavailable' : 'failed', statusCode: status, observedAt: now })
           if (fallbackError instanceof OpenRouterInferenceError && fallbackError.status === 429) {
             return { ok: false, status: 200, error: 'inference_deferred', state: 'deferred', reason: 'openrouter_free_rate_limit' }
           }
@@ -213,31 +190,27 @@ export async function runGeminiUrlBatch(
             : 'openrouter_fallback_response_invalid'
           return { ok: false, status: 502, error: fallbackCode }
         }
-        if (!await settleInferenceReservation(env, { reservationId: fallbackReservation.reservationId, actualUnits: fallbackResult.usageUnits, now })) {
-          return { ok: false, status: 503, error: 'usage_settlement_failed' }
-        }
+        await recordAiProviderUsage(env, { providerId: 'openrouter', task: 'url_extraction', modelId: fallbackResult.model ?? fallback.model,
+          outcome: 'succeeded', observedAt: now, ...fallbackResult.reportedUsage })
         return {
           ok: true,
           provider: fallback.providerId,
           model: fallbackResult.model ?? fallback.model,
-          usageUnits: estimate + fallbackResult.usageUnits,
+          reportedTokens: fallbackResult.reportedTokens,
           results: fallbackResult.results,
           skippedCandidates,
-          deferredCandidates,
+          deferredCandidates: [],
         }
       }
       const providerError = error instanceof GeminiUrlContextError
         ? error.status === 429 ? quotaDiagnosticCode(error) : `provider_http_${error.status}_${error.providerStatus ?? 'unknown'}`
         : 'provider_response_invalid'
-      return { ok: false, status: settled ? 502 : 503, error: settled ? providerError : 'usage_settlement_failed' }
+      return { ok: false, status: error instanceof GeminiUrlContextError ? error.status : 502, error: providerError }
     }
-    if (!await settleInferenceReservation(env, { reservationId: reservation.reservationId, actualUnits: result.usageUnits })) {
-      return { ok: false, status: 503, error: 'usage_settlement_failed' }
-    }
-    reservedInferenceId = null
-    return { ok: true, provider: provider.providerId, model: env.GEMINI_URL_CONTEXT_MODEL, usageUnits: result.usageUnits, results: result.results, skippedCandidates, deferredCandidates }
+    await recordAiProviderUsage(env, { providerId: 'gemini', task: 'url_extraction', modelId: env.GEMINI_URL_CONTEXT_MODEL,
+      outcome: 'succeeded', observedAt: now, ...result.reportedUsage })
+    return { ok: true, provider: provider.providerId, model: env.GEMINI_URL_CONTEXT_MODEL, reportedTokens: result.reportedTokens, results: result.results, skippedCandidates, deferredCandidates: [] }
   } catch (error) {
-    if (reservedInferenceId) await releaseInferenceReservation(env, reservedInferenceId)
     const reason = error instanceof Error ? error.message : ''
     if (reason === 'candidate_url_not_approved') return { ok: false, status: 409, error: reason }
     if (reason === 'candidate_source_policy_unavailable') return { ok: false, status: 409, error: reason }
@@ -280,7 +253,7 @@ export async function storeGeminiUrlBatchResults(
         state = 'ready_for_review', provider_id = excluded.provider_id, model_id = excluded.model_id,
         result_json = excluded.result_json, usage_units = excluded.usage_units,
         lease_token = NULL, lease_expires_at = NULL, last_error = NULL, updated_at = excluded.updated_at
-    `).bind(item.candidateId, result.provider, result.model, JSON.stringify(item), result.usageUnits, at, at, at))
+    `).bind(item.candidateId, result.provider, result.model, JSON.stringify(item), result.reportedTokens, at, at, at))
     const outcomes = await env.CATALOGUE_DB.batch(statements)
     return outcomes.every(outcome => outcome.success)
   } catch { return false }

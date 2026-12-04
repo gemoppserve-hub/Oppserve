@@ -112,7 +112,32 @@ function sameOrigin(request: Request): boolean {
   return request.headers.get('origin') === new URL(request.url).origin
 }
 
-/** Admin-only aggregate service status. These are project meters, not provider account metrics. */
+async function readOpenRouterKeyStatus(apiKey: string | undefined): Promise<Record<string, unknown>> {
+  if (!apiKey || apiKey.length < 10) return { state: 'not_configured' }
+  try {
+    const response = await fetch('https://openrouter.ai/api/v1/key', {
+      headers: { Authorization: `Bearer ${apiKey}` },
+      signal: AbortSignal.timeout(5_000),
+    })
+    if (!response.ok) return { state: 'status_unavailable', httpStatus: response.status }
+    const payload = await response.json() as { data?: Record<string, unknown> }
+    const data = payload.data
+    if (!data || typeof data !== 'object') return { state: 'status_unavailable', reason: 'invalid_provider_response' }
+    const numberOrNull = (value: unknown) => typeof value === 'number' && Number.isFinite(value) ? value : null
+    return {
+      state: 'reported',
+      usageUsd: numberOrNull(data.usage),
+      limitUsd: numberOrNull(data.limit),
+      remainingUsd: numberOrNull(data.limit_remaining),
+      resetsAt: typeof data.limit_reset === 'string' ? data.limit_reset : null,
+      freeTierKey: typeof data.is_free_tier === 'boolean' ? data.is_free_tier : null,
+    }
+  } catch {
+    return { state: 'status_unavailable' }
+  }
+}
+
+/** Admin-only service status. Provider usage and limits are reported separately. */
 export async function handleAdminOperationsRequest(
   request: Request,
   env: OperationsRouteEnv,
@@ -197,7 +222,7 @@ export async function handleAdminOperationsRequest(
 
   try {
     const activitySince = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000).toISOString()
-    const [summaryResult, scanResult, aiResult, runResult, sourcesResult, controlResult, telegramControlResult, deliveryControlResult, aiControlResult, deliveryResult, linkBudgetResult, interestBudgetResult, activityResult] = await env.CATALOGUE_DB.batch([
+    const [summaryResult, scanResult, runResult, sourcesResult, controlResult, telegramControlResult, deliveryControlResult, aiControlResult, deliveryResult, linkBudgetResult, interestBudgetResult, activityResult] = await env.CATALOGUE_DB.batch([
       env.CATALOGUE_DB.prepare(`
         SELECT
           (SELECT COUNT(*) FROM sources WHERE trust_state = 'trusted' AND enabled = 1) AS trusted_enabled_sources,
@@ -213,10 +238,6 @@ export async function handleAdminOperationsRequest(
       env.CATALOGUE_DB.prepare(`
         SELECT daily_budget_scans, used_scans, reserved_scans, updated_at
         FROM source_scan_budget_windows WHERE window_start = ? LIMIT 1
-      `).bind(today),
-      env.CATALOGUE_DB.prepare(`
-        SELECT daily_budget_units, used_units, reserved_units, updated_at
-        FROM resource_budget_windows WHERE window_start = ? LIMIT 1
       `).bind(today),
       env.CATALOGUE_DB.prepare(`
         SELECT COUNT(*) AS total,
@@ -303,12 +324,6 @@ export async function handleAdminOperationsRequest(
       reserved_scans: number
       updated_at: string
     } | undefined
-    const ai = aiResult.results?.[0] as {
-      daily_budget_units: number
-      used_units: number
-      reserved_units: number
-      updated_at: string
-    } | undefined
     const runs = runResult.results?.[0] as {
       total: number
       succeeded: number | null
@@ -343,6 +358,47 @@ export async function handleAdminOperationsRequest(
     } | undefined
     if (!summary || !runs || !activity) return json({ error: 'database_error' }, 500)
 
+    const [providerEventsResult, openRouterStatus] = await Promise.all([
+      env.CATALOGUE_DB.prepare(`
+        SELECT provider_id, outcome, status_code, provider_status, quota_metric, quota_id,
+          retry_after_seconds, model_id, observed_at, input_tokens, output_tokens, total_tokens,
+          (SELECT COUNT(*) FROM ai_provider_usage_events e2 WHERE e2.provider_id = e.provider_id AND e2.observed_at >= ?) AS requests_today,
+          (SELECT SUM(total_tokens) FROM ai_provider_usage_events e2 WHERE e2.provider_id = e.provider_id AND e2.observed_at >= ?) AS tokens_today,
+          (SELECT COUNT(*) FROM ai_provider_usage_events e2 WHERE e2.provider_id = e.provider_id AND e2.outcome = 'rate_limited' AND e2.observed_at >= ?) AS rate_limits_today,
+          (SELECT observed_at FROM ai_provider_usage_events e2 WHERE e2.provider_id = e.provider_id AND e2.outcome = 'rate_limited' ORDER BY observed_at DESC LIMIT 1) AS latest_rate_limit_at,
+          (SELECT status_code FROM ai_provider_usage_events e2 WHERE e2.provider_id = e.provider_id AND e2.outcome = 'rate_limited' ORDER BY observed_at DESC LIMIT 1) AS latest_rate_limit_status,
+          (SELECT quota_metric FROM ai_provider_usage_events e2 WHERE e2.provider_id = e.provider_id AND e2.outcome = 'rate_limited' ORDER BY observed_at DESC LIMIT 1) AS latest_rate_limit_metric,
+          (SELECT quota_id FROM ai_provider_usage_events e2 WHERE e2.provider_id = e.provider_id AND e2.outcome = 'rate_limited' ORDER BY observed_at DESC LIMIT 1) AS latest_rate_limit_id,
+          (SELECT retry_after_seconds FROM ai_provider_usage_events e2 WHERE e2.provider_id = e.provider_id AND e2.outcome = 'rate_limited' ORDER BY observed_at DESC LIMIT 1) AS latest_rate_limit_retry_after
+        FROM ai_provider_usage_events e
+        WHERE event_id = (SELECT event_id FROM ai_provider_usage_events latest WHERE latest.provider_id = e.provider_id ORDER BY observed_at DESC LIMIT 1)
+      `).bind(dayStart, dayStart, dayStart).all(),
+      readOpenRouterKeyStatus(env.OPENROUTER_API_KEY),
+    ])
+    const providerEvents = new Map((providerEventsResult.results ?? []).map(row => [String((row as { provider_id: string }).provider_id), row as Record<string, unknown>]))
+    const providerStatus = (providerId: 'gemini' | 'openrouter' | 'cloudflare_workers_ai', configured: boolean) => {
+      const row = providerEvents.get(providerId)
+      return {
+        configured,
+        requestsToday: Number(row?.requests_today ?? 0),
+        reportedTokensToday: typeof row?.tokens_today === 'number' ? row.tokens_today : null,
+        rateLimitResponsesToday: Number(row?.rate_limits_today ?? 0),
+        lastRateLimit: row?.latest_rate_limit_at ? {
+          at: row.latest_rate_limit_at, statusCode: row.latest_rate_limit_status,
+          quotaMetric: row.latest_rate_limit_metric, quotaId: row.latest_rate_limit_id,
+          retryAfterSeconds: row.latest_rate_limit_retry_after,
+        } : null,
+        lastObserved: row ? {
+          outcome: row.outcome, statusCode: row.status_code, providerStatus: row.provider_status,
+          quotaMetric: row.quota_metric, quotaId: row.quota_id, retryAfterSeconds: row.retry_after_seconds,
+          model: row.model_id, at: row.observed_at,
+          inputTokens: row.input_tokens, outputTokens: row.output_tokens, totalTokens: row.total_tokens,
+        } : null,
+        limitState: row?.outcome === 'rate_limited' ? 'provider_reported_rate_limit'
+          : row?.outcome === 'unavailable' ? 'provider_reported_unavailable'
+            : 'no_provider_limit_response_recorded',
+      }
+    }
     return json({
       asOf: nowIso,
       windowStartUtc: today,
@@ -417,11 +473,11 @@ export async function handleAdminOperationsRequest(
       sharedInterestMarks: usage(interestBudget?.used_marks ?? 0, 0,
         Math.min(sharedInterestBudget, interestBudget?.daily_budget_marks ?? sharedInterestBudget)),
       sharedInterestMarkWindowInitialized: Boolean(interestBudget),
-      inference: ai ? {
-        configured: true,
-        ...usage(ai.used_units, ai.reserved_units, ai.daily_budget_units),
-        updatedAt: ai.updated_at,
-      } : { configured: false },
+      aiProviders: {
+        gemini: providerStatus('gemini', typeof env.GEMINI_API_KEY === 'string' && env.GEMINI_API_KEY.length > 10),
+        openrouter: { ...providerStatus('openrouter', typeof env.OPENROUTER_API_KEY === 'string' && env.OPENROUTER_API_KEY.length > 10), account: openRouterStatus },
+        cloudflareWorkersAi: providerStatus('cloudflare_workers_ai', Boolean(env.AI)),
+      },
       sourceRunsToday: {
         total: runs.total ?? 0,
         succeeded: runs.succeeded ?? 0,

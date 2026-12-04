@@ -16,8 +16,6 @@ export interface EditorialRouteEnv {
   AI_EXTRACTION_ENABLED?: string
   GOOGLE_OAUTH_CLIENT_ID?: string
   STAFF_IDENTITY_HMAC_KEY?: string
-  INFERENCE_DAILY_BUDGET_UNITS?: string
-  INFERENCE_PROVIDER_HARD_LIMIT_UNITS?: string
   GEMINI_URL_CONTEXT_ENABLED?: string
   GEMINI_API_KEY?: string
   GEMINI_URL_CONTEXT_MODEL?: string
@@ -145,9 +143,10 @@ export async function handleEditorialCandidatesRequest(
     const result = await runGeminiUrlBatch(env, ids as string[])
     if (!result.ok) {
       if (result.state === 'deferred') {
-        const tomorrow = new Date()
-        const cooldownUntil = new Date(Date.UTC(tomorrow.getUTCFullYear(), tomorrow.getUTCMonth(), tomorrow.getUTCDate() + 1, 0, 15)).toISOString().replace(/\.\d{3}Z$/, 'Z')
-        await releaseManualGeminiBatch(env, claim.leaseToken, result.reason ?? 'budget_cooldown', new Date(), cooldownUntil)
+        const now = new Date()
+        const reportedDelay = Number(result.reason?.match(/_retry_after_(\d+)s$/)?.[1])
+        const retryAt = new Date(now.getTime() + (Number.isFinite(reportedDelay) && reportedDelay > 0 ? reportedDelay : 5 * 60) * 1_000).toISOString().replace(/\.\d{3}Z$/, 'Z')
+        await releaseManualGeminiBatch(env, claim.leaseToken, result.reason ?? 'provider_deferred', now, retryAt)
         return json({ state: result.state, reason: result.reason, provider: 'gemini-url-context' })
       }
       await releaseManualGeminiBatch(env, claim.leaseToken, result.error)
@@ -162,7 +161,6 @@ export async function handleEditorialCandidatesRequest(
       state: 'ready_for_review',
       provider: result.provider,
       model: result.model,
-      usageUnits: result.usageUnits + (triage.state === 'completed' ? triage.usageUnits : 0),
       triage: triage.state === 'completed'
         ? { state: triage.state, autoPublished: triage.autoPublished, staffReview: triage.staffReview, suppressed: triage.suppressed }
         : { state: triage.state, reason: triage.reason },
@@ -335,21 +333,16 @@ export async function handleEditorialCandidatesRequest(
       if (control?.enabled !== 1) return json({ error: 'ai_paused' }, 409)
       if (!candidate) return json({ error: 'candidate_not_reviewable' }, 409)
       const sourceText = [...new Set([candidate.title, candidate.summary, candidate.excerpt].filter((value): value is string => Boolean(value)).map(value => value.trim()).filter(Boolean))].join('\n\n').slice(0, 20_000)
-      const readUnits = (value: string | undefined, fallback: number) => value !== undefined && /^\d+$/.test(value) ? Number(value) : fallback
       const result = await runReviewExtraction({
         env,
         provider: new WorkersAiExtractionAdapter(env.AI, model),
-        config: {
-          dailyBudgetUnits: readUnits(env.INFERENCE_DAILY_BUDGET_UNITS, 8_500),
-          providerHardLimitUnits: readUnits(env.INFERENCE_PROVIDER_HARD_LIMIT_UNITS, 10_000),
-        },
         administratorEnabled: true,
         sourceId: candidate.source_id,
         sourcePageUrl: candidate.source_page_url,
         observedAt: candidate.observed_at,
         sourceText,
       })
-      return json({ ...result, model })
+      return json({ ...result, providerId: 'cloudflare_workers_ai', modelId: new WorkersAiExtractionAdapter(env.AI, model).modelId, model })
     } catch { return json({ error: 'ai_processing_failed' }, 503) }
   }
 

@@ -3,7 +3,6 @@ import { initialSourceReviewQueue } from '../data/initialSourceReviewQueue'
 import './OperationsPreview.css'
 
 const resources = [
-  { name: 'Workers AI', amount: '1,840 / 8,500 neurons', percent: 22, detail: 'Illustrative app estimate · resets at 00:00 UTC' },
   { name: 'Source checks', amount: '5 / 12 daily scans', percent: 42, detail: 'Illustrative app count · low-priority collection pauses at 70%' },
   { name: 'Worker requests', amount: '12,400 / 80,000 requests', percent: 16, detail: 'Illustrative app estimate · shared account limit is not shown' },
   { name: 'D1 database', amount: '740k / 4.0m rows read', percent: 19, detail: 'Illustrative app estimate · rows written: 8,200 / 80,000' },
@@ -102,7 +101,7 @@ export function OperationsPreview({ onBack }: { onBack: () => void }) {
               <div className="ops-meter" role="img" aria-label={`${resource.name}: illustrative usage ${resource.percent}%`}><span style={{ width: `${resource.percent}%` }} /></div>
               <small>{resource.detail}</small>
             </div>)}</div>
-            <div className="ops-reserve-note"><p>The app pauses optional work before a provider limit. Cloudflare’s own dashboard remains authoritative for account-wide usage.</p></div>
+            <div className="ops-reserve-note"><p>This is a sample of app-owned controls, not AI provider usage. Live provider limits come from provider responses; Cloudflare account neuron usage must be checked in Cloudflare.</p></div>
           </section>
         </details>
 

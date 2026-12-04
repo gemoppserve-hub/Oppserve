@@ -29,7 +29,6 @@ type Candidate = {
   aiExtraction: {
     providerId: string
     modelId: string
-    usageUnits: number
     updatedAt: string
     result: {
       retrievedUrl: string | null
@@ -89,11 +88,9 @@ function discoveryRunFailureLabel(code: string): string {
   if (baseCode === 'provider_quota_exhausted_unspecified') return `Paused: Google Gemini returned a quota limit, but did not identify which quota.${retry ? ` Retry after ${retry} seconds.` : ' Check the project and model usage in Google AI Studio.'}`
   if (baseCode.startsWith('provider_http_')) return `Paused: Google Gemini API returned ${baseCode.replaceAll('_', ' ')}.`
   if (baseCode === 'openrouter_free_rate_limit') return 'Paused: Gemini reached its quota and OpenRouter’s free-model request limit is also reached.'
-  if (baseCode.startsWith('openrouter_fallback_budget_')) return 'Paused by Oppserve’s AI budget before the free fallback request could run.'
   if (baseCode.startsWith('openrouter_fallback_')) return `Paused: the OpenRouter free fallback returned ${baseCode.replaceAll('_', ' ')}.`
   if (code === 'candidate_page_unavailable') return 'Paused before Gemini: an announcement page could not be fetched or read as HTML.'
   if (code === 'daily_scan_limit') return 'Paused by Oppserve: today’s source scan allowance is used.'
-  if (code === 'inference_budget_exceeded' || code === 'inference_daily_budget_exceeded') return 'Paused by Oppserve: today’s AI processing allowance is used.'
   return `Paused: ${baseCode.replaceAll('_', ' ')}`
 }
 type CandidateCursor = { trustRating: number; observedAt: string; candidateId: string }
@@ -112,14 +109,12 @@ type AiExtractionResult = {
   state: 'ready_for_review' | 'deferred' | 'failed'
   model: string
   reason?: string
-  usageUnits?: number
   extraction?: { sourceId: string; sourcePageUrl: string; observedAt: string; evidenceCheck: string; claims: Record<string, { state: string; values: Array<{ text: string; quote: string }> }> }
 }
 type GeminiBatchExtraction = {
   state: 'ready_for_review' | 'deferred' | 'failed'
   provider?: string
   reason?: string
-  usageUnits?: number
   results?: Array<{
     candidateId: string
     retrievedUrl: string | null
@@ -228,7 +223,6 @@ function extractionOutcomeCopy(result: AiExtractionResult): string {
   if (result.state === 'deferred') {
     switch (result.reason) {
       case 'administrator_paused': return 'AI suggestions are paused by an administrator. The candidate is still available for manual review.'
-      case 'budget_cooldown': return 'The daily AI usage limit has been reached. Suggestions can resume after the budget resets.'
       case 'database_unavailable':
       case 'database_error': return 'Usage limits could not be checked, so the AI review was deferred. Try again later.'
       default: return 'The AI review was deferred. The candidate is still available for manual review.'
@@ -236,10 +230,8 @@ function extractionOutcomeCopy(result: AiExtractionResult): string {
   }
 
   switch (result.reason) {
-    case 'budget_configuration_invalid': return 'The AI usage limit is not configured correctly. Ask an administrator to review it.'
     case 'provider_error': return 'The model could not complete this suggestion. The candidate is still available for manual review.'
     case 'invalid_provider_usage':
-    case 'usage_settlement_failed': return 'AI usage could not be safely recorded. Ask an administrator before retrying.'
     case 'invalid_model_output': return 'The model response did not fit the review format. No fields were accepted.'
     default: return 'The suggestion could not be used. The candidate is still available for manual review.'
   }
@@ -301,6 +293,15 @@ type SourceRecord = {
   latestRunAt: string | null
 }
 type ResourceUse = { used: number; reserved: number; total: number; budget: number; percent: number; mode: string; projectedTotal: number; projectedPercent: number; projectedMode: string }
+type AiProviderStatus = {
+  configured: boolean
+  requestsToday: number
+  reportedTokensToday: number | null
+  rateLimitResponsesToday: number
+  lastRateLimit: null | { at: string; statusCode: number | null; quotaMetric: string | null; quotaId: string | null; retryAfterSeconds: number | null }
+  limitState: 'provider_reported_rate_limit' | 'provider_reported_unavailable' | 'no_provider_limit_response_recorded'
+  lastObserved: null | { outcome: string; statusCode: number | null; providerStatus: string | null; quotaMetric: string | null; quotaId: string | null; retryAfterSeconds: number | null; model: string; at: string; inputTokens: number | null; outputTokens: number | null; totalTokens: number | null }
+}
 type OperationsData = {
   asOf: string
   windowStartUtc: string
@@ -338,7 +339,11 @@ type OperationsData = {
   sourceScanWindowInitialized: boolean
   sharedInterestMarks: ResourceUse
   sharedInterestMarkWindowInitialized: boolean
-  inference: ({ configured: false } | (ResourceUse & { configured: true; updatedAt: string }))
+  aiProviders: {
+    gemini: AiProviderStatus
+    openrouter: AiProviderStatus & { account: { state: string; usageUsd?: number | null; limitUsd?: number | null; remainingUsd?: number | null; resetsAt?: string | null; freeTierKey?: boolean | null; httpStatus?: number; reason?: string } }
+    cloudflareWorkersAi: AiProviderStatus
+  }
   sourceRunsToday: { total: number; succeeded: number; blocked: number; failed: number; running: number }
   sources: Array<{
     sourceId: string
@@ -888,7 +893,7 @@ export default function StaffConsole() {
     setBusy('ai-extraction'); setError(''); setNotice('')
     try {
       await api('/api/admin/operations/ai-extraction', { method: 'PUT', body: JSON.stringify({ enabled }) })
-      setNotice(enabled ? 'AI extraction enabled subject to the deployment switch and daily usage budget.' : 'AI extraction paused. Existing candidates remain available for manual review.')
+      setNotice(enabled ? 'AI extraction enabled subject to the deployment switch and provider limits.' : 'AI extraction paused. Existing candidates remain available for manual review.')
       await load()
     } catch (reason) { setError(describeError(reason)) }
     finally { setBusy('') }
@@ -942,7 +947,7 @@ export default function StaffConsole() {
     if (!geminiBatch && !geminiBatchError) return null
     return <section className="staff-ai-suggestions staff-gemini-batch" aria-label="Gemini URL extraction results">
       <h3>URL review suggestions</h3>
-      <p>These suggestions are not verified. Open each source and check every quote and date before creating a draft. Usage: {geminiBatch?.usageUnits ?? 0} budget units.</p>
+      <p>These suggestions are not verified. Open each source and check every quote and date before creating a draft.</p>
       {geminiBatchError && <div className="staff-inline-error" role="status">{geminiBatchError}</div>}
       {geminiBatch?.results?.map(result => {
         const candidate = candidates.find(item => item.candidateId === result.candidateId)
@@ -959,13 +964,13 @@ export default function StaffConsole() {
   function renderExtractionResults(candidateId: string) {
     const matches = Object.entries(extractionResults).filter(([key]) => key.startsWith(`${candidateId}:`))
     if (!matches.length) return null
-    return matches.map(([key, result]) => <details className="staff-ai-suggestions" open key={key}><summary>AI suggestions · not verified · {result.model} · {result.usageUnits ?? 0} budget units</summary>{result.state === 'ready_for_review' && result.extraction ? <><p>Evidence quote check: {result.extraction.evidenceCheck.replaceAll('_', ' ')}</p>{renderExtractionClaims(result.extraction.claims)}</> : <p role="status">{extractionOutcomeCopy(result)}</p>}</details>)
+    return matches.map(([key, result]) => <details className="staff-ai-suggestions" open key={key}><summary>AI suggestions · not verified · {result.model}</summary>{result.state === 'ready_for_review' && result.extraction ? <><p>Evidence quote check: {result.extraction.evidenceCheck.replaceAll('_', ' ')}</p>{renderExtractionClaims(result.extraction.claims)}</> : <p role="status">{extractionOutcomeCopy(result)}</p>}</details>)
   }
 
   function renderStoredGeminiExtraction(candidate: Candidate) {
     const analysis = candidate.aiExtraction
     if (analysis) return <details className="staff-ai-suggestions" open>
-      <summary>AI evidence review · {analysis.providerId} / {analysis.modelId} · {analysis.usageUnits} budget units</summary>
+      <summary>AI evidence review · {analysis.providerId} / {analysis.modelId}</summary>
       <p>{analysis.result.triage
         ? `AI disposition: ${analysis.result.triage.appliedOutcome.replaceAll('_', ' ')} · relevance ${Math.round(analysis.result.triage.relevanceScore * 100)}% · confidence ${Math.round(analysis.result.triage.confidence * 100)}% · ${analysis.result.triage.appliedReason.replaceAll('_', ' ')}.`
         : 'AI triage is pending; this candidate remains in staff review.'} Evidence: {analysis.result.evidenceCheck.replaceAll('_', ' ')}. Event date: {aiDateReviewLabel(analysis.result.dates.eventDate, analysis.result.suggestion.eventDate, 'eventDate')}. Deadline: {aiDateReviewLabel(analysis.result.dates.deadline, analysis.result.suggestion.deadline, 'deadline')}.</p>
@@ -1293,7 +1298,7 @@ export default function StaffConsole() {
 
         {session.role === 'administrator' && activeSection === 'staff-operations' && <section id="staff-operations" className="staff-section staff-operations-section" aria-labelledby="operations-title">
           <div className="staff-section-head"><div><div className="staff-eyebrow">ADMINISTRATION</div><h2 id="operations-title" tabIndex={-1}>Operational overview</h2></div><span className="staff-count">{operations ? `Updated ${when(operations.asOf)}` : loading ? 'Loading…' : 'Unavailable'}</span></div>
-          <p className="staff-section-intro">Start with the queues and services that may need action. Detailed budgets, activity, and source checks are grouped below. Resource figures are app-level estimates; Cloudflare’s dashboard shows account-wide usage.</p>
+          <p className="staff-section-intro">Start with the queues and services that may need action. Detailed service status, activity, and source checks are grouped below.</p>
           {operationsError && <div className="staff-inline-error" role="status">{operationsError}</div>}
           {session?.role === 'administrator' && <section className="staff-manual-run" aria-labelledby="manual-run-title">
             <div className="staff-manual-run-copy">
@@ -1352,16 +1357,43 @@ export default function StaffConsole() {
             </details>
             <div className="staff-ops-secondary">
               <details className="staff-disclosure staff-budget-disclosure">
-                <summary><span>Resource budgets and forecasts</span><span className="staff-disclosure-meta">{Math.max(operations.sourceScans.percent, operations.sharedInterestMarks.percent, operations.telegramLinkSetup.budget.percent, operations.telegramDelivery.budget.percent, ...(operations.inference.configured ? [operations.inference.percent] : []))}% of highest app budget used</span></summary>
+              <summary><span>Resource budgets and forecasts</span><span className="staff-disclosure-meta">App controls only</span></summary>
               <div className="staff-ops-grid">
               <section className="staff-ops-panel" aria-label="Daily application budgets">
-                <div className="staff-ops-panel-title"><div><span className="staff-eyebrow">DAILY APP BUDGETS</span><h3>Usage before provider limits</h3></div><span>{operations.windowStartUtc} UTC</span></div>
+                <div className="staff-ops-panel-title"><div><span className="staff-eyebrow">DAILY APP BUDGETS</span><h3>Source and messaging controls</h3></div><span>{operations.windowStartUtc} UTC</span></div>
                 <ResourceMeter label="Source scans" item={operations.sourceScans} note={`App-owned UTC counter · pauses before scan ${Math.ceil(operations.sourceScans.budget * 0.7)} at 70% · resets at 00:00 UTC`} />
                 <ResourceMeter label="Anonymous shared saves" item={operations.sharedInterestMarks} note={operations.sharedInterestMarkWindowInitialized ? 'Opt-in mark counter · pauses new marks at 70%; removals stay available' : 'No shared mark today · project ceiling is configured'} />
                 <ResourceMeter label="Telegram setup links" item={operations.telegramLinkSetup.budget} note={`${operations.telegramLinkSetup.activeChallenges} of ${operations.telegramLinkSetup.activeChallengeCap} short-lived links active · pauses at 70% · resets ${new Date(operations.telegramLinkSetup.resetsAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })} local time`} />
                 <ResourceMeter label="Telegram messages" item={operations.telegramDelivery.budget} note={operations.telegramDelivery.budgetWindowInitialized ? 'Project message cap · standard sends stop at 70%; deadlines may use reserve to 85%' : 'No message sent today · project ceiling is configured'} />
-                {operations.inference.configured ? <ResourceMeter label="AI inference estimate" item={operations.inference} note="Project estimate from reserved and reported model units; not provider billing." /> : <div className="staff-unconfigured-resource"><b>AI inference</b><span>Budget not configured</span><small>No model usage is being reported to this app.</small></div>}
                 <div className="staff-ops-thresholds"><span>Normal &lt; 50%</span><span>Notice 50%</span><span>Protect 70%</span><span>Cooldown 85%</span><span>Core-only 95%</span></div>
+              </section>
+              <section className="staff-ops-panel" aria-label="Independent AI provider status">
+                <div className="staff-ops-panel-title"><div><span className="staff-eyebrow">PROVIDER REPORTED DATA</span><h3>AI services · independent readings</h3></div></div>
+                {([
+                  ['Google Gemini', operations.aiProviders.gemini],
+                  ['OpenRouter', operations.aiProviders.openrouter],
+                  ['Cloudflare Workers AI', operations.aiProviders.cloudflareWorkersAi],
+                ] as Array<[string, AiProviderStatus]>).map(([label, provider]) => {
+                  const account = 'account' in provider ? (provider as OperationsData['aiProviders']['openrouter']).account : undefined
+                  return <article className="staff-provider-status" key={label}>
+                  <div><b>{label}</b><span>{provider.configured ? 'Configured' : 'Not configured'}</span></div>
+                  <p>{provider.limitState === 'provider_reported_rate_limit'
+                    ? `Most recent provider response was HTTP ${provider.lastObserved?.statusCode ?? 429} rate limit${provider.lastObserved?.retryAfterSeconds ? `; retry after ${provider.lastObserved.retryAfterSeconds}s` : ''}. Recorded ${provider.lastObserved ? when(provider.lastObserved.at) : '—'}; this is not a live quota balance.`
+                    : provider.limitState === 'provider_reported_unavailable'
+                      ? `Most recent provider call was unavailable${provider.lastObserved?.statusCode ? ` (HTTP ${provider.lastObserved.statusCode})` : ''}. Recorded ${provider.lastObserved ? when(provider.lastObserved.at) : '—'}.`
+                      : provider.lastObserved?.outcome === 'succeeded'
+                        ? `Most recent call succeeded at ${when(provider.lastObserved.at)}. No live remaining-quota value was returned.`
+                        : provider.lastObserved?.outcome === 'failed'
+                          ? `Most recent call failed${provider.lastObserved.statusCode ? ` (HTTP ${provider.lastObserved.statusCode})` : ''} at ${when(provider.lastObserved.at)}; Oppserve does not classify this as quota exhaustion.`
+                          : provider.configured ? 'No provider call has been recorded yet; current quota state is unknown.' : 'Provider is not configured.'}</p>
+                  <small>{provider.requestsToday} recorded calls today · {provider.reportedTokensToday === null ? 'token usage not reported' : `${provider.reportedTokensToday.toLocaleString()} provider-reported tokens today`}</small>
+                  {provider.lastRateLimit && <small>Last HTTP {provider.lastRateLimit.statusCode ?? 429} rate-limit response: {when(provider.lastRateLimit.at)}{provider.lastRateLimit.quotaMetric ? ` · ${provider.lastRateLimit.quotaMetric}` : ''}{provider.lastRateLimit.quotaId ? ` · ${provider.lastRateLimit.quotaId}` : ''}{provider.lastRateLimit.retryAfterSeconds ? ` · retry after ${provider.lastRateLimit.retryAfterSeconds}s` : ''} · {provider.rateLimitResponsesToday} today</small>}
+                  {provider.lastObserved?.quotaMetric && <small>Provider quota metric: {provider.lastObserved.quotaMetric}{provider.lastObserved.quotaId ? ` · ${provider.lastObserved.quotaId}` : ''}</small>}
+                  {label === 'OpenRouter' && account && <small>{account.state === 'reported'
+                    ? `Key spend status: usage $${account.usageUsd ?? '—'} · remaining $${account.remainingUsd ?? '—'}${account.freeTierKey === null || account.freeTierKey === undefined ? '' : account.freeTierKey ? ' · free-tier key' : ' · paid-tier key'}`
+                    : account.state === 'not_configured' ? 'OpenRouter key is not configured.' : `OpenRouter account status unavailable${account.httpStatus ? ` (HTTP ${account.httpStatus})` : ''}.`}</small>}
+                </article>})}
+                <p className="staff-ops-caveat">Each provider is reported separately. Gemini quota is shown only after Gemini returns quota details. Workers AI neurons are not estimated here; check Cloudflare for its account allocation and current consumption.</p>
               </section>
               </div>
               </details>
@@ -1375,7 +1407,7 @@ export default function StaffConsole() {
                 <div className="staff-feature-status"><div><b>Telegram queue</b><small>{operations.telegramDelivery.queue.pendingEvents} pending items · {operations.telegramDelivery.queue.blockedDigests} blocked · {operations.telegramDelivery.queue.sentToday} sent today</small></div></div>
                 <div className="staff-feature-control"><FeatureStatus label="AI extraction" enabled={operations.aiExtractionEnabled} detail={!operations.aiExtractionEnabled && operations.aiExtractionConfiguredEnabled ? 'Deployment safety setting or provider configuration is off' : `Evidence-checked suggestions; OpenRouter free fallback ${operations.openRouterFallbackConfigured ? 'configured' : 'not configured'}`} /><button type="button" onClick={() => void setAiExtraction(!operations.aiExtractionConfiguredEnabled)} disabled={Boolean(busy)}>{operations.aiExtractionConfiguredEnabled ? 'Pause' : 'Resume'}</button></div>
                 <FeatureStatus label="Cloudflare account metrics" enabled={false} detail="Check the Cloudflare dashboard for authoritative account usage" />
-                <p className="staff-ops-caveat">Administrators can pause or resume optional automation here. Resume also requires its deployment safety setting and usage budget. Provider-level telemetry is not connected.</p>
+                <p className="staff-ops-caveat">Administrators can pause or resume optional automation here. Resume also requires its deployment safety setting. Provider limits are enforced by each provider.</p>
               </section>
               </details>
             </div>

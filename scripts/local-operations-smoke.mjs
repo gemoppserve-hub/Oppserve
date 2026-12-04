@@ -117,10 +117,18 @@ async function main() {
         (window_start, daily_budget_scans, used_scans, reserved_scans, updated_at)
         VALUES (?, 10, 7, 0, ?)`)
         .bind(today, timestamp),
-      db.prepare(`INSERT INTO resource_budget_windows
-        (window_start, daily_budget_units, used_units, reserved_units, updated_at)
-        VALUES (?, 1000, 700, 0, ?)`)
-        .bind(today, timestamp),
+      db.prepare(`INSERT INTO ai_provider_usage_events
+        (event_id, provider_id, task, model_id, outcome, observed_at, status_code, quota_metric, quota_id, retry_after_seconds, input_tokens, output_tokens, total_tokens)
+        VALUES ('gemini-limit', 'gemini', 'url_extraction', 'gemini-test', 'rate_limited', ?, 429, 'requests_per_day', 'daily-quota', 3600, NULL, NULL, NULL)`)
+        .bind(timestamp),
+      db.prepare(`INSERT INTO ai_provider_usage_events
+        (event_id, provider_id, task, model_id, outcome, observed_at, input_tokens, output_tokens, total_tokens)
+        VALUES ('openrouter-success', 'openrouter', 'triage', 'openrouter/free', 'succeeded', ?, 8, 4, 12)`)
+        .bind(timestamp),
+      db.prepare(`INSERT INTO ai_provider_usage_events
+        (event_id, provider_id, task, model_id, outcome, observed_at, input_tokens, output_tokens, total_tokens)
+        VALUES ('workers-ai-success', 'cloudflare_workers_ai', 'candidate_review', '@cf/example/model', 'succeeded', ?, 15, 5, 20)`)
+        .bind(timestamp),
       db.prepare(`INSERT INTO telegram_delivery_budget_windows
         (window_start, daily_budget_messages, used_messages, reserved_messages, updated_at)
         VALUES (?, 30, 21, 0, ?)`)
@@ -150,27 +158,20 @@ async function main() {
     assert.equal(dashboard.sharedInterestMarks.percent, 70)
     assert.equal(dashboard.sharedInterestMarks.mode, 'protect')
     assert.equal(dashboard.sharedInterestMarkWindowInitialized, true)
-    assert.equal(dashboard.inference.percent, 70)
-    assert.equal(dashboard.inference.mode, 'protect')
+    assert.equal(dashboard.inference, undefined, 'no shared AI budget is exposed')
+    assert.equal(dashboard.aiProviders.gemini.limitState, 'provider_reported_rate_limit')
+    assert.equal(dashboard.aiProviders.gemini.lastObserved.statusCode, 429)
+    assert.equal(dashboard.aiProviders.gemini.lastObserved.quotaMetric, 'requests_per_day')
+    assert.equal(dashboard.aiProviders.openrouter.reportedTokensToday, 12)
+    assert.equal(dashboard.aiProviders.cloudflareWorkersAi.reportedTokensToday, 20)
+    assert.equal(dashboard.aiProviders.openrouter.account.state, 'not_configured')
     assert.equal(dashboard.telegramDelivery.budget.percent, 70)
     assert.equal(dashboard.telegramDelivery.budget.mode, 'protect')
     assert.equal(dashboard.telegramLinkSetup.budget.percent, 70)
     assert.equal(dashboard.telegramLinkSetup.budget.mode, 'protect')
     const serializedDashboard = JSON.stringify(dashboard)
     assert.doesNotMatch(serializedDashboard, /staffPrincipalId|providerSubject|userUuid|chatId|phone|email|actor/i)
-    log('dashboard role gates, aggregate fields, 70% protect meters, and privacy boundary passed')
-
-    for (const [percent, expectedMode] of [
-      [49, 'normal'], [50, 'notice'], [69, 'notice'], [70, 'protect'],
-      [84, 'protect'], [85, 'cooldown'], [94, 'cooldown'], [95, 'core_only'],
-    ]) {
-      await db.prepare('UPDATE resource_budget_windows SET used_units = ? WHERE window_start = ?')
-        .bind(percent * 10, today).run()
-      const snapshot = await expectStatus(await handleAdminOperationsRequest(makeRequest('/api/admin/operations'), env, adminAccess), 200, `inference meter at ${percent}%`)
-      assert.equal(snapshot.inference.percent, percent)
-      assert.equal(snapshot.inference.mode, expectedMode, `inference mode at ${percent}%`)
-    }
-    log('all configured daily guardrail boundaries from normal through core-only passed')
+    log('dashboard role gates, app-only budget meters, isolated provider readings, actual Gemini 429 details, and privacy boundary passed')
 
     await expectStatus(await handleAdminOperationsRequest(
       makeRequest('/api/admin/operations/source-collection', { method: 'PUT', body: { enabled: true }, origin: 'https://other.test' }), env, adminAccess,

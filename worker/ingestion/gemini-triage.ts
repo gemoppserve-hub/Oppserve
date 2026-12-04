@@ -56,8 +56,10 @@ export interface GeminiTriageResult {
 
 export interface GeminiTriageResponse {
   results: GeminiTriageResult[]
-  usageUnits: number
+  reportedTokens: number
   model?: string
+  providerId: 'gemini' | 'openrouter'
+  reportedUsage: { inputTokens: number | null; outputTokens: number | null; totalTokens: number | null }
 }
 
 export class GeminiTriageError extends Error {
@@ -80,10 +82,6 @@ export class GeminiTriageAdapter {
     if (!apiKey.trim() || !/^[a-z0-9.-]{3,100}$/i.test(model)) throw new Error('Invalid Gemini configuration')
     this.apiKey = apiKey
     this.model = model
-  }
-
-  estimateMaximumUnits(items: GeminiTriageItem[]): number {
-    return estimateTriageUnits(validateBatch(items))
   }
 
   async triage(items: GeminiTriageItem[]): Promise<GeminiTriageResponse> {
@@ -122,7 +120,13 @@ export class GeminiTriageAdapter {
 
     const usage = payload.usageMetadata?.totalTokenCount ?? payload.usage_metadata?.total_token_count
     if (!Number.isSafeInteger(usage) || Number(usage) < 0) throw new GeminiTriageError('Gemini triage usage metadata is missing')
-    return { results: parsed.results, usageUnits: Math.ceil(Number(usage) / 100), model: this.model }
+    const inputTokens = payload.usageMetadata?.promptTokenCount ?? payload.usage_metadata?.prompt_token_count
+    const outputTokens = payload.usageMetadata?.candidatesTokenCount ?? payload.usage_metadata?.candidates_token_count
+    return { results: parsed.results, reportedTokens: Number(usage), model: this.model, providerId: 'gemini', reportedUsage: {
+      inputTokens: Number.isSafeInteger(inputTokens) ? Number(inputTokens) : null,
+      outputTokens: Number.isSafeInteger(outputTokens) ? Number(outputTokens) : null,
+      totalTokens: Number(usage),
+    } }
   }
 }
 
@@ -145,10 +149,6 @@ export class OpenRouterFreeTriageAdapter {
   constructor(apiKey: string) {
     if (!apiKey.trim() || apiKey.length > 512) throw new Error('Invalid OpenRouter configuration')
     this.apiKey = apiKey
-  }
-
-  estimateMaximumUnits(items: GeminiTriageItem[]): number {
-    return estimateTriageUnits(validateBatch(items))
   }
 
   async triage(items: GeminiTriageItem[]): Promise<GeminiTriageResponse> {
@@ -199,7 +199,11 @@ export class OpenRouterFreeTriageAdapter {
     const usage = payload.usage?.total_tokens
     if (!Number.isSafeInteger(usage) || Number(usage) < 0) throw new Error('OpenRouter triage usage metadata is missing')
     const model = typeof payload.model === 'string' && /^[a-z0-9./:_-]{1,160}$/i.test(payload.model) ? payload.model : this.model
-    return { results: parsed.results, usageUnits: Math.ceil(Number(usage) / 100), model }
+    return { results: parsed.results, reportedTokens: Number(usage), model, providerId: 'openrouter', reportedUsage: {
+      inputTokens: Number.isSafeInteger(payload.usage?.prompt_tokens) ? Number(payload.usage?.prompt_tokens) : null,
+      outputTokens: Number.isSafeInteger(payload.usage?.completion_tokens) ? Number(payload.usage?.completion_tokens) : null,
+      totalTokens: Number(usage),
+    } }
   }
 }
 
@@ -228,19 +232,14 @@ function validateBatch(items: GeminiTriageItem[]): Array<z.infer<typeof requestI
   return parsed
 }
 
-function estimateTriageUnits(items: Array<z.infer<typeof requestItemSchema>>): number {
-  const inputBytes = new TextEncoder().encode(buildTriagePrompt(items)).byteLength
-  return Math.ceil((inputBytes + 2_500) * 1.25 / 100)
-}
-
 interface GeminiResponse {
   candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>
-  usageMetadata?: { totalTokenCount?: number }
-  usage_metadata?: { total_token_count?: number }
+  usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number; totalTokenCount?: number }
+  usage_metadata?: { prompt_token_count?: number; candidates_token_count?: number; total_token_count?: number }
 }
 
 interface OpenRouterTriageApiResponse {
   model?: string
   choices?: Array<{ message?: { content?: string | Array<{ text?: string }> } }>
-  usage?: { total_tokens?: number }
+  usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number }
 }

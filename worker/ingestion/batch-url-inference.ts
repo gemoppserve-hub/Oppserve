@@ -27,8 +27,7 @@ export interface UrlInferenceResult {
 
 export interface BatchUrlInferenceProvider {
   readonly providerId: string
-  estimateMaximumUnits(items: UrlInferenceItem[]): number
-  extract(items: UrlInferenceItem[]): Promise<{ results: UrlInferenceResult[]; usageUnits: number; model?: string }>
+  extract(items: UrlInferenceItem[]): Promise<{ results: UrlInferenceResult[]; reportedTokens: number | null; model?: string; reportedUsage?: { inputTokens: number | null; outputTokens: number | null; totalTokens: number | null } }>
 }
 
 const responseSchema = z.object({
@@ -37,6 +36,84 @@ const responseSchema = z.object({
 
 const MAX_BATCH_URLS = 10
 const MAX_OUTPUT_TOKENS = 12_000
+
+const stringClaimSchema = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    state: { type: 'string', enum: ['supported', 'unknown', 'conflicting'] },
+    values: {
+      type: 'array',
+      items: {
+        type: 'object', additionalProperties: false,
+        properties: { text: { type: 'string' }, quote: { type: 'string' } },
+        required: ['text', 'quote'],
+      },
+    },
+  },
+  required: ['state', 'values'],
+}
+
+function enumClaimSchema(states: string[] = ['supported', 'unknown']): object {
+  // Keep the provider schema small. Gemini's constrained decoder has a finite
+  // state budget; large taxonomy enums repeated in each claim make an otherwise
+  // valid batch schema exceed that limit. The app validates these values with
+  // extractionSuggestionSchema after generation.
+  return {
+    type: 'object', additionalProperties: false,
+    properties: {
+      state: { type: 'string', enum: states },
+      values: {
+        type: 'array',
+        items: {
+          type: 'object', additionalProperties: false,
+          properties: { text: { type: 'string' }, quote: { type: 'string' } },
+          required: ['text', 'quote'],
+        },
+      },
+    },
+    required: ['state', 'values'],
+  }
+}
+
+const suggestionJsonSchema = {
+  type: 'object', additionalProperties: false,
+  properties: {
+    title: stringClaimSchema,
+    organizer: stringClaimSchema,
+    opportunityType: stringClaimSchema,
+    actionability: enumClaimSchema(),
+    fundingStatus: enumClaimSchema(['supported', 'unknown', 'conflicting']),
+    fields: enumClaimSchema(),
+    interestTags: enumClaimSchema(),
+    eventScope: enumClaimSchema(),
+    summary: stringClaimSchema,
+    participationFormat: stringClaimSchema,
+    location: stringClaimSchema,
+    eventDate: stringClaimSchema,
+    deadline: stringClaimSchema,
+    eligibility: stringClaimSchema,
+    fee: stringClaimSchema,
+    participationCosts: stringClaimSchema,
+    funding: stringClaimSchema,
+  },
+  required: ['title', 'organizer', 'opportunityType', 'actionability', 'fundingStatus', 'fields', 'interestTags', 'eventScope',
+    'summary', 'participationFormat', 'location', 'eventDate', 'deadline', 'eligibility', 'fee', 'participationCosts', 'funding'],
+}
+const extractionJsonSchema = {
+  type: 'object', additionalProperties: false,
+  properties: {
+    results: {
+      type: 'array',
+      items: {
+        type: 'object', additionalProperties: false,
+        properties: { suggestion: suggestionJsonSchema },
+        required: ['suggestion'],
+      },
+    },
+  },
+  required: ['results'],
+}
 
 export class GeminiResponseError extends Error {
   constructor(message: string) {
@@ -165,14 +242,7 @@ export class GeminiUrlContextAdapter implements BatchUrlInferenceProvider {
     this.model = model
   }
 
-  estimateMaximumUnits(items: UrlInferenceItem[]): number {
-    if (items.length < 1 || items.length > MAX_BATCH_URLS) throw new Error('Invalid URL batch size')
-    // URL Context documents count retrieved content as input tokens. This is a conservative
-    // reservation ceiling per URL; actual reported usage settles against the same budget store.
-    return Math.ceil((items.length * 40_000 + 12_000) / 100)
-  }
-
-  async extract(items: UrlInferenceItem[]): Promise<{ results: UrlInferenceResult[]; usageUnits: number }> {
+  async extract(items: UrlInferenceItem[]): Promise<{ results: UrlInferenceResult[]; reportedTokens: number | null; reportedUsage: { inputTokens: number | null; outputTokens: number | null; totalTokens: number | null } }> {
     if (items.length < 1 || items.length > MAX_BATCH_URLS) throw new Error('Invalid URL batch size')
     const parsedItems = items.map(item => ({
       candidateId: item.candidateId,
@@ -195,7 +265,10 @@ export class GeminiUrlContextAdapter implements BatchUrlInferenceProvider {
       body: JSON.stringify({
         contents: [{ parts: [{ text: prompt }] }],
         tools: [{ url_context: {} }],
-        generationConfig: { responseMimeType: 'application/json', maxOutputTokens: MAX_OUTPUT_TOKENS, temperature: 0 },
+        generationConfig: {
+          responseMimeType: 'application/json', responseJsonSchema: extractionJsonSchema,
+          maxOutputTokens: MAX_OUTPUT_TOKENS, temperature: 0,
+        },
       }),
       signal: AbortSignal.timeout(45_000),
     })
@@ -266,13 +339,14 @@ export class GeminiUrlContextAdapter implements BatchUrlInferenceProvider {
     })
     const usage = payload.usageMetadata?.totalTokenCount ?? payload.usage_metadata?.total_token_count
     const hasUsage = Number.isSafeInteger(usage) && Number(usage) >= 0
-    const usageUnits = hasUsage
-      ? Math.ceil(Number(usage) / 100)
-      : this.estimateMaximumUnits(parsedItems)
-    if (!hasUsage) {
-      console.warn(JSON.stringify({ event: 'gemini_usage_metadata_missing_estimate_used', model: this.model, candidateCount: parsedItems.length, estimatedUnits: usageUnits }))
-    }
-    return { results, usageUnits }
+    const reportedTokens = hasUsage ? Number(usage) : null
+    const inputTokens = payload.usageMetadata?.promptTokenCount ?? payload.usage_metadata?.prompt_token_count
+    const outputTokens = payload.usageMetadata?.candidatesTokenCount ?? payload.usage_metadata?.candidates_token_count
+    return { results, reportedTokens, reportedUsage: {
+      inputTokens: Number.isSafeInteger(inputTokens) ? Number(inputTokens) : null,
+      outputTokens: Number.isSafeInteger(outputTokens) ? Number(outputTokens) : null,
+      totalTokens: hasUsage ? Number(usage) : null,
+    } }
   }
 }
 
@@ -297,12 +371,7 @@ export class OpenRouterFreeUrlAdapter implements BatchUrlInferenceProvider {
     this.apiKey = apiKey
   }
 
-  estimateMaximumUnits(items: UrlInferenceItem[]): number {
-    if (items.length < 1 || items.length > MAX_BATCH_URLS) throw new Error('Invalid URL batch size')
-    return Math.ceil((items.length * 40_000 + 12_000) / 100)
-  }
-
-  async extract(items: UrlInferenceItem[]): Promise<{ results: UrlInferenceResult[]; usageUnits: number; model?: string }> {
+  async extract(items: UrlInferenceItem[]): Promise<{ results: UrlInferenceResult[]; reportedTokens: number | null; model?: string; reportedUsage: { inputTokens: number | null; outputTokens: number | null; totalTokens: number | null } }> {
     if (items.length < 1 || items.length > MAX_BATCH_URLS) throw new Error('Invalid URL batch size')
     const parsedItems = items.map(item => ({
       ...item,
@@ -362,21 +431,15 @@ export class OpenRouterFreeUrlAdapter implements BatchUrlInferenceProvider {
       console.error(JSON.stringify({
         event: 'openrouter_fallback_response_invalid',
         stage: error instanceof Error && error.message === 'empty_model_text' ? 'empty_model_text' : stage,
+        errorClass: error instanceof Error ? error.name : 'unknown',
+        responseContentType: response.headers.get('content-type')?.slice(0, 100) ?? null,
         issueCodes: zodIssues,
       }))
       throw new Error('OpenRouter returned invalid JSON or schema')
     }
     const usage = payload.usage?.total_tokens
     const hasUsage = Number.isSafeInteger(usage) && Number(usage) >= 0
-    const usageUnits = hasUsage ? Math.ceil(Number(usage) / 100) : this.estimateMaximumUnits(parsedItems)
-    if (!hasUsage) {
-      console.warn(JSON.stringify({
-        event: 'openrouter_usage_metadata_missing_estimate_used',
-        model: typeof payload.model === 'string' ? payload.model.slice(0, 160) : this.model,
-        candidateCount: parsedItems.length,
-        estimatedUnits: usageUnits,
-      }))
-    }
+    const reportedTokens = hasUsage ? Number(usage) : null
     const model = typeof payload.model === 'string' && /^[a-z0-9./:_-]{1,160}$/i.test(payload.model) ? payload.model : this.model
     const results = parsed.results.map((item, index) => {
       const source = parsedItems[index]!
@@ -398,14 +461,18 @@ export class OpenRouterFreeUrlAdapter implements BatchUrlInferenceProvider {
         evidenceCheck: evidenceBound?.evidenceCheck ?? 'one_or_more_quotes_missing' as const,
       }
     })
-    return { results, usageUnits, model }
+    return { results, reportedTokens, model, reportedUsage: {
+      inputTokens: Number.isSafeInteger(payload.usage?.prompt_tokens) ? Number(payload.usage?.prompt_tokens) : null,
+      outputTokens: Number.isSafeInteger(payload.usage?.completion_tokens) ? Number(payload.usage?.completion_tokens) : null,
+      totalTokens: hasUsage ? Number(usage) : null,
+    } }
   }
 }
 
 interface OpenRouterResponse {
   model?: string
   choices?: Array<{ message?: { content?: string | Array<{ text?: string }> } }>
-  usage?: { total_tokens?: number }
+  usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number }
 }
 
 interface GeminiResponse {
@@ -415,8 +482,8 @@ interface GeminiResponse {
     urlContextMetadata?: { urlMetadata?: Array<ContextMetadataItem> }
     url_context_metadata?: { url_metadata?: Array<ContextMetadataItem> }
   }>
-  usageMetadata?: { totalTokenCount?: number }
-  usage_metadata?: { total_token_count?: number }
+  usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number; totalTokenCount?: number }
+  usage_metadata?: { prompt_token_count?: number; candidates_token_count?: number; total_token_count?: number }
 }
 
 interface ContextMetadataItem {

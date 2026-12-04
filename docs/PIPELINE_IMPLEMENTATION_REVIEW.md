@@ -23,7 +23,7 @@ This is a current implementation map. Product and hosting decisions are recorded
 - Cloudflare Worker cron: source collection every 12 hours; Gemini once daily at 01:00 UTC.
 - Per source sweep: up to six due source checks. Daily source scan budget: 12.
 - Source setup: up to three trusted sources per 12-hour tick. Failed automatic setup is audit-logged and cooled down for seven days so a blocked source does not repeatedly occupy the setup batch.
-- AI: 8,500 app budget units per day, with a 10,000-unit provider hard ceiling shared across Gemini and OpenRouter. Two extraction/triage batches are possible only when the first batch is full and budget remains. Gemini HTTP 429 triggers at most one `openrouter/free` request for the affected stage. OpenRouter throttling defers the queue instead of retrying in a hot loop; no paid model is selected automatically.
+- AI: no Oppserve-wide daily inference cap. Provider-native limits decide whether each Gemini, OpenRouter or Workers AI call succeeds. HTTP/provider responses and reported token usage are recorded separately. Gemini HTTP 429 may trigger one `openrouter/free` fallback for the affected stage; no paid model is selected automatically. OpenRouter key spend is fetched separately and is not treated as its free-model request quota. Workers AI neuron usage is not estimated from token counts.
 - If a feature control, provider key or required database is unavailable, that stage stops; source collection, the public site and the catalogue remain independently usable.
 
 ## Security and data handling
@@ -40,14 +40,14 @@ This is a current implementation map. Product and hosting decisions are recorded
 - Google sign-in at `oppserve.pages.dev` was verified with an approved administrator account.
 - The registry contains 12 trusted sources; only ICOM, CIPEG and E-RIHS were monitored at the last read. Public catalogue was empty at the last page check.
 - One attempt to monitor AHA Calls returned HTTP 422. This is a source-specific setup failure, not a Pages/Worker connectivity failure. The earlier UI hid the response behind a generic message; source-specific messaging and retry-cooldown improvements are being implemented.
-- The first scheduled Gemini run and any resulting AI-published record are still unverified. Check the next scheduled run, admin candidate/review queues, catalogue and inference budget before calling the discovery pipeline live-operational.
+- The first scheduled Gemini run and any resulting AI-published record are still unverified. Check the next scheduled run, admin candidate/review queues, catalogue and provider-reported status before calling the discovery pipeline live-operational.
 - The deployment build passed. Automated test suites were not run in that pass.
 
 ## Earlier live manual-run diagnosis (2026-12-04)
 
 - Production Pages and Worker are at commit 865b189848fdbba7dce58ee81d26b466554c602b; D1 migration 0026 is applied. The public URL remains https://oppserve.pages.dev/.
 - The admin started run 352c4ec8-207a-4725-a5e2-c0e15d108ae1. AIC added 47 candidates, CIPEG added none, and six source checks were deferred. The run ended partial with a generic provider_error.
-- The app’s persisted UTC-day counters show 8 of 12 source scans and 3,447 of 8,500 inference units used. The source scan migration blocks reservations that would reach or exceed 70%; with a budget of 12, scans 1–8 are allowed and scan 9 is rejected. These counters are app-owned, not Cloudflare or Google account usage.
+- At that historical checkpoint, the app’s persisted UTC-day counters showed 8 of 12 source scans and 3,447 of 8,500 inference units used. The source scan counter remains active. The old inference counter is historical only; it is no longer read or written by AI calls.
 - The manual run was configured to rescan sources before their cadence expired and selected them alphabetically. It therefore checked AIC and then CIPEG despite CIPEG already being checked, while CRE Bonn and EEF NEWS remained unscanned. Source selection must be due-first and cadence-aware.
 - The AI queue contained per-candidate D1 records, but the provider call batches up to seven candidates from one source. The first failed batch contained seven IAE candidates; 40 AIC candidate jobs remained queued. A queue record is not a provider request.
 - The Worker calls Google Gemini API directly at generativelanguage.googleapis.com; Cloudflare Workers AI is not used for this inference. The configured Gemini 3.5 Flash-Lite model is listed as supporting URL Context in [Google’s URL Context model list](https://ai.google.dev/gemini-api/docs/url-context#supported-models).
@@ -58,6 +58,10 @@ This is a current implementation map. Product and hosting decisions are recorded
 - Repository commit `bf3da5f768823d296bfc57d611953e9e8dcc1124` is live on Pages deployment `11121d92-8d39-4492-8abb-c03bd5def88b`; `https://oppserve.pages.dev/` returns HTTP 200 and serves the updated frontend bundle.
 - Worker `app` version 30 is live at 100% on deployment `7bed93fa-52e4-42d9-8dae-8f233cf490d4`. The deployment replaced script content while preserving Worker configuration and bindings.
 - Admin run `bee2717e-dea9-43cf-9663-60b0a1549ae0` ended partial with `candidate_page_unavailable`; source-page retrieval stopped the batch before Google Gemini. No Google quota response was received during that run.
+
+## Current provider-accounting change (2026-12-04)
+
+The application-wide AI budget has been removed from extraction, triage, candidate review, scheduling, configuration, and the admin dashboard. D1 now stores provider-isolated response telemetry. Gemini quota metadata is shown only when returned by Google; OpenRouter key spend is read live from its key-status API and is not equated with free-model rate limits; Workers AI token usage is reported as returned while neuron usage remains a Cloudflare dashboard value. See [AI provider usage and limits](AI_PROVIDER_USAGE_AND_LIMITS.md). This implementation has passed local provider-limit and operations smoke scenarios; live migration, Worker/Pages deployment and live verification remain pending.
 - From this deployment, Gemini HTTP errors retain only safe diagnostic fields: HTTP status, normalized provider status, sanitized quota metric/id, and provider retry delay when supplied. Admin run status reports which known quota category was reached. Application D1 budgets remain independent and continue to stop work before their configured caps.
 - `npm run build` passed before deployment. No tests were run in this pass. A successful live Gemini request and resulting catalogue record remain unverified; the next run that reaches the provider is needed to distinguish Google quota from request/model/configuration failures.
 

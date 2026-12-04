@@ -27,7 +27,7 @@ export type CandidateReviewRow = {
   aiExtraction: {
     providerId: string
     modelId: string
-    usageUnits: number
+    reportedTokens: number | null
     updatedAt: string
     result: Record<string, unknown>
   } | null
@@ -390,7 +390,7 @@ function parseCandidateAiExtraction(row: {
   ai_result_json: string | null
   ai_decision_json?: string | null
 }): CandidateReviewRow['aiExtraction'] {
-  if (!row.ai_provider_id || !row.ai_model_id || row.ai_usage_units === null || !row.ai_updated_at || !row.ai_result_json) return null
+  if (!row.ai_provider_id || !row.ai_model_id || !row.ai_updated_at || !row.ai_result_json) return null
   try {
     const parsed = JSON.parse(row.ai_result_json) as unknown
     if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return null
@@ -398,7 +398,7 @@ function parseCandidateAiExtraction(row: {
       ? { ...parsed, triage: JSON.parse(row.ai_decision_json) as unknown }
       : parsed
     if (typeof result !== 'object' || result === null || Array.isArray(result)) return null
-    return { providerId: row.ai_provider_id, modelId: row.ai_model_id, usageUnits: row.ai_usage_units, updatedAt: row.ai_updated_at, result: result as Record<string, unknown> }
+    return { providerId: row.ai_provider_id, modelId: row.ai_model_id, reportedTokens: row.ai_usage_units, updatedAt: row.ai_updated_at, result: result as Record<string, unknown> }
   } catch { return null }
 }
 

@@ -20,7 +20,7 @@
 		"lint": "oxlint",
 		"preview": "npm run build && vite preview",
 		"deploy": "npm run build && wrangler deploy --config wrangler.worker.jsonc",
-		"deploy:pages": "npm run build && node scripts/prepare-pages-build.mjs && wrangler pages deploy dist/client --config wrangler.jsonc",
+		"deploy:pages": "npm run build && node scripts/prepare-pages-build.mjs && wrangler pages deploy dist/client --project-name oppserve --branch main",
 		"cf-typegen": "wrangler types --config wrangler.worker.jsonc"
 	},
 	"dependencies": {

@@ -32,8 +32,6 @@ type AppEnv = CatalogueApiEnv & SourceSchedulerEnv & TelegramOptInEnv & Telegram
   GEMINI_URL_CONTEXT_MODEL?: string
   GEMINI_TRIAGE_MODEL?: string
   OPENROUTER_API_KEY?: string
-  INFERENCE_DAILY_BUDGET_UNITS?: string
-  INFERENCE_PROVIDER_HARD_LIMIT_UNITS?: string
   INITIAL_ADMIN_BOOTSTRAP_TOKEN?: string
   GOOGLE_OAUTH_CLIENT_ID?: string
   STAFF_IDENTITY_HMAC_KEY?: string

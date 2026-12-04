@@ -1,21 +1,19 @@
 import { GeminiTriageAdapter, GeminiTriageError, OpenRouterFreeTriageAdapter, OpenRouterTriageError, type GeminiTriageItem, type GeminiTriageResult } from './gemini-triage.js'
 import type { UrlInferenceResult } from './batch-url-inference.js'
 import { publishHighConfidenceCandidate, type AutoPublishEnv } from './auto-publish-opportunity.js'
-import { releaseInferenceReservation, reserveInferenceBudget, settleInferenceReservation, type InferenceBudgetStoreEnv } from './inference-budget-store.js'
+import { recordAiProviderUsage } from './provider-usage.js'
 
-export interface GeminiTriageServiceEnv extends InferenceBudgetStoreEnv, AutoPublishEnv {
+export interface GeminiTriageServiceEnv extends AutoPublishEnv {
   AI_EXTRACTION_ENABLED?: string
   GEMINI_URL_CONTEXT_ENABLED?: string
   GEMINI_API_KEY?: string
   GEMINI_URL_CONTEXT_MODEL?: string
   GEMINI_TRIAGE_MODEL?: string
   OPENROUTER_API_KEY?: string
-  INFERENCE_DAILY_BUDGET_UNITS?: string
-  INFERENCE_PROVIDER_HARD_LIMIT_UNITS?: string
 }
 
 export type GeminiTriageServiceResult =
-  | { state: 'completed'; candidates: number; autoPublished: number; staffReview: number; suppressed: number; usageUnits: number }
+  | { state: 'completed'; candidates: number; autoPublished: number; staffReview: number; suppressed: number; reportedTokens: number }
   | { state: 'deferred' | 'unavailable' | 'failed'; candidates: number; reason: string }
 
 /** Runs the separate semantic triage stage and persists its disposition after deterministic gates. */
@@ -64,47 +62,25 @@ export async function triageGeminiResults(
   if (items.length !== results.length) return { state: 'failed', candidates: results.length, reason: 'candidate_unavailable' }
 
   const adapter = new GeminiTriageAdapter(env.GEMINI_API_KEY, env.GEMINI_TRIAGE_MODEL ?? env.GEMINI_URL_CONTEXT_MODEL!)
-  const config = {
-    dailyBudgetUnits: readUnits(env.INFERENCE_DAILY_BUDGET_UNITS, 8_500),
-    providerHardLimitUnits: readUnits(env.INFERENCE_PROVIDER_HARD_LIMIT_UNITS, 10_000),
-  }
-  let reservationId: string | null = null
   try {
-    const reservation = await reserveInferenceBudget(env, {
-      config,
-      estimatedUnits: adapter.estimateMaximumUnits(items),
-      now,
-      administratorEnabled: true,
-    })
-    if (!reservation.ok) return { state: 'deferred', candidates: items.length, reason: reservation.reason }
-    reservationId = reservation.reservationId
-
     let response: Awaited<ReturnType<GeminiTriageAdapter['triage']>>
-    let responseAlreadySettled = false
     try { response = await adapter.triage(items) }
     catch (error) {
-      const geminiEstimate = adapter.estimateMaximumUnits(items)
-      const geminiSettled = await settleInferenceReservation(env, { reservationId, actualUnits: geminiEstimate, now: new Date() })
-      if (geminiSettled) reservationId = null
-      if (!geminiSettled) return { state: 'unavailable', candidates: items.length, reason: 'usage_settlement_failed' }
+      const geminiStatus = error instanceof GeminiTriageError ? error.status ?? null : null
+      await recordAiProviderUsage(env, { providerId: 'gemini', task: 'triage', modelId: env.GEMINI_TRIAGE_MODEL ?? env.GEMINI_URL_CONTEXT_MODEL!,
+        outcome: geminiStatus === 429 ? 'rate_limited' : geminiStatus === 503 || geminiStatus === null ? 'unavailable' : 'failed', statusCode: geminiStatus, observedAt: now })
       if (!(error instanceof GeminiTriageError) || error.status !== 429 || !env.OPENROUTER_API_KEY) {
         return { state: 'failed', candidates: items.length, reason: error instanceof GeminiTriageError && error.status
           ? `triage_provider_http_${error.status}` : 'triage_provider_error' }
       }
 
       const fallback = new OpenRouterFreeTriageAdapter(env.OPENROUTER_API_KEY)
-      const fallbackEstimate = fallback.estimateMaximumUnits(items)
-      const fallbackReservation = await reserveInferenceBudget(env, {
-        config, estimatedUnits: fallbackEstimate, now: new Date(), administratorEnabled: true,
-      })
-      if (!fallbackReservation.ok) {
-        return { state: 'deferred', candidates: items.length, reason: `openrouter_fallback_budget_${fallbackReservation.reason}` }
-      }
       let fallbackResponse: Awaited<ReturnType<OpenRouterFreeTriageAdapter['triage']>>
       try { fallbackResponse = await fallback.triage(items) }
       catch (fallbackError) {
-        const fallbackSettled = await settleInferenceReservation(env, { reservationId: fallbackReservation.reservationId, actualUnits: fallbackEstimate, now: new Date() })
-        if (!fallbackSettled) return { state: 'unavailable', candidates: items.length, reason: 'usage_settlement_failed' }
+        const status = fallbackError instanceof OpenRouterTriageError ? fallbackError.status : null
+        await recordAiProviderUsage(env, { providerId: 'openrouter', task: 'triage', modelId: 'openrouter/free',
+          outcome: status === 429 ? 'rate_limited' : status === 503 || status === null ? 'unavailable' : 'failed', statusCode: status, observedAt: now })
         if (fallbackError instanceof OpenRouterTriageError && fallbackError.status === 429) {
           return { state: 'deferred', candidates: items.length, reason: 'openrouter_free_rate_limit' }
         }
@@ -113,19 +89,10 @@ export async function triageGeminiResults(
           : 'openrouter_fallback_response_invalid'
         return { state: 'failed', candidates: items.length, reason }
       }
-      if (!await settleInferenceReservation(env, { reservationId: fallbackReservation.reservationId, actualUnits: fallbackResponse.usageUnits, now: new Date() })) {
-        return { state: 'unavailable', candidates: items.length, reason: 'usage_settlement_failed' }
-      }
-      response = { ...fallbackResponse, usageUnits: geminiEstimate + fallbackResponse.usageUnits }
-      responseAlreadySettled = true
+      response = fallbackResponse
     }
-    if (!responseAlreadySettled) {
-      if (!reservationId || !await settleInferenceReservation(env, { reservationId, actualUnits: response.usageUnits, now: new Date() })) {
-        reservationId = null
-        return { state: 'unavailable', candidates: items.length, reason: 'usage_settlement_failed' }
-      }
-      reservationId = null
-    }
+    await recordAiProviderUsage(env, { providerId: response.providerId, task: 'triage', modelId: response.model ?? env.GEMINI_TRIAGE_MODEL ?? env.GEMINI_URL_CONTEXT_MODEL!,
+      outcome: 'succeeded', observedAt: now, ...response.reportedUsage })
 
     const decisions = new Map(response.results.map(item => [item.candidateId, item]))
     const writes: Array<{ candidateId: string; outcome: 'auto_published' | 'staff_review' | 'suppressed'; opportunityId: string | null; decision: GeminiTriageResult & { appliedOutcome: string; appliedReason: string } }> = []
@@ -164,16 +131,9 @@ export async function triageGeminiResults(
       autoPublished: writes.filter(item => item.outcome === 'auto_published').length,
       staffReview: writes.filter(item => item.outcome === 'staff_review').length,
       suppressed: writes.filter(item => item.outcome === 'suppressed').length,
-      usageUnits: response.usageUnits,
+      reportedTokens: response.reportedTokens,
     }
   } catch {
-    if (reservationId) await releaseInferenceReservation(env, reservationId)
     return { state: 'unavailable', candidates: results.length, reason: 'triage_unavailable' }
   }
-}
-
-function readUnits(raw: string | undefined, fallback: number): number {
-  if (!raw || !/^\d+$/.test(raw)) return fallback
-  const value = Number(raw)
-  return Number.isSafeInteger(value) && value > 0 && value <= 1_000_000_000 ? value : fallback
 }
