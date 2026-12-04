@@ -243,7 +243,7 @@ export async function handleAdminOperationsRequest(
       return json({ error: auth.reason === 'unauthenticated' ? 'authentication_required' : auth.reason }, status)
     }
     const payload = await readPromptTestJson(request)
-    const parsed = z.object({ provider: z.enum(['openrouter', 'groq']).default('openrouter'), prompt: z.string().trim().min(1).max(12_000), webSearch: z.boolean() }).strict().safeParse(payload)
+    const parsed = z.object({ provider: z.enum(['openrouter', 'groq']).default('groq'), prompt: z.string().trim().min(1).max(12_000), webSearch: z.boolean() }).strict().safeParse(payload)
     if (!parsed.success) return json({ error: 'invalid_request' }, 400)
     const provider = parsed.data.provider
     const apiKey = provider === 'groq' ? env.GROQ_API_KEY : env.OPENROUTER_API_KEY
@@ -260,7 +260,7 @@ export async function handleAdminOperationsRequest(
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${apiKey}`,
-          ...(!isGroq ? { 'HTTP-Referer': 'https://oppserve.pages.dev', 'X-Title': 'Oppserve Prompt Playground' } : {}),
+          ...(!isGroq ? { 'HTTP-Referer': 'https://oppserve.pages.dev', 'X-Title': 'Oppserve Research Workflow' } : {}),
         },
         body: JSON.stringify({
           model,
