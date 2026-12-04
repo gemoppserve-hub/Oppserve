@@ -148,6 +148,32 @@ async function readProviderJson(response: Response): Promise<unknown | null> {
   } catch { return null }
 }
 
+function readProviderErrorDetails(
+  payload: unknown,
+  apiKey: string,
+  prompt: string,
+): { type: string | null; code: string | null; param: string | null; message: string | null } {
+  if (typeof payload !== 'object' || payload === null) return { type: null, code: null, param: null, message: null }
+  const error = (payload as Record<string, unknown>).error
+  if (typeof error !== 'object' || error === null) return { type: null, code: null, param: null, message: null }
+  const details = error as Record<string, unknown>
+  const safeIdentifier = (value: unknown) => typeof value === 'string' && /^[A-Za-z0-9_.-]{1,80}$/.test(value) ? value : null
+  let message = typeof details.message === 'string' ? details.message.replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim() : ''
+  for (const sensitiveValue of [apiKey, prompt]) {
+    if (sensitiveValue) message = message.replaceAll(sensitiveValue, '[redacted]')
+  }
+  message = message
+    .replace(/gsk_[A-Za-z0-9_-]+/g, '[redacted]')
+    .replace(/Bearer\s+\S+/gi, 'Bearer [redacted]')
+    .slice(0, 240)
+  return {
+    type: safeIdentifier(details.type),
+    code: safeIdentifier(details.code),
+    param: safeIdentifier(details.param),
+    message: message || null,
+  }
+}
+
 function readOpenRouterCitations(value: unknown): Array<{ url: string; title: string | null; excerpt: string | null }> {
   if (!Array.isArray(value)) return []
   const citations: Array<{ url: string; title: string | null; excerpt: string | null }> = []
@@ -270,10 +296,18 @@ export async function handleAdminOperationsRequest(
         : providerResponse.status === 429 ? 'provider_rate_limited'
           : providerResponse.status === 402 ? 'provider_payment_required'
             : 'provider_request_failure'
+      const providerError = readProviderErrorDetails(providerPayload, apiKey, parsed.data.prompt)
       return json({
         error,
         statusCode: providerResponse.status,
-        diagnostics: { provider, httpStatus: providerResponse.status },
+        diagnostics: {
+          provider,
+          httpStatus: providerResponse.status,
+          providerErrorType: providerError.type,
+          providerErrorCode: providerError.code,
+          providerErrorParam: providerError.param,
+          providerErrorMessage: providerError.message,
+        },
       }, providerResponse.status === 429 ? 429 : 502)
     }
     if (typeof providerPayload !== 'object' || providerPayload === null) return json({

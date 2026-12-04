@@ -53,7 +53,12 @@ function describePromptError(error: unknown): string {
     const status = typeof diagnostic?.httpStatus === 'number'
       ? diagnostic.httpStatus
       : typeof details?.statusCode === 'number' ? details.statusCode : 'unknown'
-    return `The provider rejected or could not complete this request (HTTP ${status}).`
+    const providerErrorCode = typeof diagnostic?.providerErrorCode === 'string' ? diagnostic.providerErrorCode : null
+    const providerErrorType = typeof diagnostic?.providerErrorType === 'string' ? diagnostic.providerErrorType : null
+    const providerErrorParam = typeof diagnostic?.providerErrorParam === 'string' ? diagnostic.providerErrorParam : null
+    const providerErrorMessage = typeof diagnostic?.providerErrorMessage === 'string' ? diagnostic.providerErrorMessage : null
+    const providerDetails = [providerErrorType, providerErrorCode, providerErrorParam && `parameter ${providerErrorParam}`].filter(Boolean).join(' · ')
+    return `The provider rejected or could not complete this request (HTTP ${status}${providerDetails ? ` · ${providerDetails}` : ''})${providerErrorMessage ? `: ${providerErrorMessage}` : '.'}`
   }
   return 'The prompt request could not be completed.'
 }
