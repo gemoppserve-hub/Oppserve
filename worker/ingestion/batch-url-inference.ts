@@ -341,20 +341,42 @@ export class OpenRouterFreeUrlAdapter implements BatchUrlInferenceProvider {
     }
     let payload: OpenRouterResponse
     let parsed: z.infer<typeof responseSchema>
+    let stage = 'provider_payload'
     try {
       payload = await response.json() as OpenRouterResponse
       const message = payload.choices?.[0]?.message?.content
       const text = typeof message === 'string' ? message : Array.isArray(message)
         ? message.flatMap(part => typeof part === 'object' && part !== null && typeof part.text === 'string' ? [part.text] : []).join('')
         : ''
-      if (!text.trim()) throw new Error()
-      parsed = responseSchema.parse(JSON.parse(text))
-      if (parsed.results.length !== parsedItems.length) throw new Error()
-    } catch {
+      if (!text.trim()) throw new Error('empty_model_text')
+      stage = 'invalid_json'
+      const json = JSON.parse(text)
+      stage = 'invalid_schema'
+      parsed = responseSchema.parse(json)
+      stage = 'incomplete_results'
+      if (parsed.results.length !== parsedItems.length) throw new Error('incomplete_results')
+    } catch (error) {
+      const zodIssues = error instanceof z.ZodError
+        ? error.issues.slice(0, 8).map(issue => ({ code: issue.code, path: issue.path.slice(0, 5) }))
+        : undefined
+      console.error(JSON.stringify({
+        event: 'openrouter_fallback_response_invalid',
+        stage: error instanceof Error && error.message === 'empty_model_text' ? 'empty_model_text' : stage,
+        issueCodes: zodIssues,
+      }))
       throw new Error('OpenRouter returned invalid JSON or schema')
     }
     const usage = payload.usage?.total_tokens
-    if (!Number.isSafeInteger(usage) || Number(usage) < 0) throw new Error('OpenRouter usage metadata is missing')
+    const hasUsage = Number.isSafeInteger(usage) && Number(usage) >= 0
+    const usageUnits = hasUsage ? Math.ceil(Number(usage) / 100) : this.estimateMaximumUnits(parsedItems)
+    if (!hasUsage) {
+      console.warn(JSON.stringify({
+        event: 'openrouter_usage_metadata_missing_estimate_used',
+        model: typeof payload.model === 'string' ? payload.model.slice(0, 160) : this.model,
+        candidateCount: parsedItems.length,
+        estimatedUnits: usageUnits,
+      }))
+    }
     const model = typeof payload.model === 'string' && /^[a-z0-9./:_-]{1,160}$/i.test(payload.model) ? payload.model : this.model
     const results = parsed.results.map((item, index) => {
       const source = parsedItems[index]!
@@ -376,7 +398,7 @@ export class OpenRouterFreeUrlAdapter implements BatchUrlInferenceProvider {
         evidenceCheck: evidenceBound?.evidenceCheck ?? 'one_or_more_quotes_missing' as const,
       }
     })
-    return { results, usageUnits: Math.ceil(Number(usage) / 100), model }
+    return { results, usageUnits, model }
   }
 }
 
