@@ -2,8 +2,8 @@ import { useState, type FormEvent } from 'react'
 import './PromptPlayground.css'
 
 type PromptPlaygroundResult = {
-  provider: 'openrouter'
-  requestedModel: 'openrouter/free'
+  provider: 'openrouter' | 'groq'
+  requestedModel: string
   servedModel: string | null
   webSearchRequested: boolean
   response: string
@@ -26,14 +26,16 @@ function describePromptError(error: unknown): string {
     : 'unknown duration'
   const safeErrorName = typeof diagnostic?.errorName === 'string' ? diagnostic.errorName : 'unknown error'
   if (code === 'openrouter_not_configured') return 'OpenRouter is not configured in this deployment.'
+  if (code === 'groq_not_configured') return 'Groq is not configured in this deployment.'
   if (code === 'provider_timeout') {
     const timeoutSeconds = typeof diagnostic?.timeoutMs === 'number' ? diagnostic.timeoutMs / 1_000 : 120
-    return `OpenRouter did not return a response within ${timeoutSeconds} seconds (${elapsedSeconds}; ${safeErrorName}). The request timed out.`
+    const provider = details && typeof details.provider === 'string' ? details.provider : 'the provider'
+    return `${provider} did not return a response within ${timeoutSeconds} seconds (${elapsedSeconds}; ${safeErrorName}). The request timed out.`
   }
-  if (code === 'provider_connection_failure') return `Oppserve received no HTTP response from OpenRouter (${safeErrorName}; ${elapsedSeconds}). This points to a network or TLS failure before an HTTP response.`
-  if (code === 'provider_authentication_failure') return 'OpenRouter rejected the configured API key.'
-  if (code === 'provider_rate_limited') return 'OpenRouter returned a rate limit. Try again later.'
-  if (code === 'provider_payment_required') return 'OpenRouter rejected this request because the account or selected search route requires available credits.'
+  if (code === 'provider_connection_failure') return `Oppserve received no HTTP response from the selected provider (${safeErrorName}; ${elapsedSeconds}). This points to a network or TLS failure before an HTTP response.`
+  if (code === 'provider_authentication_failure') return 'The provider rejected its configured API key.'
+  if (code === 'provider_rate_limited') return 'The provider returned a rate limit. Try again later.'
+  if (code === 'provider_payment_required') return 'The provider rejected this request because the account or selected route requires available credits.'
   if (code === 'provider_no_text') {
     const fields = [
       `HTTP ${typeof diagnostic?.httpStatus === 'number' ? diagnostic.httpStatus : 'unknown'}`,
@@ -44,19 +46,20 @@ function describePromptError(error: unknown): string {
       `${typeof diagnostic?.citationCount === 'number' ? diagnostic.citationCount : 0} citations`,
       diagnostic?.refusalPresent === true ? 'refusal present' : null,
     ].filter(Boolean)
-    return `OpenRouter responded but Oppserve found no text to display (${fields.join(' · ')}).`
+    return `The provider responded but Oppserve found no text to display (${fields.join(' · ')}).`
   }
-  if (code === 'provider_invalid_response') return `OpenRouter returned a response Oppserve could not read (HTTP ${typeof diagnostic?.httpStatus === 'number' ? diagnostic.httpStatus : 'unknown'}; ${diagnostic?.responseParsed === false ? 'response was not valid JSON or exceeded the response limit' : 'unexpected response shape'}).`
+  if (code === 'provider_invalid_response') return `The provider returned a response Oppserve could not read (HTTP ${typeof diagnostic?.httpStatus === 'number' ? diagnostic.httpStatus : 'unknown'}; ${diagnostic?.responseParsed === false ? 'response was not valid JSON or exceeded the response limit' : 'unexpected response shape'}).`
   if (code === 'provider_request_failure') {
     const status = typeof diagnostic?.httpStatus === 'number'
       ? diagnostic.httpStatus
       : typeof details?.statusCode === 'number' ? details.statusCode : 'unknown'
-    return `OpenRouter rejected or could not complete this request (HTTP ${status}).`
+    return `The provider rejected or could not complete this request (HTTP ${status}).`
   }
   return 'The prompt request could not be completed.'
 }
 
 export default function PromptPlayground({ apiCall }: { apiCall: ApiCall }) {
+  const [provider, setProvider] = useState<'openrouter' | 'groq'>('openrouter')
   const [prompt, setPrompt] = useState('')
   const [webSearch, setWebSearch] = useState(true)
   const [busy, setBusy] = useState(false)
@@ -72,7 +75,7 @@ export default function PromptPlayground({ apiCall }: { apiCall: ApiCall }) {
     try {
       const response = await apiCall<PromptPlaygroundResult>('/api/admin/operations/prompt-test', {
         method: 'POST',
-        body: JSON.stringify({ prompt, webSearch }),
+        body: JSON.stringify({ provider, prompt, webSearch }),
       })
       setResult(response)
     } catch (reason) {
@@ -84,22 +87,29 @@ export default function PromptPlayground({ apiCall }: { apiCall: ApiCall }) {
 
   return <section className="staff-prompt-playground" aria-labelledby="prompt-playground-title">
     <div className="staff-ops-panel-title">
-      <div><span className="staff-eyebrow">PRIVATE ADMIN TEST</span><h3 id="prompt-playground-title">OpenRouter prompt playground</h3></div>
-      <span>Fixed model · openrouter/free</span>
+      <div><span className="staff-eyebrow">PRIVATE ADMIN TEST</span><h3 id="prompt-playground-title">Provider prompt playground</h3></div>
+      <span>Fixed model · {provider === 'groq' ? 'openai/gpt-oss-120b' : 'openrouter/free'}</span>
     </div>
-    <p className="staff-prompt-playground-intro">Send your own prompt through Oppserve’s configured OpenRouter API. This does not read from or write to the catalogue, and the prompt and response are not saved by Oppserve.</p>
+    <p className="staff-prompt-playground-intro">Send your own prompt through the selected configured provider. This does not read from or write to the catalogue, and the prompt and response are not saved by Oppserve.</p>
     <form onSubmit={event => void submit(event)}>
+      <label htmlFor="staff-prompt-provider">Provider</label>
+      <select id="staff-prompt-provider" value={provider} onChange={event => { setProvider(event.target.value as 'openrouter' | 'groq'); setError(''); setResult(null) }}>
+        <option value="openrouter">OpenRouter · openrouter/free</option>
+        <option value="groq">Groq · openai/gpt-oss-120b</option>
+      </select>
       <label htmlFor="staff-prompt-playground-input">Prompt</label>
       <textarea id="staff-prompt-playground-input" value={prompt} onChange={event => setPrompt(event.target.value)}
         maxLength={12_000} rows={8} required placeholder="Write the prompt you want to try…" />
       <div className="staff-prompt-playground-controls">
         <label className="staff-prompt-search-toggle">
           <input type="checkbox" checked={webSearch} onChange={event => setWebSearch(event.target.checked)} />
-          <span>Allow model-directed web search</span>
+          <span>{provider === 'groq' ? 'Require Groq browser search' : 'Allow model-directed web search'}</span>
         </label>
-        <button type="submit" disabled={busy || !prompt.trim()}>{busy ? 'Waiting for OpenRouter…' : 'Send prompt'}</button>
+        <button type="submit" disabled={busy || !prompt.trim()}>{busy ? `Waiting for ${provider === 'groq' ? 'Groq' : 'OpenRouter'}…` : 'Send prompt'}</button>
       </div>
-      {webSearch && <p className="staff-prompt-playground-cost-note">Model-directed search uses provider-native search only, with up to 3 searches. No third-party search-engine fallback is enabled. If the free model route selects an endpoint without native search, the request may fail.</p>}
+      {webSearch && <p className="staff-prompt-playground-cost-note">{provider === 'groq'
+        ? 'Groq search is required for this request using Groq’s built-in browser_search tool. Groq documents this tool as powered by Exa; usage and any charges follow your Groq account.'
+        : 'Model-directed search uses provider-native search only, with up to 3 searches. No third-party search-engine fallback is enabled. If the free model route selects an endpoint without native search, the request may fail.'}</p>}
     </form>
     {error && <p className="staff-prompt-playground-error" role="alert">{error}</p>}
     {result && <div className="staff-prompt-playground-result" aria-live="polite">

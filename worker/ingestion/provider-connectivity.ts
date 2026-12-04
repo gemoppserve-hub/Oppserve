@@ -1,4 +1,4 @@
-export type ConnectivityProviderId = 'gemini' | 'openrouter'
+export type ConnectivityProviderId = 'gemini' | 'openrouter' | 'groq'
 export type ConnectivityState =
   | 'not_configured'
   | 'connection_failure'
@@ -21,9 +21,11 @@ export interface ConnectivityEnv {
   GEMINI_API_KEY?: string
   GEMINI_URL_CONTEXT_MODEL?: string
   OPENROUTER_API_KEY?: string
+  GROQ_API_KEY?: string
 }
 
 const OPENROUTER_MODEL = 'openrouter/free'
+const GROQ_MODEL = 'openai/gpt-oss-120b'
 const MARKER = 'OPPSERVE_CONNECTIVITY_OK'
 const PROMPT = `Reply with exactly this text and nothing else: ${MARKER}`
 const GEMINI_MODEL_PATTERN = /^[a-z0-9.-]{3,100}$/i
@@ -86,6 +88,39 @@ export async function checkProviderConnectivity(
       return result(provider, hasMarker(text) ? 'success' : 'invalid_response', 'ready', model, response.status)
     } catch {
       return result(provider, 'invalid_response', 'ready', model, response.status)
+    }
+  }
+
+  if (provider === 'groq') {
+    if (typeof env.GROQ_API_KEY !== 'string' || !env.GROQ_API_KEY.trim()) {
+      return result(provider, 'not_configured', 'missing_key', GROQ_MODEL)
+    }
+
+    let response: Response
+    try {
+      response = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${env.GROQ_API_KEY}` },
+        body: JSON.stringify({
+          model: GROQ_MODEL,
+          messages: [{ role: 'user', content: PROMPT }],
+          max_completion_tokens: 256,
+          temperature: 1,
+          reasoning_effort: 'low',
+        }),
+        signal: AbortSignal.timeout(15_000),
+      })
+    } catch {
+      return result(provider, 'connection_failure', 'ready', GROQ_MODEL)
+    }
+    if (!response.ok) return result(provider, classifyHttpFailure(response.status), 'ready', GROQ_MODEL, response.status)
+
+    try {
+      const payload = await response.json() as { choices?: Array<{ message?: { content?: unknown } }> }
+      const content = payload.choices?.[0]?.message?.content
+      return result(provider, hasMarker(content) ? 'success' : 'invalid_response', 'ready', GROQ_MODEL, response.status)
+    } catch {
+      return result(provider, 'invalid_response', 'ready', GROQ_MODEL, response.status)
     }
   }
 

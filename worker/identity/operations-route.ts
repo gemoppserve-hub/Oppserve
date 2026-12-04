@@ -26,6 +26,7 @@ export interface OperationsRouteEnv {
   GEMINI_URL_CONTEXT_MODEL?: string
   GEMINI_API_KEY?: string
   OPENROUTER_API_KEY?: string
+  GROQ_API_KEY?: string
 }
 
 const headers = { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' }
@@ -215,31 +216,35 @@ export async function handleAdminOperationsRequest(
       const status = auth.reason === 'unauthenticated' ? 401 : auth.reason === 'forbidden' ? 403 : 503
       return json({ error: auth.reason === 'unauthenticated' ? 'authentication_required' : auth.reason }, status)
     }
-    if (!env.OPENROUTER_API_KEY?.trim()) return json({ error: 'openrouter_not_configured' }, 503)
     const payload = await readPromptTestJson(request)
-    const parsed = z.object({ prompt: z.string().trim().min(1).max(12_000), webSearch: z.boolean() }).strict().safeParse(payload)
+    const parsed = z.object({ provider: z.enum(['openrouter', 'groq']).default('openrouter'), prompt: z.string().trim().min(1).max(12_000), webSearch: z.boolean() }).strict().safeParse(payload)
     if (!parsed.success) return json({ error: 'invalid_request' }, 400)
+    const provider = parsed.data.provider
+    const apiKey = provider === 'groq' ? env.GROQ_API_KEY : env.OPENROUTER_API_KEY
+    const model = provider === 'groq' ? 'openai/gpt-oss-120b' : 'openrouter/free'
+    if (!apiKey?.trim()) return json({ error: `${provider}_not_configured` }, 503)
 
     let providerResponse: Response
     const providerRequestStartedAt = Date.now()
     const providerRequestTimeoutMs = 120_000
     try {
-      providerResponse = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+      const isGroq = provider === 'groq'
+      providerResponse = await fetch(isGroq ? 'https://api.groq.com/openai/v1/chat/completions' : 'https://openrouter.ai/api/v1/chat/completions', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${env.OPENROUTER_API_KEY}`,
-          'HTTP-Referer': 'https://oppserve.pages.dev',
-          'X-Title': 'Oppserve Prompt Playground',
+          Authorization: `Bearer ${apiKey}`,
+          ...(!isGroq ? { 'HTTP-Referer': 'https://oppserve.pages.dev', 'X-Title': 'Oppserve Prompt Playground' } : {}),
         },
         body: JSON.stringify({
-          model: 'openrouter/free',
+          model,
           messages: [{ role: 'user', content: parsed.data.prompt }],
-          max_tokens: 3_000,
-          ...(parsed.data.webSearch ? { max_tool_calls: 3 } : {}),
-          ...(parsed.data.webSearch ? {
-            tools: [{ type: 'openrouter:web_search', parameters: { engine: 'native', max_results: 5, max_uses: 3, max_total_results: 12 } }],
-          } : {}),
+          ...(isGroq ? { max_completion_tokens: 3_000, ...(parsed.data.webSearch ? { reasoning_effort: 'low', citation_options: 'enabled' } : {}) } : { max_tokens: 3_000 }),
+          ...(!isGroq && parsed.data.webSearch ? { max_tool_calls: 3 } : {}),
+          ...(parsed.data.webSearch ? isGroq
+            ? { tools: [{ type: 'browser_search' }], tool_choice: 'required' }
+            : { tools: [{ type: 'openrouter:web_search', parameters: { engine: 'native', max_results: 5, max_uses: 3, max_total_results: 12 } }] }
+            : {}),
         }),
         signal: AbortSignal.timeout(providerRequestTimeoutMs),
       })
@@ -251,7 +256,8 @@ export async function handleAdminOperationsRequest(
       return json({
         error: timedOut ? 'provider_timeout' : 'provider_connection_failure',
         diagnostics: {
-          phase: 'openrouter_request',
+          provider,
+          phase: 'provider_request',
           elapsedMs: Math.max(0, Date.now() - providerRequestStartedAt),
           timeoutMs: providerRequestTimeoutMs,
           errorName,
@@ -267,12 +273,12 @@ export async function handleAdminOperationsRequest(
       return json({
         error,
         statusCode: providerResponse.status,
-        diagnostics: { httpStatus: providerResponse.status },
+        diagnostics: { provider, httpStatus: providerResponse.status },
       }, providerResponse.status === 429 ? 429 : 502)
     }
     if (typeof providerPayload !== 'object' || providerPayload === null) return json({
       error: 'provider_invalid_response',
-      diagnostics: { httpStatus: providerResponse.status, contentType: providerResponse.headers.get('Content-Type'), responseParsed: false },
+      diagnostics: { provider, httpStatus: providerResponse.status, contentType: providerResponse.headers.get('Content-Type'), responseParsed: false },
     }, 502)
     const responseBody = providerPayload as Record<string, unknown>
     const choices = Array.isArray(responseBody.choices) ? responseBody.choices : []
@@ -290,6 +296,7 @@ export async function handleAdminOperationsRequest(
     if (!content.trim()) return json({
       error: 'provider_no_text',
       diagnostics: {
+        provider,
         httpStatus: providerResponse.status,
         responseId: typeof responseBody.id === 'string' ? responseBody.id.slice(0, 120) : null,
         servedModel,
@@ -303,8 +310,8 @@ export async function handleAdminOperationsRequest(
     }, 502)
     const usage = typeof responseBody.usage === 'object' && responseBody.usage !== null ? responseBody.usage as Record<string, unknown> : null
     return json({
-      provider: 'openrouter',
-      requestedModel: 'openrouter/free',
+      provider,
+      requestedModel: model,
       servedModel,
       webSearchRequested: parsed.data.webSearch,
       response: content.slice(0, 40_000),
@@ -326,7 +333,7 @@ export async function handleAdminOperationsRequest(
       return json({ error: auth.reason === 'unauthenticated' ? 'authentication_required' : auth.reason }, status)
     }
     const payload = await readJson(request)
-    const parsed = z.object({ provider: z.enum(['gemini', 'openrouter']) }).strict().safeParse(payload)
+    const parsed = z.object({ provider: z.enum(['gemini', 'openrouter', 'groq']) }).strict().safeParse(payload)
     if (!parsed.success) return json({ error: 'invalid_request' }, 400)
     return json({ result: await checkProviderConnectivity(parsed.data.provider, env) })
   }

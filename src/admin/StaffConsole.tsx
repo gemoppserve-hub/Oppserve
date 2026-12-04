@@ -304,7 +304,7 @@ type AiProviderStatus = {
   lastObserved: null | { outcome: string; statusCode: number | null; providerStatus: string | null; quotaMetric: string | null; quotaId: string | null; retryAfterSeconds: number | null; model: string; at: string; inputTokens: number | null; outputTokens: number | null; totalTokens: number | null }
 }
 type ProviderConnectivityResult = {
-  provider: 'gemini' | 'openrouter'
+  provider: 'gemini' | 'openrouter' | 'groq'
   state: 'not_configured' | 'connection_failure' | 'authentication_failure' | 'quota_or_rate_limit' | 'model_or_request_failure' | 'invalid_response' | 'success'
   configuration: 'ready' | 'missing_key' | 'missing_model' | 'invalid_model'
   requestedModel: string | null
@@ -455,7 +455,7 @@ export default function StaffConsole() {
   const [errorHeading, setErrorHeading] = useState('Could not load the staff workspace')
   const [notice, setNotice] = useState('')
   const [busy, setBusy] = useState('')
-  const [connectivityResults, setConnectivityResults] = useState<Partial<Record<'gemini' | 'openrouter', ProviderConnectivityResult>>>({})
+  const [connectivityResults, setConnectivityResults] = useState<Partial<Record<'gemini' | 'openrouter' | 'groq', ProviderConnectivityResult>>>({})
   const [connectivityError, setConnectivityError] = useState('')
   const [newProviderSubject, setNewProviderSubject] = useState('')
   const [newRole, setNewRole] = useState<StaffRole>('editor')
@@ -908,7 +908,7 @@ export default function StaffConsole() {
     finally { setBusy('') }
   }
 
-  async function checkProvider(provider: 'gemini' | 'openrouter') {
+  async function checkProvider(provider: 'gemini' | 'openrouter' | 'groq') {
     setBusy(`provider-check:${provider}`)
     setConnectivityError('')
     setConnectivityResults(current => ({ ...current, [provider]: undefined }))
@@ -1424,8 +1424,16 @@ export default function StaffConsole() {
                     {connectivityResults.openrouter && <ProviderCheckResult result={connectivityResults.openrouter} />}
                   </div>}
                 </article>})}
+                  <article className="staff-provider-status" key="Groq prompt playground">
+                    <div><b>Groq · prompt playground</b><span>Not used by discovery runs</span></div>
+                    <p>Groq is available for administrator prompt experiments with a fixed search-capable model. The connectivity check sends one tiny fixed prompt without web search.</p>
+                    <div className="staff-provider-check">
+                      <button type="button" onClick={() => void checkProvider('groq')} disabled={Boolean(busy)}>{busy === 'provider-check:groq' ? 'Checking…' : 'Check Groq connectivity'}</button>
+                      {connectivityResults.groq && <ProviderCheckResult result={connectivityResults.groq} />}
+                    </div>
+                  </article>
                 {connectivityError && <p className="staff-inline-error" role="status">{connectivityError}</p>}
-                <p className="staff-ops-caveat">Each check sends one tiny fixed prompt directly to that provider. It uses no candidate, source, catalogue, preference, or staff identity data. A marker match confirms connectivity only; it does not validate extraction or publishing.</p>
+                <p className="staff-ops-caveat">Each check sends one tiny fixed prompt directly to that provider. It uses no candidate, source, catalogue, preference, or staff identity data. Groq’s connectivity check does not enable browser search. A marker match confirms connectivity only; it does not validate extraction or publishing.</p>
                 <p className="staff-ops-caveat">Each provider is reported separately. Gemini quota is shown only after Gemini returns quota details. Workers AI neurons are not estimated here; check Cloudflare for its account allocation and current consumption.</p>
               </section>
               </div>

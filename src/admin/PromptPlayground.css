@@ -3,6 +3,8 @@
 .staff-prompt-playground form { display: grid; gap: 9px; }
 .staff-prompt-playground form > label { color: #405b49; font-size: 14px; font-weight: 650; }
 .staff-prompt-playground textarea { width: 100%; min-height: 180px; box-sizing: border-box; resize: vertical; padding: 12px; border: 1px solid #cad7c9; border-radius: 10px; background: #fff; color: #263b2e; font: 14px/1.55 ui-monospace, SFMono-Regular, Consolas, monospace; }
+.staff-prompt-playground select { width: 100%; min-height: 42px; box-sizing: border-box; padding: 8px 12px; border: 1px solid #cad7c9; border-radius: 10px; background: #fff; color: #263b2e; font: inherit; font-size: 14px; }
+.staff-prompt-playground select:focus-visible { outline: 2px solid #6d8a72; outline-offset: 2px; }
 .staff-prompt-playground textarea:focus-visible { outline: 2px solid #6d8a72; outline-offset: 2px; }
 .staff-prompt-playground-controls { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; }
 .staff-prompt-search-toggle { display: inline-flex; align-items: center; gap: 8px; color: #405b49; font-size: 14px; cursor: pointer; }
