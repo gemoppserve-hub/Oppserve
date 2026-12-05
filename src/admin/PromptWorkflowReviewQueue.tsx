@@ -45,7 +45,7 @@ export default function PromptWorkflowReviewQueue({ apiCall, onOpenDraft }: { ap
       if (!result.opportunityId) throw new Error('draft_not_created')
       acceptedOpportunityId = result.opportunityId
       if (result.alreadyAccepted) {
-        const message = 'This item is already in Drafts. Its saved evidence is available for an optional spot-check.'
+        const message = 'This opportunity is already prepared for publication review. Its source evidence is available for an optional spot-check.'
         setStatus({ title: item.title, opportunityId: result.opportunityId, message })
         await load()
         onOpenDraft(result.opportunityId, message)
@@ -67,10 +67,10 @@ export default function PromptWorkflowReviewQueue({ apiCall, onOpenDraft }: { ap
       })
       const applied = await apiCall<{ applied: number; skipped: number; unmatched: number }>(`/api/admin/research-workflow/runs/${item.runId}/enrichment/apply`, { method: 'POST', body: '{}' })
       const message = applied.applied
-          ? `Draft created. AI checked missing details and saved ${applied.applied} evidence-backed update${applied.applied === 1 ? '' : 's'} for optional spot-checks.`
+          ? `Ready for publication review. AI checked missing details and saved ${applied.applied} evidence-backed update${applied.applied === 1 ? '' : 's'} for optional spot-checks.`
           : applied.skipped || applied.unmatched
-            ? 'Draft created. AI searched for missing details, but some findings could not be applied automatically. The saved follow-up result is available in the playground if an edge case needs attention.'
-            : 'Draft created. AI checked for missing details and found no additional supported updates. Existing source evidence is available for optional spot-checks.'
+            ? 'Prepared for publication review. AI searched for missing details, but some findings could not be applied automatically. The saved follow-up result is available if an edge case needs attention.'
+            : 'Ready for publication review. AI checked for missing details and found no additional supported updates. Existing source evidence is available for optional spot-checks.'
       setStatus({ title: item.title, opportunityId: result.opportunityId, message })
       await load()
       onOpenDraft(result.opportunityId, message)
@@ -78,12 +78,12 @@ export default function PromptWorkflowReviewQueue({ apiCall, onOpenDraft }: { ap
       const code = reason instanceof Error ? reason.message : ''
       await load()
       if (acceptedOpportunityId) {
-        const message = 'Draft created, but its automatic detail search did not finish. You can continue with the saved record and use the playground follow-up only if needed.'
+        const message = 'The record is saved for publication review, but its automatic detail search did not finish. You can review the evidence and publish it if the available details are sufficient.'
         setStatus({ title: item.title, opportunityId: acceptedOpportunityId, message })
         onOpenDraft(acceptedOpportunityId, message)
       } else {
         setError(code === 'source_requires_admin_review'
-          ? 'This source has an unresolved or restricted status. An administrator must update its source status before it can become a draft.'
+          ? 'This source is explicitly paused or rejected. An administrator must restore it before it can be shared.'
           : code === 'acceptance_in_progress'
             ? 'This item is already being accepted. Refresh the review list in a moment.'
             : 'Oppserve could not update this review item. Refresh and try again.')
@@ -93,18 +93,18 @@ export default function PromptWorkflowReviewQueue({ apiCall, onOpenDraft }: { ap
 
   return <section className="workflow-review-queue" aria-labelledby="workflow-review-title">
     <div className="workflow-review-head"><div><span className="staff-eyebrow">PROMPT-LED RESULTS</span><h3 id="workflow-review-title">Research results to review</h3></div><span>{loading ? 'Loading…' : `${items.length} waiting`}</span></div>
-    <p>These leads came from the staged research prompts. Accept a lead to create a private Draft; the workflow then searches for missing details and keeps the source evidence there.</p>
+    <p>These leads came from the staged research prompts. Investigating a lead checks for useful missing details, then opens one publication review. Source quotes stay available for optional spot-checks.</p>
     {error && <p className="workflow-review-error" role="alert">{error}</p>}
-    {status && <div className="workflow-review-status" role="status"><div><b>{status.title}</b><p>{status.message}</p></div><button type="button" onClick={() => onOpenDraft(status.opportunityId)}>Open Draft</button></div>}
+    {status && <div className="workflow-review-status" role="status"><div><b>{status.title}</b><p>{status.message}</p></div><button type="button" onClick={() => onOpenDraft(status.opportunityId)}>Open review</button></div>}
     {loading ? <div className="workflow-review-empty" role="status">Loading prompt-led results…</div> : items.length === 0
       ? <div className="workflow-review-empty">No prompt-led results are waiting for review.</div>
       : <div className="workflow-review-list">{items.map(item => <article key={item.itemId} className="workflow-review-item">
         <div className="workflow-review-item-copy"><span className="workflow-review-tag">READY FOR STAFF DECISION</span><h4>{item.title}</h4><p className="workflow-review-organizer">{item.organizer}</p><p>{item.item.summary}</p>
           <details className="workflow-review-evidence"><summary>Lead details and cited evidence</summary><dl><div><dt>Deadline</dt><dd>{item.item.deadline || 'Not found'}</dd></div><div><dt>Event</dt><dd>{item.item.eventDate || 'Not found'}</dd></div><div><dt>Suggested fields</dt><dd>{item.item.fields?.join(', ') || 'Not assigned'}</dd></div></dl>
             <q>{item.item.excerpt}</q><a href={item.sourceUrl} target="_blank" rel="noopener noreferrer">Open cited announcement ↗</a>
-            <p className="workflow-review-evidence-note">After acceptance, Groq automatically searches for missing details and saves source quotes with the private Draft. Staff can open those records for an edge-case check.</p></details>
+            <p className="workflow-review-evidence-note">A focused search for missing details runs before the publication review opens. Source quotes remain available for edge-case spot-checks.</p></details>
         </div>
-        <div className="workflow-review-actions"><button type="button" className="workflow-review-accept" onClick={() => void decide(item, 'accept')} disabled={Boolean(busy)}>{busy === item.itemId ? 'Creating Draft and checking details…' : 'Accept and create Draft'}</button><button type="button" onClick={() => void decide(item, 'dismiss')} disabled={Boolean(busy)}>Dismiss</button></div>
+        <div className="workflow-review-actions"><button type="button" className="workflow-review-accept" onClick={() => void decide(item, 'accept')} disabled={Boolean(busy)}>{busy === item.itemId ? 'Investigating details…' : 'Investigate & review'}</button><button type="button" onClick={() => void decide(item, 'dismiss')} disabled={Boolean(busy)}>Dismiss</button></div>
       </article>)}</div>}
   </section>
 }

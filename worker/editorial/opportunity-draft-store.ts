@@ -298,7 +298,7 @@ export async function createManualEditorialDraft(
       SELECT source_id, name, homepage_url, trust_state, added_by, source_category, enabled, created_at, last_checked_at
       FROM sources WHERE source_id = ? LIMIT 1
     `).bind(parsed.data.sourceId).first<SourceRow>()
-    if (!row || !(row.trust_state === 'trusted' || (row.trust_state === 'suggested' && row.enabled === 0))) return { ok: false, reason: 'source_not_trusted' }
+    if (!row || !['trusted', 'suggested', 'pending'].includes(row.trust_state)) return { ok: false, reason: 'source_not_trusted' }
     const source: SourceRecord = {
       id: row.source_id, name: row.name, homepageUrl: row.homepage_url,
       trustState: row.trust_state, addedBy: row.added_by, enabled: row.enabled === 1,
@@ -316,12 +316,12 @@ export async function createManualEditorialDraft(
     const summary = parsed.data.summary ?? 'Draft summary requires editorial completion. Verify the opportunity details against the cited source before publication.'
     const staffGuard = `EXISTS (SELECT 1 FROM staff_access a WHERE a.staff_principal_id = ? AND a.active = 1 AND a.role IN ('editor', 'administrator'))`
     const opportunityGuard = `EXISTS (SELECT 1 FROM opportunities WHERE opportunity_id = ? AND editorial_state = 'draft' AND record_mode = 'illustrative')`
-    const sourceGuard = `EXISTS (SELECT 1 FROM sources WHERE source_id = ? AND (trust_state = 'trusted' OR (trust_state = 'suggested' AND enabled = 0)))`
-    const suggestedSource = row.trust_state === 'suggested'
-    const evidenceField = suggestedSource ? 'other' : 'title'
-    const evidenceAuthority = suggestedSource ? 'unknown' : row.source_category === 'aggregator_newsletter' ? 'discovery' : 'unknown'
-    const evidenceMethod = suggestedSource ? 'ai' : 'editor'
-    const evidenceConfidence = suggestedSource ? 0.35 : 0.8
+    const sourceGuard = `EXISTS (SELECT 1 FROM sources WHERE source_id = ? AND trust_state IN ('trusted', 'suggested', 'pending'))`
+    const untrustedSource = row.trust_state !== 'trusted'
+    const evidenceField = untrustedSource ? 'other' : 'title'
+    const evidenceAuthority = untrustedSource ? 'unknown' : row.source_category === 'aggregator_newsletter' ? 'discovery' : 'unknown'
+    const evidenceMethod = untrustedSource ? 'ai' : 'editor'
+    const evidenceConfidence = untrustedSource ? 0.35 : 0.8
     const statements: D1PreparedStatement[] = [
       db.prepare(`INSERT INTO opportunities (
         opportunity_id, title, organizer, opportunity_type, summary, location_mode, location_label,
@@ -796,9 +796,9 @@ export async function publishEditorialDraft(
   try {
     const db = env.CATALOGUE_DB
     const loaded = await loadDraftBundle(db, input.opportunityId)
-    if (!loaded || loaded.row.editorial_state !== 'in_review') return { ok: false, reason: 'not_found' }
+    if (!loaded || !['draft', 'in_review'].includes(loaded.row.editorial_state)) return { ok: false, reason: 'not_found' }
     if (loaded.row.updated_at !== input.expectedUpdatedAt) return { ok: false, reason: 'stale_draft' }
-    if (loaded.bundle.sources.some(source => source.trustState !== 'trusted' && !(source.trustState === 'suggested' && !source.enabled))) return { ok: false, reason: 'invalid_record' }
+    if (loaded.bundle.sources.some(source => !['trusted', 'suggested', 'pending'].includes(source.trustState))) return { ok: false, reason: 'invalid_record' }
     if (!await evidencePagesBelongToLinkedSources(env.CATALOGUE_DB, loaded.bundle.sources, loaded.bundle.evidence)) return { ok: false, reason: 'invalid_record' }
     const current = loaded.bundle.opportunities[0]
     const publishedAt = nextTimestampAfter(input.expectedUpdatedAt)
@@ -808,10 +808,10 @@ export async function publishEditorialDraft(
     catch { return { ok: false, reason: 'invalid_record' } }
     const results = await db.batch([
       db.prepare(`UPDATE opportunities SET editorial_state = 'published', record_mode = 'verified', checked_at = ?, published_at = ?, updated_at = ?
-        WHERE opportunity_id = ? AND editorial_state = 'in_review' AND record_mode = 'illustrative' AND updated_at = ?
+        WHERE opportunity_id = ? AND editorial_state IN ('draft', 'in_review') AND record_mode = 'illustrative' AND updated_at = ?
           AND EXISTS (SELECT 1 FROM source_opportunities so WHERE so.opportunity_id = opportunities.opportunity_id)
           AND NOT EXISTS (SELECT 1 FROM source_opportunities so JOIN sources s ON s.source_id = so.source_id
-            WHERE so.opportunity_id = opportunities.opportunity_id AND NOT (s.trust_state = 'trusted' OR (s.trust_state = 'suggested' AND s.enabled = 0)))
+            WHERE so.opportunity_id = opportunities.opportunity_id AND s.trust_state NOT IN ('trusted', 'suggested', 'pending'))
           AND EXISTS (SELECT 1 FROM staff_access a WHERE a.staff_principal_id = ? AND a.active = 1 AND a.role IN ('editor', 'administrator'))`)
         .bind(publishedAt, publishedAt, publishedAt, input.opportunityId, input.expectedUpdatedAt, input.editorId),
       db.prepare(`UPDATE evidence_observations SET review_state = 'accepted', observed_at = ? WHERE opportunity_id = ?

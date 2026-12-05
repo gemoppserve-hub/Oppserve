@@ -27,6 +27,7 @@ export type Opportunity = {
   source: string
   sources: Array<{ name: string; url: string | null }>
   evidenceLinks: Array<{ fieldPath: string; authorityRole: 'primary' | 'discovery' | 'unknown'; url: string; sourceName: string }>
+  sourceTrust?: 'trusted' | 'community-shared'
   recordMode: OpportunityRecord['recordMode']
   featured: boolean
   adminVerified: boolean
@@ -83,6 +84,7 @@ export function toOpportunityView(record: OpportunityRecord, bundle: CatalogueBu
       url: item.pageUrl,
       sourceName: bundle.sources.find(source => source.id === item.sourceId)?.name ?? 'Reviewed source',
     })),
+    sourceTrust: sources.length > 0 && sources.every(source => source.trustState === 'trusted') ? 'trusted' : 'community-shared',
     recordMode: record.recordMode,
     featured: record.featured,
     adminVerified: record.adminVerified,

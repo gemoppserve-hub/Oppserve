@@ -139,15 +139,17 @@ export default function EditorialDraftEditor({ opportunityId, suggestions, avail
   }
 
   async function publish() {
-    if (!draft) return
+    if (!draft || !data) return
     setBusy(true); setError(''); setNotice('')
     try {
-      await apiCall(`/api/editorial/drafts/${opportunityId}/publish`, { method: 'POST', body: JSON.stringify({ expectedUpdatedAt: draft.updatedAt }) })
+      const evidence = data.evidence.map(item => ({ id: item.id, sourceId: item.sourceId, fieldPath: item.fieldPath, authorityRole: item.authorityRole, pageUrl: item.pageUrl, excerpt: item.excerpt, confidence: item.confidence }))
+      const saved = await apiCall<{ updatedAt: string }>(`/api/editorial/drafts/${opportunityId}`, { method: 'PUT', body: JSON.stringify({ expectedUpdatedAt: draft.updatedAt, editorialState: 'in_review', ...data, evidence }) })
+      await apiCall(`/api/editorial/drafts/${opportunityId}/publish`, { method: 'POST', body: JSON.stringify({ expectedUpdatedAt: saved.updatedAt }) })
       setNotice('Opportunity published to the public catalogue.')
       onChanged(); onClose()
     } catch (reason) {
       const code = reason instanceof Error ? reason.message : ''
-      setError(code === 'invalid_record' ? 'Publication is blocked: claims need evidence from trusted sources, and evidence pages must stay on their official or approved hosts.' : code === 'stale_draft' ? 'This draft changed elsewhere. Reload it before publishing.' : 'The opportunity could not be published.')
+      setError(code === 'invalid_record' ? 'Publication needs a title, organizer, and supporting evidence for any stated dates or eligibility. Each evidence link must use the cited source’s host.' : code === 'stale_draft' ? 'This draft changed elsewhere. Reload it before publishing.' : 'The opportunity could not be published.')
     } finally { setBusy(false) }
   }
 
@@ -157,7 +159,6 @@ export default function EditorialDraftEditor({ opportunityId, suggestions, avail
      { label: 'Title, organizer and summary are complete', complete: Boolean(data.title.trim() && data.organizer.trim() && data.summary.trim()) },
      { label: 'At least one relevant field and participation format are selected', complete: data.fields.length > 0 && data.formats.length > 0 },
      { label: 'A source and supporting evidence are attached', complete: draft.sources.length > 0 && data.evidence.some(item => item.pageUrl.trim() && item.excerpt.trim()) },
-     { label: 'Record is in publication review', complete: draft.editorialState === 'in_review' },
    ]
 
   const authorityNote = (evidenceIds: string[]) => {
@@ -195,7 +196,7 @@ export default function EditorialDraftEditor({ opportunityId, suggestions, avail
      <header className="draft-editor-head"><div><span className="staff-eyebrow">{draft.editorialState === 'published' ? 'PUBLIC · PUBLISHED' : `PRIVATE · ${draft.editorialState === 'in_review' ? 'IN REVIEW' : 'DRAFT'}`}</span><h2 id="draft-editor-title">Edit opportunity</h2><p>{draft.editorialState === 'published' ? 'Changes save to the current public card and are recorded in the editorial audit.' : 'The research workflow fills supported details and keeps the source evidence. Staff verification stays separate; these sections are here for corrections and edge cases.'}</p></div><button className="draft-editor-close" onClick={onClose}>Close</button></header>
     <section className="draft-publication-checklist" aria-labelledby="draft-publication-checklist-title">
       <div><span className="staff-eyebrow">BEFORE PUBLISHING</span><h3 id="draft-publication-checklist-title">Publication checklist</h3><p>This is the short publication readiness summary. Supporting research details and source quotes are kept below for optional spot-checks.</p></div>
-      <ul>{publicationChecklist.map(item => <li key={item.label} className={item.complete ? 'complete' : 'incomplete'}><span aria-hidden="true">{item.complete ? '✓' : '○'}</span>{item.label}{item.label.startsWith('Record is') && !item.complete && <span className="draft-checklist-action">Use “Save &amp; send to review” below</span>}</li>)}</ul>
+      <ul>{publicationChecklist.map(item => <li key={item.label} className={item.complete ? 'complete' : 'incomplete'}><span aria-hidden="true">{item.complete ? '✓' : '○'}</span>{item.label}</li>)}</ul>
     </section>
     <details className="draft-review-group">
       <summary><strong>Sources attached to this draft</strong><span>{draft.sources.length} source{draft.sources.length === 1 ? '' : 's'}</span></summary>
@@ -233,6 +234,6 @@ export default function EditorialDraftEditor({ opportunityId, suggestions, avail
        <section><div className="draft-editor-section-head"><div><p>Short excerpts and exact page URLs are retained for edge cases. AI evidence remains distinct from staff verification.</p></div><button type="button" onClick={addEvidence}>Add evidence</button></div>{data.evidence.map(item => <article className="draft-evidence-card" key={item.id}><div className="draft-form-grid"><label>Source<select value={item.sourceId} onChange={event => updateEvidence(item.id, { sourceId: event.target.value })}>{draft.sources.map(source => <option key={source.id} value={source.id}>{source.name}</option>)}</select></label><label>Supports<select value={item.fieldPath} onChange={event => updateEvidence(item.id, { fieldPath: event.target.value })}>{evidencePaths.map(path => <option key={path}>{path}</option>)}</select></label><label>Evidence role<select value={item.authorityRole} onChange={event => updateEvidence(item.id, { authorityRole: event.target.value as Evidence['authorityRole'] })}><option value="unknown">Not assessed</option><option value="primary">Original organizer, publisher or funder</option><option value="discovery">Aggregator, newsletter or secondary reference</option></select></label><label className="draft-form-wide">Evidence page URL<input type="url" value={item.pageUrl} onChange={event => updateEvidence(item.id, { pageUrl: event.target.value })} /></label><label className="draft-form-wide">Short excerpt<textarea rows={2} maxLength={2000} value={item.excerpt} onChange={event => updateEvidence(item.id, { excerpt: event.target.value })} /></label></div>{data.evidence.length > 1 && <button type="button" className="draft-remove-evidence" onClick={() => { update('evidence', data.evidence.filter(value => value.id !== item.id)); for (const key of ['eventDate', 'deadline', 'eligibility', 'cost', 'funding'] as const) { const claim = data[key]; const competingClaims = 'competingClaims' in claim ? (claim.competingClaims ?? []).map(alternative => ({ ...alternative, evidenceIds: alternative.evidenceIds.filter(value => value !== item.id) })) : []; patchClaim(key, { evidenceIds: claim.evidenceIds.filter(value => value !== item.id), competingClaims }) } }}>Remove evidence</button>}</article>)}</section>
       </details>
     </div>
-     <footer className="draft-editor-actions"><span>{draft.editorialState === 'published' ? 'The card stays public while your changes are saved.' : 'Publication is always a separate step and checks evidence again on the server.'}</span>{draft.editorialState === 'published' ? <button type="button" className="draft-primary-action" disabled={busy} onClick={() => void save('published')}>Save public card changes</button> : <><button type="button" disabled={busy} onClick={() => void save('draft')}>Save private draft</button><button type="button" className="draft-primary-action" disabled={busy} onClick={() => void save('in_review')}>Save &amp; send to review</button>{draft.editorialState === 'in_review' && <button type="button" className="draft-publish-action" disabled={busy} onClick={() => void publish()}>Publish publicly</button>}</>}</footer>
+     <footer className="draft-editor-actions"><span>{draft.editorialState === 'published' ? 'The card stays public while your changes are saved.' : 'Review the key details, then publish in one step. Evidence remains available for spot-checks.'}</span>{draft.editorialState === 'published' ? <button type="button" className="draft-primary-action" disabled={busy} onClick={() => void save('published')}>Save public card changes</button> : <><button type="button" disabled={busy} onClick={() => void save('draft')}>Save private draft</button><button type="button" className="draft-publish-action" disabled={busy} onClick={() => void publish()}>{busy ? 'Publishing…' : 'Publish publicly'}</button></>}</footer>
   </section>
 }

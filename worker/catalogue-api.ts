@@ -254,27 +254,27 @@ async function hydrateCatalogueBundle(db: D1Database, page: OpportunityRow[]): P
     selectRows<SourceRow>(db,
       `SELECT so.opportunity_id, s.source_id, s.name, s.homepage_url, s.trust_state, s.added_by, s.enabled, s.created_at, s.last_checked_at
        FROM source_opportunities so INNER JOIN sources s ON s.source_id = so.source_id
-       WHERE so.opportunity_id IN (${inClause}) AND (s.trust_state = 'trusted' OR (s.trust_state = 'suggested' AND s.enabled = 0))`, ids),
+       WHERE so.opportunity_id IN (${inClause}) AND s.trust_state IN ('trusted', 'suggested', 'pending')`, ids),
     selectRows<EvidenceRow>(db,
       `SELECT e.evidence_id, e.opportunity_id, e.source_id, e.field_path, e.authority_role, e.page_url, e.excerpt, e.observed_at, e.extraction_method, e.confidence, e.review_state
        FROM evidence_observations e INNER JOIN sources s ON s.source_id = e.source_id
-       WHERE e.opportunity_id IN (${inClause}) AND e.review_state = 'accepted' AND (s.trust_state = 'trusted' OR (s.trust_state = 'suggested' AND s.enabled = 0))`, ids),
+       WHERE e.opportunity_id IN (${inClause}) AND e.review_state = 'accepted' AND s.trust_state IN ('trusted', 'suggested', 'pending')`, ids),
     selectRows<ClaimRow>(db, `SELECT * FROM opportunity_claims WHERE opportunity_id IN (${inClause})`, ids),
     selectRows<ClaimEvidenceRow>(db,
       `SELECT ce.claim_id, ce.evidence_id FROM claim_evidence ce INNER JOIN opportunity_claims c ON c.claim_id = ce.claim_id
        INNER JOIN evidence_observations e ON e.evidence_id = ce.evidence_id INNER JOIN sources s ON s.source_id = e.source_id
-       WHERE c.opportunity_id IN (${inClause}) AND e.review_state = 'accepted' AND (s.trust_state = 'trusted' OR (s.trust_state = 'suggested' AND s.enabled = 0))`, ids),
+       WHERE c.opportunity_id IN (${inClause}) AND e.review_state = 'accepted' AND s.trust_state IN ('trusted', 'suggested', 'pending')`, ids),
     selectRows<VariantRow>(db,
       `SELECT cv.variant_id, cv.claim_id, cv.display_label FROM claim_variants cv INNER JOIN opportunity_claims c ON c.claim_id = cv.claim_id
        WHERE c.opportunity_id IN (${inClause}) AND EXISTS (
          SELECT 1 FROM variant_evidence ve INNER JOIN evidence_observations e ON e.evidence_id = ve.evidence_id
          INNER JOIN sources s ON s.source_id = e.source_id WHERE ve.variant_id = cv.variant_id
-         AND e.review_state = 'accepted' AND (s.trust_state = 'trusted' OR (s.trust_state = 'suggested' AND s.enabled = 0))
+         AND e.review_state = 'accepted' AND s.trust_state IN ('trusted', 'suggested', 'pending')
        )`, ids),
     selectRows<VariantEvidenceRow>(db,
       `SELECT ve.variant_id, ve.evidence_id FROM variant_evidence ve INNER JOIN claim_variants cv ON cv.variant_id = ve.variant_id INNER JOIN opportunity_claims c ON c.claim_id = cv.claim_id
        INNER JOIN evidence_observations e ON e.evidence_id = ve.evidence_id INNER JOIN sources s ON s.source_id = e.source_id
-       WHERE c.opportunity_id IN (${inClause}) AND e.review_state = 'accepted' AND (s.trust_state = 'trusted' OR (s.trust_state = 'suggested' AND s.enabled = 0))`, ids),
+       WHERE c.opportunity_id IN (${inClause}) AND e.review_state = 'accepted' AND s.trust_state IN ('trusted', 'suggested', 'pending')`, ids),
     selectRows<SpecialtyRow>(db, `SELECT opportunity_id, specialty_id FROM opportunity_specialties WHERE opportunity_id IN (${inClause})`, ids),
     selectRows<FormatRow>(db, `SELECT opportunity_id, format_id FROM opportunity_formats WHERE opportunity_id IN (${inClause})`, ids),
     selectRows<TopicRow>(db, `SELECT opportunity_id, topic FROM opportunity_topics WHERE opportunity_id IN (${inClause})`, ids),

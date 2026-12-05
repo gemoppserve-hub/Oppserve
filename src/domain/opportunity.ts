@@ -194,8 +194,8 @@ export function validateCatalogueBundle(input: unknown): CatalogueBundle {
     if (opportunity.recordMode === 'verified') {
       if (opportunity.sourceIds.some(id => {
         const source = bundle.sources.find(item => item.id === id)
-        return !source || (source.trustState !== 'trusted' && !(source.trustState === 'suggested' && !source.enabled))
-      })) throw new Error(`Verified opportunity ${opportunity.id} uses a source that has not been approved for editorial publication`)
+        return !source || !['trusted', 'suggested', 'pending'].includes(source.trustState)
+      })) throw new Error(`Verified opportunity ${opportunity.id} uses a paused or rejected source`)
       if (opportunity.evidenceIds.some(id => evidenceById.get(id)?.reviewState !== 'accepted')) throw new Error(`Verified opportunity ${opportunity.id} contains unreviewed evidence`)
       if (!opportunity.checkedAt) throw new Error(`Verified opportunity ${opportunity.id} needs a source check timestamp`)
       const requiredEvidence: Array<[string, EvidenceRecord['fieldPath']]> = [
