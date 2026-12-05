@@ -164,10 +164,12 @@ export async function acceptPromptWorkflowReviewItem(
     if (!source) throw new Error('source_suggestion_failed')
 
     const evidenceFieldPath: Record<string, 'title' | 'organizer' | 'eventDate' | 'deadline' | 'eligibility' | 'fee' | 'funding' | 'format' | 'location' | 'other'> = {
-      title: 'title', organizer: 'organizer', eventDate: 'eventDate', deadline: 'deadline',
-      eligibility: 'eligibility', fee: 'fee', funding: 'funding', cost: 'fee', applicationRoute: 'other',
+      title: 'title', organizer: 'organizer', eventDate: 'eventDate', event_date: 'eventDate',
+      deadline: 'deadline', applicationDeadline: 'deadline', application_deadline: 'deadline',
+      eligibility: 'eligibility', fee: 'fee', fees: 'fee', funding: 'funding', fundingSupport: 'funding',
+      travelSupport: 'funding', cost: 'fee', applicationRoute: 'other', application_route: 'other',
       applicationStatus: 'other', openStatus: 'other', submissionRoute: 'other',
-      participationFormat: 'format', opportunityType: 'format', location: 'location', summary: 'other',
+      participationFormat: 'format', participation_format: 'format', opportunityType: 'format', location: 'location', summary: 'other',
     }
     const savedEvidence = (item.evidence ?? [])
       .filter(entry => typeof entry.quote === 'string' && entry.quote.trim() && entry.quote.length <= 2_000 && typeof entry.url === 'string' && evidenceFieldPath[entry.field])
