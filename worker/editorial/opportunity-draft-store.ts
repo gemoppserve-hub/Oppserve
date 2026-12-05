@@ -525,6 +525,153 @@ export async function unlinkSourceFromEditorialDraft(
   } catch { return { ok: false, reason: 'database_error' } }
 }
 
+export type ResearchFollowUpUpdate = {
+  title: string
+  sourceUrl: string
+  field: 'eventDate' | 'deadline' | 'eligibility' | 'fee' | 'funding' | 'location' | 'openState'
+  value: string | { mode: 'in_person' | 'online' | 'hybrid'; label: string }
+  evidenceUrl: string
+  quote: string
+}
+
+/** Applies follow-up findings only to matching private drafts, keeping every new detail unreviewed. */
+export async function applyResearchFollowUpUpdates(
+  env: OpportunityDraftEnv,
+  input: { editorId: string; runId: string; updates: ResearchFollowUpUpdate[] },
+): Promise<{ ok: true; applied: number; skipped: number; unmatched: number } | { ok: false; reason: 'database_unavailable' | 'database_error' }> {
+  if (!env.CATALOGUE_DB) return { ok: false, reason: 'database_unavailable' }
+  const db = env.CATALOGUE_DB
+  let applied = 0
+  let skipped = 0
+  let unmatched = 0
+  const grouped = new Map<string, ResearchFollowUpUpdate[]>()
+  for (const update of input.updates) {
+    const key = JSON.stringify([update.title, update.sourceUrl])
+    grouped.set(key, [...(grouped.get(key) ?? []), update])
+  }
+
+  try {
+    for (const group of grouped.values()) {
+      const lead = group[0]
+      const found = await db.prepare(`
+        SELECT DISTINCT o.opportunity_id, o.updated_at, o.location_mode, o.location_label, o.open_state
+        FROM opportunities o JOIN evidence_observations e ON e.opportunity_id = o.opportunity_id
+        WHERE o.title = ? AND lower(e.page_url) = lower(?)
+          AND o.editorial_state IN ('draft', 'in_review') AND o.record_mode = 'illustrative'
+        LIMIT 2
+      `).bind(lead.title, lead.sourceUrl).all<{ opportunity_id: string; updated_at: string; location_mode: string; location_label: string; open_state: string }>()
+      const matches = found.results ?? []
+      if (matches.length !== 1) { unmatched += group.length; continue }
+      const opportunity = matches[0]
+      const [sources, claims] = await Promise.all([
+        db.prepare(`SELECT s.source_id, s.homepage_url FROM source_opportunities so JOIN sources s ON s.source_id = so.source_id WHERE so.opportunity_id = ?`)
+          .bind(opportunity.opportunity_id).all<{ source_id: string; homepage_url: string }>(),
+        db.prepare(`SELECT claim_kind, state, starts_on FROM opportunity_claims WHERE opportunity_id = ?`)
+          .bind(opportunity.opportunity_id).all<{ claim_kind: string; state: string; starts_on: string | null }>(),
+      ])
+      const claimMap = new Map((claims.results ?? []).map(claim => [claim.claim_kind, claim]))
+      const accepted: Array<{ update: ResearchFollowUpUpdate; sourceId: string; fieldPath: string; claimKind?: string; claimState?: string; claimValue?: string | null }> = []
+      const seenFields = new Set<ResearchFollowUpUpdate['field']>()
+      let nextLocationMode = opportunity.location_mode
+      let nextLocationLabel = opportunity.location_label
+      let nextOpenState = opportunity.open_state
+      for (const update of group) {
+        if (seenFields.has(update.field)) { skipped++; continue }
+        seenFields.add(update.field)
+        let cited: URL
+        try {
+          cited = new URL(update.evidenceUrl)
+          if (cited.protocol !== 'https:' || cited.username || cited.password || (cited.port && cited.port !== '443')) { skipped++; continue }
+        } catch { skipped++; continue }
+        const source = (sources.results ?? []).find(item => {
+          try {
+            const host = new URL(item.homepage_url).hostname.toLowerCase().replace(/^www\./, '')
+            return host === cited.hostname.toLowerCase().replace(/^www\./, '')
+          } catch { return false }
+        })
+        if (!source) { skipped++; continue }
+        const priorEvidence = await db.prepare(`SELECT 1 AS present FROM evidence_observations
+          WHERE opportunity_id = ? AND field_path = ? AND lower(page_url) = lower(?) AND excerpt = ? AND extraction_method = 'ai' LIMIT 1`)
+          .bind(opportunity.opportunity_id, update.field === 'openState' ? 'other' : update.field, update.evidenceUrl, update.quote).first()
+        if (priorEvidence) { skipped++; continue }
+        const claimKind = update.field === 'eventDate' ? 'event_date' : update.field === 'deadline' ? 'deadline' : update.field === 'eligibility' ? 'eligibility' : update.field === 'fee' ? 'fee' : update.field === 'funding' ? 'funding' : undefined
+        if (claimKind) {
+          const claim = claimMap.get(claimKind)
+          if (!claim) { skipped++; continue }
+          const canUpdate = claimKind === 'event_date' ? ['unclear', 'not_announced'].includes(claim.state) && !claim.starts_on
+            : claimKind === 'deadline' ? ['unclear', 'not_announced'].includes(claim.state) && !claim.starts_on
+              : claimKind === 'eligibility' ? ['not_stated', 'unclear'].includes(claim.state)
+                : ['unclear', 'not_found'].includes(claim.state)
+          if (!canUpdate) { skipped++; continue }
+          if (update.field === 'eventDate' || update.field === 'deadline') {
+            const isRolling = update.field === 'deadline' && update.value === 'rolling'
+            if (!isRolling && (typeof update.value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(update.value) || new Date(`${update.value}T00:00:00.000Z`).toISOString().slice(0, 10) !== update.value)) { skipped++; continue }
+            accepted.push({ update, sourceId: source.source_id, fieldPath: update.field, claimKind, claimState: isRolling ? 'rolling' : 'estimated', claimValue: isRolling ? null : update.value as string })
+          } else {
+            if (typeof update.value !== 'string' || !update.value.trim()) { skipped++; continue }
+            accepted.push({ update, sourceId: source.source_id, fieldPath: update.field, claimKind, claimState: 'unclear', claimValue: update.value.trim() })
+          }
+          continue
+        }
+        if (update.field === 'location') {
+          if (opportunity.location_mode !== 'unknown' || typeof update.value !== 'object' || !update.value.label.trim()) { skipped++; continue }
+          nextLocationMode = update.value.mode
+          nextLocationLabel = update.value.label.trim().slice(0, 160)
+          accepted.push({ update, sourceId: source.source_id, fieldPath: 'location' })
+          continue
+        }
+        if (update.field === 'openState') {
+          if (opportunity.open_state !== 'unknown' || !['open', 'closed'].includes(String(update.value))) { skipped++; continue }
+          nextOpenState = String(update.value)
+          accepted.push({ update, sourceId: source.source_id, fieldPath: 'other' })
+        }
+      }
+      if (!accepted.length) continue
+
+      const updatedAt = nextTimestampAfter(opportunity.updated_at)
+      const guard = `EXISTS (SELECT 1 FROM opportunities WHERE opportunity_id = ? AND updated_at = ? AND editorial_state IN ('draft', 'in_review') AND record_mode = 'illustrative')`
+      const staffGuard = `EXISTS (SELECT 1 FROM staff_access WHERE staff_principal_id = ? AND active = 1 AND role IN ('editor', 'administrator'))`
+      const statements: D1PreparedStatement[] = [db.prepare(`UPDATE opportunities SET location_mode = ?, location_label = ?, open_state = ?, updated_at = ?
+        WHERE opportunity_id = ? AND updated_at = ? AND editorial_state IN ('draft', 'in_review') AND record_mode = 'illustrative' AND ${staffGuard}`)
+        .bind(nextLocationMode, nextLocationLabel, nextOpenState, updatedAt, opportunity.opportunity_id, opportunity.updated_at, input.editorId)]
+      for (const item of accepted) {
+        const evidenceId = `ev-${crypto.randomUUID().replaceAll('-', '')}`
+        const unverifiedLabel = typeof item.update.value === 'object' ? item.update.value.label : String(item.update.value)
+        if (item.claimKind) {
+          const displayLabel = item.claimKind === 'event_date' || item.claimKind === 'deadline'
+            ? item.claimState === 'rolling' ? 'Rolling deadline; verify source' : `AI proposed ${item.claimValue}; verify source`
+            : `AI proposed: ${unverifiedLabel}`.slice(0, 160)
+          const summary = 'Unverified AI follow-up finding. Confirm the attached source evidence before review or publication.'
+          statements.push(db.prepare(`UPDATE opportunity_claims SET state = ?, display_label = ?, starts_on = ?, summary = ?
+            WHERE opportunity_id = ? AND claim_kind = ? AND ${guard} AND ${staffGuard}`)
+            .bind(item.claimState, displayLabel, item.claimValue?.match(/^\d{4}-\d{2}-\d{2}$/) ? item.claimValue : null, summary,
+              opportunity.opportunity_id, item.claimKind, opportunity.opportunity_id, updatedAt, input.editorId))
+        }
+        statements.push(db.prepare(`INSERT INTO evidence_observations (
+          evidence_id, opportunity_id, source_id, field_path, authority_role, page_url, excerpt, observed_at, extraction_method, confidence, review_state
+        ) SELECT ?, ?, ?, ?, 'unknown', ?, ?, ?, 'ai', 0.35, 'unreviewed'
+          WHERE ${guard} AND EXISTS (SELECT 1 FROM source_opportunities WHERE source_id = ? AND opportunity_id = ?) AND ${staffGuard}`)
+          .bind(evidenceId, opportunity.opportunity_id, item.sourceId, item.fieldPath, item.update.evidenceUrl, item.update.quote, updatedAt,
+            opportunity.opportunity_id, updatedAt, item.sourceId, opportunity.opportunity_id, input.editorId))
+        if (item.claimKind) statements.push(db.prepare(`INSERT INTO claim_evidence (claim_id, opportunity_id, evidence_id)
+          SELECT claim_id, ?, ? FROM opportunity_claims WHERE opportunity_id = ? AND claim_kind = ? AND ${guard} AND ${staffGuard}`)
+          .bind(opportunity.opportunity_id, evidenceId, opportunity.opportunity_id, item.claimKind, opportunity.opportunity_id, updatedAt, input.editorId))
+      }
+      statements.push(db.prepare(`INSERT INTO administrative_audit (event_id, actor_staff_principal_id, action, target_type, target_id, details_json, occurred_at)
+        SELECT ?, ?, 'research_follow_up_applied', 'opportunity', ?, json_object('run_id', ?, 'unverified_updates', ?), ?
+        WHERE ${guard} AND ${staffGuard}`)
+        .bind(crypto.randomUUID(), input.editorId, opportunity.opportunity_id, input.runId, accepted.length, updatedAt,
+          opportunity.opportunity_id, updatedAt, input.editorId))
+      const results = await db.batch(statements)
+      if (results[0]?.meta.changes !== 1 || results.slice(1, -1).some(result => result.meta.changes !== 1) || results.at(-1)?.meta.changes !== 1) {
+        return { ok: false, reason: 'database_error' }
+      }
+      applied += accepted.length
+    }
+    return { ok: true, applied, skipped, unmatched }
+  } catch { return { ok: false, reason: 'database_error' } }
+}
+
 export async function getEditorialDraft(env: OpportunityDraftEnv, opportunityId: string): Promise<DraftStoreResult<EditorialDraftDetail>> {
   if (!env.CATALOGUE_DB) return { ok: false, reason: 'database_unavailable' }
   try {

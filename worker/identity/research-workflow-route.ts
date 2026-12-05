@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import { configuredStaffIdentityVerifier, type AccessIdentityContext } from './cloudflare-access.js'
 import { authorizeStaffRequest } from './staff-access.js'
-import { createManualEditorialDraft } from '../editorial/opportunity-draft-store.js'
+import { applyResearchFollowUpUpdates, createManualEditorialDraft } from '../editorial/opportunity-draft-store.js'
 import { fields, opportunityTypes, participationFormats } from '../../src/domain/taxonomy.js'
 
 export interface AdminResearchWorkflowEnv {
@@ -111,12 +111,14 @@ export async function handleAdminResearchWorkflowRequest(
     const runId = runMatch[1]
     try {
       const [run, stages] = await Promise.all([
-        env.CATALOGUE_DB.prepare('SELECT run_id, as_of_date, created_at, updated_at FROM prompt_workflow_runs WHERE run_id = ?').bind(runId).first<Record<string, unknown>>(),
+        env.CATALOGUE_DB.prepare('SELECT run_id, as_of_date, created_at, updated_at, approved_items_json FROM prompt_workflow_runs WHERE run_id = ?').bind(runId).first<Record<string, unknown>>(),
         env.CATALOGUE_DB.prepare('SELECT stage_id, prompt_version, prompt_text, provider_id, requested_model_id, served_model_id, web_search_requested, response_text, citations_json, usage_json, completed_at FROM prompt_workflow_stage_results WHERE run_id = ? ORDER BY completed_at')
           .bind(runId).all<Record<string, unknown>>(),
       ])
       if (!run) return json({ error: 'run_not_found' }, 404)
-      return json({ run, stages: (stages.results ?? []).map(stage => ({
+      let approvedItems: unknown = []
+      try { approvedItems = JSON.parse(String(run.approved_items_json ?? '[]')) } catch { return json({ error: 'invalid_saved_approvals' }, 500) }
+      return json({ run, approvedItems, stages: (stages.results ?? []).map(stage => ({
         stageId: stage.stage_id, promptVersion: stage.prompt_version, prompt: stage.prompt_text,
         provider: stage.provider_id, requestedModel: stage.requested_model_id, servedModel: stage.served_model_id,
         response: stage.response_text, citations: JSON.parse(String(stage.citations_json)),
@@ -125,6 +127,79 @@ export async function handleAdminResearchWorkflowRequest(
         completedAt: stage.completed_at,
       })) })
     } catch { return json({ error: 'database_error' }, 500) }
+  }
+
+  const approvedItemsMatch = url.pathname.match(/^\/api\/admin\/research-workflow\/runs\/([a-f0-9-]{36})\/approved-items$/i)
+  if (approvedItemsMatch && method === 'POST') {
+    const runId = approvedItemsMatch[1]
+    const payload = await readJson(request, 40_000)
+    const parsed = z.object({ items: z.array(z.object({ title: z.string().trim().min(4).max(240), sourceUrl: z.string().url().max(2_048) }).strict()).max(20) })
+      .strict().safeParse(payload)
+    if (!parsed.success || parsed.data.items.some(item => {
+      try { return new URL(item.sourceUrl).protocol !== 'https:' } catch { return true }
+    })) return json({ error: 'invalid_request' }, 400)
+    const identities = parsed.data.items.map(item => JSON.stringify([item.title, item.sourceUrl]))
+    if (new Set(identities).size !== identities.length) return json({ error: 'duplicate_approved_item' }, 400)
+    const serializedApprovals = JSON.stringify(parsed.data.items)
+    if (serializedApprovals.length > 30_000) return json({ error: 'approved_selection_too_large' }, 413)
+    try {
+      const [run, format] = await Promise.all([
+        env.CATALOGUE_DB.prepare('SELECT run_id FROM prompt_workflow_runs WHERE run_id = ?').bind(runId).first(),
+        env.CATALOGUE_DB.prepare("SELECT response_text FROM prompt_workflow_stage_results WHERE run_id = ? AND stage_id = 'format'").bind(runId).first<{ response_text: string }>(),
+      ])
+      if (!run) return json({ error: 'run_not_found' }, 404)
+      if (!format) return json({ error: 'format_stage_required' }, 409)
+      const formatText = format.response_text.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '')
+      const formatted = z.array(z.object({ title: z.string(), sourceUrl: z.string().url() }).passthrough()).safeParse(JSON.parse(formatText))
+      if (!formatted.success) return json({ error: 'invalid_saved_format_output' }, 409)
+      const available = new Set(formatted.data.map(item => JSON.stringify([item.title, item.sourceUrl])))
+      if (identities.some(identity => !available.has(identity))) return json({ error: 'item_not_in_saved_format_output' }, 400)
+      const now = new Date().toISOString()
+      await env.CATALOGUE_DB.prepare('UPDATE prompt_workflow_runs SET approved_items_json = ?, updated_at = ? WHERE run_id = ?')
+        .bind(serializedApprovals, now, runId).run()
+      return json({ runId, approvedItems: parsed.data.items })
+    } catch { return json({ error: 'invalid_saved_format_output' }, 409) }
+  }
+
+  const enrichmentApplyMatch = url.pathname.match(/^\/api\/admin\/research-workflow\/runs\/([a-f0-9-]{36})\/enrichment\/apply$/i)
+  if (enrichmentApplyMatch && method === 'POST') {
+    const runId = enrichmentApplyMatch[1]
+    const [run, stage] = await Promise.all([
+      env.CATALOGUE_DB.prepare('SELECT approved_items_json FROM prompt_workflow_runs WHERE run_id = ?').bind(runId).first<{ approved_items_json: string }>(),
+      env.CATALOGUE_DB.prepare("SELECT response_text FROM prompt_workflow_stage_results WHERE run_id = ? AND stage_id = 'enrich'").bind(runId).first<{ response_text: string }>(),
+    ])
+    if (!run) return json({ error: 'run_not_found' }, 404)
+    if (!stage) return json({ error: 'enrichment_stage_required' }, 409)
+    let approved: Array<{ title: string; sourceUrl: string }>
+    try { approved = z.array(z.object({ title: z.string(), sourceUrl: z.string().url() }).strict()).max(20).parse(JSON.parse(run.approved_items_json)) }
+    catch { return json({ error: 'invalid_saved_approvals' }, 409) }
+    if (!approved.length) return json({ error: 'approved_items_required' }, 409)
+    const responseText = stage.response_text.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '')
+    const followUpSchema = z.array(z.object({
+      title: z.string().trim().min(4).max(240), sourceUrl: z.string().url().max(2_048),
+      updates: z.array(z.object({
+        field: z.enum(['eventDate', 'deadline', 'eligibility', 'fee', 'funding', 'location', 'openState']),
+        value: z.union([z.string().trim().min(1).max(500), z.object({ mode: z.enum(['in_person', 'online', 'hybrid']), label: z.string().trim().min(1).max(160) }).strict()]),
+        evidenceUrl: z.string().url().max(2_048), quote: z.string().trim().min(1).max(2_000),
+      }).strict()).max(10),
+    }).strict()).max(30)
+    let output: z.infer<typeof followUpSchema>
+    try { output = followUpSchema.parse(JSON.parse(responseText)) } catch { return json({ error: 'invalid_enrichment_output' }, 422) }
+    const approvedKeys = new Set(approved.map(item => JSON.stringify([item.title, item.sourceUrl])))
+    if (output.some(item => !approvedKeys.has(JSON.stringify([item.title, item.sourceUrl])))) return json({ error: 'unapproved_item_in_enrichment' }, 400)
+    const updates = output.flatMap(item => item.updates.map(update => ({ ...item, ...update })))
+    if (updates.some(update => {
+      if (update.evidenceUrl.startsWith('https:') === false) return true
+      if ((update.field === 'eventDate' || update.field === 'deadline') && update.value !== 'rolling') return typeof update.value !== 'string' || !dateOnly.safeParse(update.value).success
+      if (update.field === 'deadline' && update.value === 'rolling') return false
+      if (update.field === 'location') return typeof update.value !== 'object'
+      if (typeof update.value !== 'string') return true
+      if (update.field === 'openState') return !['open', 'closed'].includes(update.value)
+      return false
+    })) return json({ error: 'invalid_enrichment_value' }, 400)
+    const result = await applyResearchFollowUpUpdates(env, { editorId: auth.principalId, runId, updates })
+    if (!result.ok) return json({ error: result.reason }, result.reason === 'database_unavailable' ? 503 : 500)
+    return json(result)
   }
 
   const editorialDraftsMatch = url.pathname.match(/^\/api\/admin\/research-workflow\/runs\/([a-f0-9-]{36})\/editorial-drafts$/i)
@@ -278,14 +353,15 @@ export async function handleAdminResearchWorkflowRequest(
       await db.batch([
         db.prepare(`INSERT INTO prompt_workflow_stage_results
           (run_id, stage_id, prompt_version, prompt_text, provider_id, requested_model_id, served_model_id, web_search_requested, response_text, citations_json, usage_json, completed_at)
-          VALUES (?, ?, '2026-12-04.v1', ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          VALUES (?, ?, '2026-12-05.v1', ?, ?, ?, ?, ?, ?, ?, ?, ?)
           ON CONFLICT(run_id, stage_id) DO UPDATE SET prompt_text = excluded.prompt_text, provider_id = excluded.provider_id,
             requested_model_id = excluded.requested_model_id, served_model_id = excluded.served_model_id,
             web_search_requested = excluded.web_search_requested, response_text = excluded.response_text, citations_json = excluded.citations_json,
             usage_json = excluded.usage_json, completed_at = excluded.completed_at`)
           .bind(runId, stageId, data.prompt, data.provider, expectedModel, data.servedModel, data.webSearchRequested ? 1 : 0, data.response, JSON.stringify(citations), usageJson, now),
         ...stageOrder.slice(stageIndex + 1).map(later => db.prepare('DELETE FROM prompt_workflow_stage_results WHERE run_id = ? AND stage_id = ?').bind(runId, later)),
-        db.prepare('UPDATE prompt_workflow_runs SET updated_at = ? WHERE run_id = ?').bind(now, runId),
+        db.prepare(`UPDATE prompt_workflow_runs SET updated_at = ?, approved_items_json = CASE WHEN ? < 4 THEN '[]' ELSE approved_items_json END WHERE run_id = ?`)
+          .bind(now, stageIndex, runId),
       ])
       return json({ runId, stageId, completedAt: now })
     } catch { return json({ error: 'database_error' }, 500) }
