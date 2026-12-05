@@ -17,18 +17,13 @@ type DraftDetail = { opportunityId: string; updatedAt: string; editorialState: '
 type AvailableSource = { sourceId: string; name: string; homepageUrl: string | null; sourceCategory: SourceCategory }
 type DraftSuggestions = { model: string; extraction: { sourceId: string; sourcePageUrl: string; observedAt: string; evidenceCheck: string; claims: Record<string, { state: string; values: Array<{ text: string; quote: string }> }> } }
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(path, { ...init, cache: 'no-store', headers: { ...(init?.body ? { 'Content-Type': 'application/json' } : {}), ...init?.headers } })
-  const body = await response.json() as Record<string, unknown>
-  if (!response.ok) throw new Error(typeof body.error === 'string' ? body.error : 'request_failed')
-  return body as T
-}
-
 const evidencePaths = ['title', 'organizer', 'eventDate', 'deadline', 'eligibility', 'fee', 'funding', 'format', 'location', 'other']
 const financialStates = ['confirmed', 'not_found', 'unclear', 'conflicting', 'not_applicable']
 const dateStates = ['confirmed', 'estimated', 'unclear', 'conflicting', 'not_announced', 'rolling']
 
-export default function EditorialDraftEditor({ opportunityId, suggestions, availableSources, onClose, onChanged }: { opportunityId: string; suggestions?: DraftSuggestions; availableSources: AvailableSource[]; onClose: () => void; onChanged: () => void }) {
+type ApiCall = <T>(path: string, init?: RequestInit) => Promise<T>
+
+export default function EditorialDraftEditor({ opportunityId, suggestions, availableSources, apiCall, onClose, onChanged }: { opportunityId: string; suggestions?: DraftSuggestions; availableSources: AvailableSource[]; apiCall: ApiCall; onClose: () => void; onChanged: () => void }) {
   const [draft, setDraft] = useState<DraftDetail | null>(null)
   const [data, setData] = useState<DraftData | null>(null)
   const [busy, setBusy] = useState(false)
@@ -38,17 +33,17 @@ export default function EditorialDraftEditor({ opportunityId, suggestions, avail
 
   const load = useCallback(async () => {
     setBusy(true); setError('')
-    try { const value = await request<DraftDetail>(`/api/editorial/drafts/${opportunityId}`); setDraft(value); setData(value.data) }
+    try { const value = await apiCall<DraftDetail>(`/api/editorial/drafts/${opportunityId}`); setDraft(value); setData(value.data) }
     catch { setError('This draft could not be loaded. Refresh the staff workspace and try again.') }
     finally { setBusy(false) }
-  }, [opportunityId])
+  }, [apiCall, opportunityId])
   useEffect(() => { void load() }, [load])
 
   async function linkSource() {
     if (!sourceToLink) return
     setBusy(true); setError(''); setNotice('')
     try {
-      const result = await request<{ linked: boolean }>(`/api/editorial/drafts/${opportunityId}/sources`, { method: 'POST', body: JSON.stringify({ sourceId: sourceToLink }) })
+      const result = await apiCall<{ linked: boolean }>(`/api/editorial/drafts/${opportunityId}/sources`, { method: 'POST', body: JSON.stringify({ sourceId: sourceToLink }) })
       setSourceToLink('')
       await load()
       setNotice(result.linked ? 'Approved source linked. Claims still need their own evidence review.' : 'This approved source is already linked.')
@@ -62,7 +57,7 @@ export default function EditorialDraftEditor({ opportunityId, suggestions, avail
   async function unlinkSource(sourceId: string) {
     setBusy(true); setError(''); setNotice('')
     try {
-      const result = await request<{ unlinked: boolean }>(`/api/editorial/drafts/${opportunityId}/sources`, { method: 'DELETE', body: JSON.stringify({ sourceId }) })
+      const result = await apiCall<{ unlinked: boolean }>(`/api/editorial/drafts/${opportunityId}/sources`, { method: 'DELETE', body: JSON.stringify({ sourceId }) })
       await load()
       setNotice(result.unlinked ? 'Source removed from this draft.' : 'That source was already detached.')
       onChanged()
@@ -132,7 +127,7 @@ export default function EditorialDraftEditor({ opportunityId, suggestions, avail
     }
     setBusy(true); setError(''); setNotice('')
     try {
-      const result = await request<{ updatedAt: string }>(`/api/editorial/drafts/${opportunityId}`, { method: 'PUT', body: JSON.stringify({ expectedUpdatedAt: draft.updatedAt, editorialState, ...data }) })
+      const result = await apiCall<{ updatedAt: string }>(`/api/editorial/drafts/${opportunityId}`, { method: 'PUT', body: JSON.stringify({ expectedUpdatedAt: draft.updatedAt, editorialState, ...data }) })
       setDraft({ ...draft, updatedAt: result.updatedAt, editorialState, data })
       setNotice(editorialState === 'in_review' ? 'Saved and marked ready for publication review.' : 'Private draft saved.')
       onChanged()
@@ -146,7 +141,7 @@ export default function EditorialDraftEditor({ opportunityId, suggestions, avail
     if (!draft) return
     setBusy(true); setError(''); setNotice('')
     try {
-      await request(`/api/editorial/drafts/${opportunityId}/publish`, { method: 'POST', body: JSON.stringify({ expectedUpdatedAt: draft.updatedAt }) })
+      await apiCall(`/api/editorial/drafts/${opportunityId}/publish`, { method: 'POST', body: JSON.stringify({ expectedUpdatedAt: draft.updatedAt }) })
       setNotice('Opportunity published to the public catalogue.')
       onChanged(); onClose()
     } catch (reason) {
