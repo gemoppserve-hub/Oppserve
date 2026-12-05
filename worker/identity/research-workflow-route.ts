@@ -111,14 +111,14 @@ export async function handleAdminResearchWorkflowRequest(
     const runId = runMatch[1]
     try {
       const [run, stages] = await Promise.all([
-        env.CATALOGUE_DB.prepare('SELECT run_id, as_of_date, created_at, updated_at, approved_items_json FROM prompt_workflow_runs WHERE run_id = ?').bind(runId).first<Record<string, unknown>>(),
+        env.CATALOGUE_DB.prepare('SELECT run_id, as_of_date, created_at, updated_at, approved_items_json, approved_items_initialized FROM prompt_workflow_runs WHERE run_id = ?').bind(runId).first<Record<string, unknown>>(),
         env.CATALOGUE_DB.prepare('SELECT stage_id, prompt_version, prompt_text, provider_id, requested_model_id, served_model_id, web_search_requested, response_text, citations_json, usage_json, completed_at FROM prompt_workflow_stage_results WHERE run_id = ? ORDER BY completed_at')
           .bind(runId).all<Record<string, unknown>>(),
       ])
       if (!run) return json({ error: 'run_not_found' }, 404)
       let approvedItems: unknown = []
       try { approvedItems = JSON.parse(String(run.approved_items_json ?? '[]')) } catch { return json({ error: 'invalid_saved_approvals' }, 500) }
-      return json({ run, approvedItems, stages: (stages.results ?? []).map(stage => ({
+      return json({ run, approvedItems, approvedItemsInitialized: run.approved_items_initialized === 1, stages: (stages.results ?? []).map(stage => ({
         stageId: stage.stage_id, promptVersion: stage.prompt_version, prompt: stage.prompt_text,
         provider: stage.provider_id, requestedModel: stage.requested_model_id, servedModel: stage.served_model_id,
         response: stage.response_text, citations: JSON.parse(String(stage.citations_json)),
@@ -155,7 +155,7 @@ export async function handleAdminResearchWorkflowRequest(
       const available = new Set(formatted.data.map(item => JSON.stringify([item.title, item.sourceUrl])))
       if (identities.some(identity => !available.has(identity))) return json({ error: 'item_not_in_saved_format_output' }, 400)
       const now = new Date().toISOString()
-      await env.CATALOGUE_DB.prepare('UPDATE prompt_workflow_runs SET approved_items_json = ?, updated_at = ? WHERE run_id = ?')
+      await env.CATALOGUE_DB.prepare('UPDATE prompt_workflow_runs SET approved_items_json = ?, approved_items_initialized = 1, updated_at = ? WHERE run_id = ?')
         .bind(serializedApprovals, now, runId).run()
       return json({ runId, approvedItems: parsed.data.items })
     } catch { return json({ error: 'invalid_saved_format_output' }, 409) }
@@ -360,8 +360,9 @@ export async function handleAdminResearchWorkflowRequest(
             usage_json = excluded.usage_json, completed_at = excluded.completed_at`)
           .bind(runId, stageId, data.prompt, data.provider, expectedModel, data.servedModel, data.webSearchRequested ? 1 : 0, data.response, JSON.stringify(citations), usageJson, now),
         ...stageOrder.slice(stageIndex + 1).map(later => db.prepare('DELETE FROM prompt_workflow_stage_results WHERE run_id = ? AND stage_id = ?').bind(runId, later)),
-        db.prepare(`UPDATE prompt_workflow_runs SET updated_at = ?, approved_items_json = CASE WHEN ? < 4 THEN '[]' ELSE approved_items_json END WHERE run_id = ?`)
-          .bind(now, stageIndex, runId),
+        db.prepare(`UPDATE prompt_workflow_runs SET updated_at = ?, approved_items_json = CASE WHEN ? < 4 THEN '[]' ELSE approved_items_json END,
+          approved_items_initialized = CASE WHEN ? < 4 THEN 0 ELSE approved_items_initialized END WHERE run_id = ?`)
+          .bind(now, stageIndex, stageIndex, runId),
       ])
       return json({ runId, stageId, completedAt: now })
     } catch { return json({ error: 'database_error' }, 500) }

@@ -126,6 +126,15 @@ function readWorkflowSession(): { activeStage: StageId; runId: string | null; as
 
 function describePromptError(error: unknown): string {
   const code = error instanceof Error ? error.message : ''
+  const details = error instanceof Error && typeof error === 'object' && 'details' in error
+    ? (error as Error & { details?: { diagnostics?: Record<string, unknown> } }).details?.diagnostics
+    : undefined
+  if (code === 'provider_request_failure' && details?.provider === 'groq') {
+    const status = typeof details.httpStatus === 'number' ? `HTTP ${details.httpStatus}` : 'request error'
+    const providerCode = typeof details.providerErrorCode === 'string' && /^[a-zA-Z0-9_.-]{1,80}$/.test(details.providerErrorCode) ? details.providerErrorCode : ''
+    const parameter = typeof details.providerErrorParam === 'string' && /^[a-zA-Z0-9_.-]{1,80}$/.test(details.providerErrorParam) ? details.providerErrorParam : ''
+    return `Groq rejected this request (${[status, providerCode, parameter ? `field ${parameter}` : ''].filter(Boolean).join(' · ')}). Check the request format and try again.`
+  }
   if (code === 'groq_not_configured') return 'Groq is not configured in this deployment.'
   if (code === 'openrouter_not_configured') return 'Groq failed and OpenRouter’s free fallback is not configured.'
   if (code === 'provider_timeout') return 'The provider did not return a response before the request timed out.'
@@ -158,6 +167,7 @@ export default function PromptPlayground({ apiCall }: { apiCall: ApiCall }) {
   const [editorialSubmitStatus, setEditorialSubmitStatus] = useState('')
   const [enrichmentStatus, setEnrichmentStatus] = useState('')
   const [approvalSaving, setApprovalSaving] = useState(false)
+  const [approvalPersisted, setApprovalPersisted] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
 
@@ -172,8 +182,8 @@ export default function PromptPlayground({ apiCall }: { apiCall: ApiCall }) {
         if (cancelled) return
         setWorkflowRuns(runs.map(run => ({ runId: run.run_id, asOfDate: run.as_of_date, createdAt: run.created_at, updatedAt: run.updated_at, completedStages: run.completedStages })))
         if (!savedSession?.runId) return
-        return apiCall<{ run: { run_id: string; as_of_date: string }; approvedItems: Array<{ title: string; sourceUrl: string }>; stages: Array<{ stageId: StageId } & PromptWorkflowResult & { prompt: string }> }>(`/api/admin/research-workflow/runs/${savedSession.runId}`)
-          .then(({ run, approvedItems: savedApprovals, stages: savedStages }) => {
+        return apiCall<{ run: { run_id: string; as_of_date: string }; approvedItems: Array<{ title: string; sourceUrl: string }>; approvedItemsInitialized: boolean; stages: Array<{ stageId: StageId } & PromptWorkflowResult & { prompt: string }> }>(`/api/admin/research-workflow/runs/${savedSession.runId}`)
+          .then(({ run, approvedItems: savedApprovals, approvedItemsInitialized, stages: savedStages }) => {
             if (cancelled) return
             const nextResults: Partial<Record<StageId, PromptWorkflowResult>> = {}
             const nextPrompts: Partial<Record<StageId, string>> = {}
@@ -188,13 +198,20 @@ export default function PromptPlayground({ apiCall }: { apiCall: ApiCall }) {
             setRunAsOfDate(run.as_of_date)
             setResults(nextResults)
             const formatted = parseReviewItems(nextResults.format?.response ?? '')
-            const hydratedApprovals = compactApprovedItems(savedApprovals.flatMap(approved => {
+            const seededApprovals = approvedItemsInitialized || savedApprovals.length ? savedApprovals : formatted
+            const hydratedApprovals = compactApprovedItems(seededApprovals.flatMap(approved => {
               const item = formatted.find(candidate => candidate.title === approved.title && candidate.sourceUrl === approved.sourceUrl)
               return item ? [item] : []
             }))
             setApprovedItems(JSON.stringify(hydratedApprovals, null, 2))
+            setApprovalPersisted(approvedItemsInitialized && hydratedApprovals.length === savedApprovals.length)
             setPrompts({ discover: initialPrompt('discover', '', '', run.as_of_date), qualify: initialPrompt('qualify', '', '', run.as_of_date), classify: initialPrompt('classify', '', '', run.as_of_date), format: initialPrompt('format', '', '', run.as_of_date), enrich: initialPrompt('enrich', '', '', run.as_of_date), ...nextPrompts })
             setPrompts(current => ({ ...current, enrich: initialPrompt('enrich', '', JSON.stringify(hydratedApprovals), run.as_of_date) }))
+            if (!approvedItemsInitialized && hydratedApprovals.length) {
+              void persistApprovedSelection(hydratedApprovals, savedSession.runId, run.as_of_date).then(saved => {
+                if (saved && nextResults.enrich) return applySavedEnrichment(savedSession.runId!, hydratedApprovals, formatted)
+              })
+            }
           })
       })
       .catch(() => { if (!cancelled) setError('Saved research runs are temporarily unavailable.') })
@@ -205,7 +222,7 @@ export default function PromptPlayground({ apiCall }: { apiCall: ApiCall }) {
   const priorStage: Partial<Record<StageId, StageId>> = { qualify: 'discover', classify: 'qualify', format: 'classify' }
   const needed = priorStage[activeStage]
   const priorReady = !needed || Boolean(results[needed])
-  const enrichmentReady = activeStage !== 'enrich' || approvedItems.trim().length > 0 && !approvalSaving
+  const enrichmentReady = activeStage !== 'enrich' || approvedItems.trim().length > 0 && approvalPersisted && !approvalSaving
   const formattedItems = parseReviewItems(results.format?.response)
   const selectedApprovedItems = parseApprovedItems(approvedItems)
   const activeResult = results[activeStage]
@@ -252,7 +269,11 @@ export default function PromptPlayground({ apiCall }: { apiCall: ApiCall }) {
         for (const later of stageOrder.slice(currentIndex + 1)) delete next[later]
         return next
       })
-      if (activeStage === 'format') setApprovedItems('')
+      if (activeStage === 'format') await persistApprovedSelection(parseReviewItems(responseText))
+      else if (currentIndex < stageOrder.indexOf('format')) {
+        setApprovedItems(''); setApprovalPersisted(false)
+        setPrompts(current => ({ ...current, enrich: initialPrompt('enrich', '', '', runAsOfDate) }))
+      }
       setManualOutput('')
       setWorkflowRuns(current => current.map(run => run.runId === runId
         ? { ...run, updatedAt: new Date().toISOString(), completedStages: stageOrder.slice(0, currentIndex + 1).filter(id => id === activeStage || run.completedStages.includes(id)) }
@@ -263,31 +284,84 @@ export default function PromptPlayground({ apiCall }: { apiCall: ApiCall }) {
     } finally { setBusy(false) }
   }
 
-  async function persistApprovedSelection(items: ReviewItem[]) {
+  async function persistApprovedSelection(items: ReviewItem[], selectedRunId = runId, asOf = runAsOfDate) {
+    setApprovalPersisted(false)
     const compact = compactApprovedItems(items)
     const serialized = JSON.stringify(compact, null, 2)
-    const enrichmentPrompt = initialPrompt('enrich', '', serialized, runAsOfDate)
+    const enrichmentPrompt = initialPrompt('enrich', '', serialized, asOf)
     if (enrichmentPrompt.length > 12_000) {
       setError('Select fewer items so their approved details fit in one follow-up prompt.')
-      return
+      return false
     }
     setApprovedItems(serialized)
     setPrompts(current => ({ ...current, enrich: enrichmentPrompt }))
     setError('')
-    if (!runId) return
+    if (!selectedRunId) return false
     setApprovalSaving(true)
     try {
-      await apiCall(`/api/admin/research-workflow/runs/${runId}/approved-items`, {
+      await apiCall(`/api/admin/research-workflow/runs/${selectedRunId}/approved-items`, {
         method: 'POST', body: JSON.stringify({ items: compact.map(item => ({ title: item.title, sourceUrl: item.sourceUrl })) }),
       })
+      setApprovalPersisted(true)
+      return true
     } catch {
       setError('Oppserve could not save the follow-up selection. Keep this run open and try selecting the item again.')
+      return false
     } finally { setApprovalSaving(false) }
   }
 
-  async function applySavedEnrichment(selectedRunId: string) {
+  function editorialDraftItems(items: ReviewItem[]) {
+    return items.flatMap(item => {
+      const sourceQuotes = Array.isArray(item.evidence) ? item.evidence.flatMap(evidence => {
+        if (typeof evidence !== 'object' || evidence === null) return []
+        const record = evidence as Record<string, unknown>
+        return record.url === item.sourceUrl && typeof record.quote === 'string' && record.quote.trim() ? [record.quote.trim()] : []
+      }) : []
+      const citationExcerpt = results.format?.citations.find(citation => citation.url === item.sourceUrl)?.excerpt
+      const excerpt = (sourceQuotes[0] ?? citationExcerpt ?? '').trim().slice(0, 2_000)
+      if (!excerpt) return []
+      const proposedSummary = typeof item.summary === 'string' ? item.summary.trim().slice(0, 1_200) : ''
+      const summary = proposedSummary.length >= 30 ? proposedSummary : `Needs editorial review: ${item.title}. Verify all details against the cited announcement before publication.`
+      const type = typeof item.opportunityType === 'string' && opportunityTypes.includes(item.opportunityType as typeof opportunityTypes[number]) ? item.opportunityType : undefined
+      const locationMode = typeof item.locationMode === 'string' && ['in_person', 'online', 'hybrid', 'unknown'].includes(item.locationMode) ? item.locationMode : 'unknown'
+      const locationLabel = typeof item.locationLabel === 'string' ? item.locationLabel.slice(0, 160) : 'Needs editor review'
+      const openState = typeof item.openState === 'string' && ['open', 'closed', 'unknown'].includes(item.openState) ? item.openState : 'unknown'
+      const fieldsValue = Array.isArray(item.fields) ? item.fields.filter((value): value is string => typeof value === 'string' && fields.some(field => field.id === value)) : []
+      const topics = Array.isArray(item.interests) ? item.interests.filter((value): value is string => typeof value === 'string' && value.length >= 2 && value.length <= 70).slice(0, 12) : []
+      const formats = Array.isArray(item.participationFormats) ? item.participationFormats.filter((value): value is string => typeof value === 'string' && participationFormats.includes(value as typeof participationFormats[number])) : []
+      return [{ title: item.title, organizer: item.organizer, opportunityType: type, summary, locationMode, locationLabel, openState,
+        eventDate: toCalendarDate(item.eventDate), deadline: toCalendarDate(item.deadline), fields: [...new Set(fieldsValue)], topics: [...new Set(topics)], formats: [...new Set(formats)], sourceUrl: item.sourceUrl, excerpt }]
+    })
+  }
+
+  async function ensureApprovedItemsHaveDrafts(approvals = selectedApprovedItems, formatItems = formattedItems, selectedRunId = runId): Promise<boolean> {
+    if (!selectedRunId || !approvals.length) return false
+    const fullItems = formatItems.filter(item => approvals.some(approved => approved.title === item.title && approved.sourceUrl === item.sourceUrl))
+    const items = editorialDraftItems(fullItems)
+    if (items.length !== approvals.length) {
+      setEnrichmentStatus('A selected item is missing a quote tied to its exact source URL. Correct the Stage 4 evidence before follow-up; no draft was changed.')
+      return false
+    }
+    try {
+      const result = await apiCall<{ created: Array<{ opportunityId: string; title: string }>; alreadyPresent: Array<{ opportunityId: string; title: string }>; rejected: Array<{ title: string; reason: string }> }>(
+        `/api/admin/research-workflow/runs/${selectedRunId}/editorial-drafts`, { method: 'POST', body: JSON.stringify({ items }) },
+      )
+      const ready = result.created.length + result.alreadyPresent.length
+      if (ready !== items.length || result.rejected.length) {
+        setEnrichmentStatus(`${ready} of ${items.length} approved items have Editorial drafts; ${result.rejected.length} could not be prepared. Review the Stage 4 source evidence and retry.`)
+        return false
+      }
+      return true
+    } catch {
+      setEnrichmentStatus('Oppserve could not prepare the approved items as Editorial drafts. No follow-up details were applied; retry from Stage 5.')
+      return false
+    }
+  }
+
+  async function applySavedEnrichment(selectedRunId: string, approvals = selectedApprovedItems, formatItems = formattedItems) {
     setEnrichmentStatus('')
     try {
+      if (!await ensureApprovedItemsHaveDrafts(approvals, formatItems, selectedRunId)) return
       const result = await apiCall<{ applied: number; skipped: number; unmatched: number }>(
         `/api/admin/research-workflow/runs/${selectedRunId}/enrichment/apply`, { method: 'POST', body: '{}' },
       )
@@ -368,11 +442,15 @@ export default function PromptPlayground({ apiCall }: { apiCall: ApiCall }) {
         for (const later of stageOrder.slice(currentIndex + 1)) delete next[later]
         return next
       })
-      if (activeStage === 'format') setApprovedItems('')
+      if (activeStage !== 'format' && currentIndex < stageOrder.indexOf('format')) {
+        setApprovedItems(''); setApprovalPersisted(false)
+        setPrompts(current => ({ ...current, enrich: initialPrompt('enrich', '', '', runAsOfDate) }))
+      }
       try {
         await apiCall(`/api/admin/research-workflow/runs/${runId}/stages/${activeStage}`, {
           method: 'POST', body: JSON.stringify({ ...response, prompt: prompts[activeStage] }),
         })
+        if (activeStage === 'format') await persistApprovedSelection(parseReviewItems(response.response))
         setWorkflowRuns(current => current.map(run => run.runId === runId
           ? { ...run, updatedAt: new Date().toISOString(), completedStages: stageOrder.slice(0, currentIndex + 1).filter(id => id === activeStage || run.completedStages.includes(id)) }
           : run))
@@ -393,7 +471,7 @@ export default function PromptPlayground({ apiCall }: { apiCall: ApiCall }) {
         discover: initialPrompt('discover', '', '', created.asOfDate), qualify: initialPrompt('qualify', '', '', created.asOfDate),
         classify: initialPrompt('classify', '', '', created.asOfDate), format: initialPrompt('format', '', '', created.asOfDate), enrich: initialPrompt('enrich', '', '', created.asOfDate),
       }
-      setRunId(created.runId); setActiveStage('discover'); setResults({}); setApprovedItems(''); setManualOutput(''); setManualSourceLabel(''); setEditorialSubmitStatus(''); setEnrichmentStatus(''); setPrompts(nextPrompts)
+      setRunId(created.runId); setActiveStage('discover'); setResults({}); setApprovedItems(''); setApprovalPersisted(false); setManualOutput(''); setManualSourceLabel(''); setEditorialSubmitStatus(''); setEnrichmentStatus(''); setPrompts(nextPrompts)
       setRunAsOfDate(created.asOfDate)
       setWorkflowRuns(current => [{ ...created, completedStages: [] }, ...current])
     } catch { setError('Oppserve could not start a saved research run.') }
@@ -404,7 +482,7 @@ export default function PromptPlayground({ apiCall }: { apiCall: ApiCall }) {
     if (!selectedRunId || busy) return
     setBusy(true); setError('')
     try {
-      const { run, approvedItems: savedApprovals, stages: savedStages } = await apiCall<{ run: { run_id: string; as_of_date: string }; approvedItems: Array<{ title: string; sourceUrl: string }>; stages: Array<{ stageId: StageId } & PromptWorkflowResult & { prompt: string }> }>(`/api/admin/research-workflow/runs/${selectedRunId}`)
+      const { run, approvedItems: savedApprovals, approvedItemsInitialized, stages: savedStages } = await apiCall<{ run: { run_id: string; as_of_date: string }; approvedItems: Array<{ title: string; sourceUrl: string }>; approvedItemsInitialized: boolean; stages: Array<{ stageId: StageId } & PromptWorkflowResult & { prompt: string }> }>(`/api/admin/research-workflow/runs/${selectedRunId}`)
       const nextResults: Partial<Record<StageId, PromptWorkflowResult>> = {}
       const nextPrompts: Partial<Record<StageId, string>> = {}
       for (const saved of savedStages) {
@@ -412,12 +490,17 @@ export default function PromptPlayground({ apiCall }: { apiCall: ApiCall }) {
         nextPrompts[saved.stageId] = saved.prompt
       }
       const formatted = parseReviewItems(nextResults.format?.response ?? '')
-      const hydratedApprovals = compactApprovedItems(savedApprovals.flatMap(approved => {
+      const seededApprovals = approvedItemsInitialized || savedApprovals.length ? savedApprovals : formatted
+      const hydratedApprovals = compactApprovedItems(seededApprovals.flatMap(approved => {
         const item = formatted.find(candidate => candidate.title === approved.title && candidate.sourceUrl === approved.sourceUrl)
         return item ? [item] : []
       }))
       const serializedApprovals = JSON.stringify(hydratedApprovals, null, 2)
-      setRunId(selectedRunId); setRunAsOfDate(run.as_of_date); setResults(nextResults); setApprovedItems(serializedApprovals); setPrompts({ discover: initialPrompt('discover', '', '', run.as_of_date), qualify: initialPrompt('qualify', '', '', run.as_of_date), classify: initialPrompt('classify', '', '', run.as_of_date), format: initialPrompt('format', '', '', run.as_of_date), ...nextPrompts, enrich: initialPrompt('enrich', '', serializedApprovals, run.as_of_date) }); setActiveStage('discover'); setEnrichmentStatus('')
+      setRunId(selectedRunId); setRunAsOfDate(run.as_of_date); setResults(nextResults); setApprovedItems(serializedApprovals); setApprovalPersisted(approvedItemsInitialized && hydratedApprovals.length === savedApprovals.length); setPrompts({ discover: initialPrompt('discover', '', '', run.as_of_date), qualify: initialPrompt('qualify', '', '', run.as_of_date), classify: initialPrompt('classify', '', '', run.as_of_date), format: initialPrompt('format', '', '', run.as_of_date), ...nextPrompts, enrich: initialPrompt('enrich', '', serializedApprovals, run.as_of_date) }); setActiveStage('discover'); setEnrichmentStatus('')
+      if (!approvedItemsInitialized && hydratedApprovals.length) {
+        const saved = await persistApprovedSelection(hydratedApprovals, selectedRunId, run.as_of_date)
+        if (saved && nextResults.enrich) await applySavedEnrichment(selectedRunId, hydratedApprovals, formatted)
+      }
     } catch { setError('Oppserve could not load that saved research run.') }
     finally { setBusy(false) }
   }
@@ -426,7 +509,7 @@ export default function PromptPlayground({ apiCall }: { apiCall: ApiCall }) {
     const date = asOfDate()
     setActiveStage('discover'); setRunId(null); setRunAsOfDate(date)
     setPrompts({ discover: initialPrompt('discover', '', '', date), qualify: initialPrompt('qualify', '', '', date), classify: initialPrompt('classify', '', '', date), format: initialPrompt('format', '', '', date), enrich: initialPrompt('enrich', '', '', date) })
-    setResults({}); setApprovedItems(''); setManualOutput(''); setManualSourceLabel(''); setEditorialSubmitStatus(''); setEnrichmentStatus(''); setError('')
+    setResults({}); setApprovedItems(''); setApprovalPersisted(false); setManualOutput(''); setManualSourceLabel(''); setEditorialSubmitStatus(''); setEnrichmentStatus(''); setError('')
     try { window.sessionStorage.removeItem(workflowSessionKey) } catch { /* Session storage may be disabled. */ }
   }
 
@@ -488,7 +571,7 @@ export default function PromptPlayground({ apiCall }: { apiCall: ApiCall }) {
       <pre>{results[activeStage]?.response}</pre>
       {activeResult?.provider === 'manual' && <p className="staff-prompt-no-citations">This response was pasted manually. Any citations in its text have not been separated or independently checked by Oppserve.</p>}
       {activeStage === 'format' && formattedItems.length > 0 && <div className="staff-workflow-review-items">
-        <div><h4>Review these items before follow-up</h4><p>Select only items you approve for missing-detail research. This does not approve them for publication.</p></div>
+      <div><h4>Review these items before follow-up</h4><p>Qualified items load into Stage 5 automatically. Uncheck any you do not want investigated; this does not approve them for publication.</p></div>
         {formattedItems.map((item, index) => {
           const selected = selectedApprovedItems.some(saved => saved.title === item.title && saved.sourceUrl === item.sourceUrl)
           return <label key={`${item.sourceUrl}-${index}`}>
