@@ -6,10 +6,11 @@ type ScheduledStage = 'discover' | 'qualify' | 'classify' | 'format'
 type WorkflowEnv = {
   CATALOGUE_DB?: D1Database
   GROQ_API_KEY?: string
-  OPENROUTER_API_KEY?: string
+  GEMINI_API_KEY?: string
+  GEMINI_URL_CONTEXT_MODEL?: string
 }
 type ProviderResult = {
-  provider: 'groq' | 'openrouter'
+  provider: 'groq' | 'gemini'
   requestedModel: string
   servedModel: string | null
   webSearchRequested: boolean
@@ -19,7 +20,7 @@ type ProviderResult = {
 }
 
 const stageOrder: ScheduledStage[] = ['discover', 'qualify', 'classify', 'format']
-const modelByProvider = { groq: 'openai/gpt-oss-120b', openrouter: 'openrouter/free' } as const
+const modelByProvider = { groq: 'openai/gpt-oss-120b' } as const
 
 function dateInCairo(): string {
   return new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Cairo', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date())
@@ -57,25 +58,60 @@ function citationsFrom(message: Record<string, unknown>): ProviderResult['citati
   }).slice(0, 40)
 }
 
-async function requestProvider(env: WorkflowEnv, provider: 'groq' | 'openrouter', prompt: string, webSearch: boolean): Promise<ProviderResult> {
-  const apiKey = provider === 'groq' ? env.GROQ_API_KEY : env.OPENROUTER_API_KEY
+async function requestProvider(env: WorkflowEnv, provider: 'groq' | 'gemini', prompt: string, webSearch: boolean): Promise<ProviderResult> {
+  if (provider === 'gemini') {
+    if (webSearch) throw new Error('gemini_search_not_allowed_for_scheduled_stage')
+    const apiKey = env.GEMINI_API_KEY?.trim()
+    if (!apiKey) throw new Error('gemini_not_configured')
+    const model = env.GEMINI_URL_CONTEXT_MODEL?.trim() || 'gemini-3.5-flash-lite'
+    let response: Response
+    try {
+      response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
+        body: JSON.stringify({ contents: [{ role: 'user', parts: [{ text: prompt }] }], generationConfig: { maxOutputTokens: 3_000 } }),
+        signal: AbortSignal.timeout(120_000),
+      })
+    } catch (error) {
+      throw new Error(error instanceof Error && error.name === 'TimeoutError' ? 'provider_timeout' : 'provider_connection_failure')
+    }
+    let payload: unknown
+    try { payload = await response.json() as unknown } catch { payload = null }
+    if (!response.ok) throw new Error(`provider_http_${response.status}`)
+    if (typeof payload !== 'object' || payload === null) throw new Error('provider_invalid_response')
+    const body = payload as Record<string, unknown>
+    const candidates = Array.isArray(body.candidates) ? body.candidates : []
+    const candidate = typeof candidates[0] === 'object' && candidates[0] !== null ? candidates[0] as Record<string, unknown> : null
+    const content = typeof candidate?.content === 'object' && candidate.content !== null ? candidate.content as Record<string, unknown> : null
+    const parts = Array.isArray(content?.parts) ? content.parts : []
+    const text = parts.flatMap(part => typeof part === 'object' && part !== null && typeof (part as Record<string, unknown>).text === 'string'
+      ? [(part as Record<string, unknown>).text as string] : []).join('')
+    if (!text.trim()) throw new Error('provider_no_text')
+    const usage = typeof body.usageMetadata === 'object' && body.usageMetadata !== null ? body.usageMetadata as Record<string, unknown> : null
+    return {
+      provider, requestedModel: model, servedModel: model, webSearchRequested: false,
+      response: text.slice(0, 40_000), citations: [],
+      usage: usage ? {
+        promptTokens: Number.isSafeInteger(usage.promptTokenCount) ? usage.promptTokenCount as number : null,
+        completionTokens: Number.isSafeInteger(usage.candidatesTokenCount) ? usage.candidatesTokenCount as number : null,
+        totalTokens: Number.isSafeInteger(usage.totalTokenCount) ? usage.totalTokenCount as number : null,
+        costUsd: null,
+      } : null,
+    }
+  }
+  const apiKey = env.GROQ_API_KEY
   if (!apiKey) throw new Error(`${provider}_not_configured`)
-  const model = modelByProvider[provider]
+  const model = modelByProvider.groq
   let response: Response
   try {
-    const isGroq = provider === 'groq'
-    response = await fetch(isGroq ? 'https://api.groq.com/openai/v1/chat/completions' : 'https://openrouter.ai/api/v1/chat/completions', {
+    response = await fetch('https://api.groq.com/openai/v1/chat/completions', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}`, ...(!isGroq ? { 'HTTP-Referer': 'https://oppserve.pages.dev', 'X-Title': 'Oppserve Research Workflow' } : {}) },
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
       body: JSON.stringify({
         model,
         messages: [{ role: 'user', content: prompt }],
-        ...(isGroq ? { max_completion_tokens: 3_000, ...(webSearch ? { reasoning_effort: 'low' } : {}) } : { max_tokens: 3_000 }),
-        ...(!isGroq && webSearch ? { max_tool_calls: 3 } : {}),
-        ...(webSearch ? isGroq
-          ? { tools: [{ type: 'browser_search' }], tool_choice: 'required' }
-          : { tools: [{ type: 'openrouter:web_search', parameters: { engine: 'native', max_results: 5, max_uses: 3, max_total_results: 12 } }] }
-          : {}),
+        max_completion_tokens: 3_000,
+        ...(webSearch ? { reasoning_effort: 'low', tools: [{ type: 'browser_search' }], tool_choice: 'required' } : {}),
       }),
       signal: AbortSignal.timeout(120_000),
     })
@@ -191,11 +227,11 @@ export async function advanceScheduledPromptWorkflow(env: WorkflowEnv): Promise<
     }
     let result: ProviderResult
     const prompt = promptFor(nextStage, nextStage === 'discover' ? '' : savedByStage.get(stageOrder[stageOrder.indexOf(nextStage) - 1]) ?? '', claimed.as_of_date)
-    try {
-      result = await requestProvider(env, 'groq', prompt, nextStage === 'discover' || nextStage === 'qualify')
-    } catch (error) {
-      if (nextStage === 'discover' || nextStage === 'qualify') throw error
-      result = await requestProvider(env, 'openrouter', prompt, false)
+    const webSearch = nextStage === 'discover' || nextStage === 'qualify'
+    if (webSearch) result = await requestProvider(env, 'groq', prompt, true)
+    else {
+      try { result = await requestProvider(env, 'gemini', prompt, false) }
+      catch { result = await requestProvider(env, 'groq', prompt, false) }
     }
     if (nextStage === 'format') await queueFormattedReviewItems(env, runId, result.response)
     await saveStage(db, runId, nextStage, prompt, result)
