@@ -13,6 +13,28 @@
 .draft-publication-checklist li.complete > span:first-child { color: #386343; font-weight: 800; }
 .draft-publication-checklist li.incomplete > span:first-child { color: #9a6634; font-weight: 800; }
 .draft-checklist-action { color: #7d5f31; font-size: 13px; }
+.draft-review-group { border: 1px solid #dbe2d8; border-radius: 12px; background: #fffefa; }
+.draft-review-group > summary { min-height: 48px; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 0 14px; color: #365642; cursor: pointer; list-style: none; }
+.draft-review-group > summary::-webkit-details-marker { display: none; }
+.draft-review-group > summary::after { content: '+'; flex: 0 0 auto; color: #607967; font-size: 20px; font-weight: 400; }
+.draft-review-group[open] > summary::after { content: '−'; }
+.draft-review-group > summary span { margin-left: auto; color: #6b786e; font-size: 12px; font-weight: 450; text-align: right; }
+.draft-review-group > section { margin: 0 14px 14px; padding-top: 12px; border-top: 1px solid #edf0e9; }
+.draft-review-group .draft-linked-sources { padding: 14px; }
+.draft-review-group .draft-form-grid { gap: 11px; }
+.draft-review-group .draft-claim { margin-top: 10px; padding: 12px; }
+.draft-editor-form > .draft-review-group > section > h3 { margin: 0 0 10px; }
+.draft-editor-form > .draft-review-group > section > p { margin: 0 0 10px; }
+.draft-publication-checklist { margin: 12px 0; padding: 14px 16px; }
+.draft-publication-checklist h3 { margin: 2px 0 4px; font-size: 17px; }
+.draft-publication-checklist p { margin: 0 0 8px; font-size: 13px; }
+.draft-publication-checklist ul { gap: 5px; }
+.draft-publication-checklist li { font-size: 13px; }
+.draft-editor-form { gap: 9px; margin-top: 14px; }
+.draft-review-group .draft-linked-sources { margin: 0; }
+.draft-review-group .draft-evidence-card { margin: 8px 0; padding: 12px; }
+.draft-review-group .draft-evidence-card .draft-form-grid { gap: 9px; }
+@media(max-width:700px){.draft-review-group > summary{align-items:flex-start;flex-direction:column;justify-content:center;padding-block:8px;gap:3px}.draft-review-group > summary span{margin-left:0;text-align:left}.draft-review-group > summary::after{position:absolute;right:28px}.draft-review-group{position:relative}}
 .draft-confirmed-details { margin: 10px 0 14px; padding: 0 14px 12px; border: 1px solid #d7e0d5; border-radius: 12px; background: #f8faf6; }
 .draft-confirmed-details > summary { min-height: 48px; display: flex; align-items: center; justify-content: space-between; gap: 12px; color: #365642; font-weight: 650; cursor: pointer; }
 .draft-confirmed-details > summary span { color: #66776b; font-size: 13px; font-weight: 500; }

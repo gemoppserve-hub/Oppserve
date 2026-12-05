@@ -197,7 +197,7 @@ export async function handleAdminResearchWorkflowRequest(
     const runId = enrichmentApplyMatch[1]
     const [run, stage] = await Promise.all([
       env.CATALOGUE_DB.prepare('SELECT approved_items_json FROM prompt_workflow_runs WHERE run_id = ?').bind(runId).first<{ approved_items_json: string }>(),
-      env.CATALOGUE_DB.prepare("SELECT response_text FROM prompt_workflow_stage_results WHERE run_id = ? AND stage_id = 'enrich'").bind(runId).first<{ response_text: string }>(),
+      env.CATALOGUE_DB.prepare("SELECT provider_id, response_text, citations_json FROM prompt_workflow_stage_results WHERE run_id = ? AND stage_id = 'enrich'").bind(runId).first<{ provider_id: string; response_text: string; citations_json: string }>(),
     ])
     if (!run) return json({ error: 'run_not_found' }, 404)
     if (!stage) return json({ error: 'enrichment_stage_required' }, 409)
@@ -223,8 +223,17 @@ export async function handleAdminResearchWorkflowRequest(
     }).strict()).max(30)
     let output: z.infer<typeof followUpSchema>
     try { output = followUpSchema.parse(JSON.parse(responseText)) } catch { return json({ error: 'invalid_enrichment_output' }, 422) }
+    let citedUrls = new Set<string>()
+    if (stage.provider_id !== 'manual') {
+      try {
+        const citations = validateCitations(JSON.parse(stage.citations_json))
+        if (!citations) return json({ error: 'invalid_enrichment_citations' }, 422)
+        citedUrls = new Set(citations.map(citation => new URL(citation.url).href))
+      } catch { return json({ error: 'invalid_enrichment_citations' }, 422) }
+    }
     const approvedKeys = new Set(approved.map(item => JSON.stringify([item.title, item.sourceUrl])))
     if (output.some(item => !approvedKeys.has(JSON.stringify([item.title, item.sourceUrl])))) return json({ error: 'unapproved_item_in_enrichment' }, 400)
+    if (stage.provider_id !== 'manual' && output.some(item => item.updates.some(update => !citedUrls.has(update.evidenceUrl)))) return json({ error: 'enrichment_evidence_not_cited' }, 422)
     const updates = output.flatMap(item => item.updates.map(update => ({ ...item, ...update })))
     if (updates.some(update => {
       if (update.evidenceUrl.startsWith('https:') === false) return true

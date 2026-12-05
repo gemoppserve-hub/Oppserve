@@ -23,7 +23,7 @@ const stages: Stage[] = [
   { id: 'qualify', title: '2. Verify opportunities', description: 'The selected model checks cited announcements and applies the date rule before anything advances.', searches: true },
   { id: 'classify', title: '3. Classify', description: 'Map only supported facts to Oppserve’s canonical fields and types.', searches: false },
   { id: 'format', title: '4. Prepare for review', description: 'Format the cleaned items for staff review. This step does not publish or write to the catalogue.', searches: false },
-  { id: 'enrich', title: '5. Investigate approved items', description: 'Search only for missing details on items you explicitly approve for follow-up.', searches: true },
+  { id: 'enrich', title: '5. Investigate approved items', description: 'Accepted items are searched automatically; use this stage to retry or supplement follow-up findings when needed.', searches: true },
 ]
 const stageOrder = stages.map(stage => stage.id)
 

@@ -640,9 +640,9 @@ export async function applyResearchFollowUpUpdates(
         const unverifiedLabel = typeof item.update.value === 'object' ? item.update.value.label : String(item.update.value)
         if (item.claimKind) {
           const displayLabel = item.claimKind === 'event_date' || item.claimKind === 'deadline'
-            ? item.claimState === 'rolling' ? 'Rolling deadline; verify source' : `AI proposed ${item.claimValue}; verify source`
-            : `AI proposed: ${unverifiedLabel}`.slice(0, 160)
-          const summary = 'Unverified AI follow-up finding. Confirm the attached source evidence before review or publication.'
+            ? item.claimState === 'rolling' ? 'Rolling deadline (AI follow-up)' : `AI found ${item.claimValue}`
+            : `AI found: ${unverifiedLabel}`.slice(0, 160)
+          const summary = 'AI follow-up finding with a retained source quote. Available for optional staff spot-check; not staff-confirmed.'
           statements.push(db.prepare(`UPDATE opportunity_claims SET state = ?, display_label = ?, starts_on = ?, summary = ?
             WHERE opportunity_id = ? AND claim_kind = ? AND ${guard} AND ${staffGuard}`)
             .bind(item.claimState, displayLabel, item.claimValue?.match(/^\d{4}-\d{2}-\d{2}$/) ? item.claimValue : null, summary,
