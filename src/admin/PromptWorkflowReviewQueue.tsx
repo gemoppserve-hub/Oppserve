@@ -92,19 +92,19 @@ export default function PromptWorkflowReviewQueue({ apiCall, onOpenDraft }: { ap
   }
 
   return <section className="workflow-review-queue" aria-labelledby="workflow-review-title">
-    <div className="workflow-review-head"><div><span className="staff-eyebrow">PROMPT-LED RESULTS</span><h3 id="workflow-review-title">Research results to review</h3></div><span>{loading ? 'Loading…' : `${items.length} waiting`}</span></div>
-    <p>These leads came from the staged research prompts. Investigating a lead checks for useful missing details, then opens one publication review. Source quotes stay available for optional spot-checks.</p>
+    <div className="workflow-review-head"><div><span className="staff-eyebrow">PROMPT-LED RESULTS</span><h3 id="workflow-review-title">Research leads to investigate</h3></div><span>{loading ? 'Loading…' : `${items.length} waiting`}</span></div>
+    <p>Choose which leads get a focused search for missing details. Prepared results open in Review &amp; publish for the single staff decision to make them public. Source quotes stay available for optional spot-checks.</p>
     {error && <p className="workflow-review-error" role="alert">{error}</p>}
     {status && <div className="workflow-review-status" role="status"><div><b>{status.title}</b><p>{status.message}</p></div><button type="button" onClick={() => onOpenDraft(status.opportunityId)}>Open review</button></div>}
     {loading ? <div className="workflow-review-empty" role="status">Loading prompt-led results…</div> : items.length === 0
       ? <div className="workflow-review-empty">No prompt-led results are waiting for review.</div>
       : <div className="workflow-review-list">{items.map(item => <article key={item.itemId} className="workflow-review-item">
-        <div className="workflow-review-item-copy"><span className="workflow-review-tag">READY FOR STAFF DECISION</span><h4>{item.title}</h4><p className="workflow-review-organizer">{item.organizer}</p><p>{item.item.summary}</p>
+        <div className="workflow-review-item-copy"><span className="workflow-review-tag">RESEARCH LEAD</span><h4>{item.title}</h4><p className="workflow-review-organizer">{item.organizer}</p><p>{item.item.summary}</p>
           <details className="workflow-review-evidence"><summary>Lead details and cited evidence</summary><dl><div><dt>Deadline</dt><dd>{item.item.deadline || 'Not found'}</dd></div><div><dt>Event</dt><dd>{item.item.eventDate || 'Not found'}</dd></div><div><dt>Suggested fields</dt><dd>{item.item.fields?.join(', ') || 'Not assigned'}</dd></div></dl>
             <q>{item.item.excerpt}</q><a href={item.sourceUrl} target="_blank" rel="noopener noreferrer">Open cited announcement ↗</a>
             <p className="workflow-review-evidence-note">A focused search for missing details runs before the publication review opens. Source quotes remain available for edge-case spot-checks.</p></details>
         </div>
-        <div className="workflow-review-actions"><button type="button" className="workflow-review-accept" onClick={() => void decide(item, 'accept')} disabled={Boolean(busy)}>{busy === item.itemId ? 'Investigating details…' : 'Investigate & review'}</button><button type="button" onClick={() => void decide(item, 'dismiss')} disabled={Boolean(busy)}>Dismiss</button></div>
+        <div className="workflow-review-actions"><button type="button" className="workflow-review-accept" onClick={() => void decide(item, 'accept')} disabled={Boolean(busy)}>{busy === item.itemId ? 'Investigating details…' : 'Investigate for publication'}</button><button type="button" onClick={() => void decide(item, 'dismiss')} disabled={Boolean(busy)}>Dismiss</button></div>
       </article>)}</div>}
   </section>
 }
