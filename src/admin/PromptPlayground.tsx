@@ -409,6 +409,19 @@ export default function PromptPlayground({ apiCall }: { apiCall: ApiCall }) {
     setEnrichmentStatus('')
   }
 
+  async function retrySavedReviewItemSave() {
+    if (!runId || !results.format || busy) return
+    setBusy(true)
+    setError('')
+    try {
+      await persistReviewItems(runId, results.format.response)
+    } catch (reason) {
+      setError(reason instanceof Error
+        ? `Oppserve could not add the saved Stage 4 result to staff review (${reason.message}).`
+        : 'Oppserve could not add the saved Stage 4 result to staff review.')
+    } finally { setBusy(false) }
+  }
+
   async function saveStageResult(stageId: StageId, prompt: string, response: PromptWorkflowResult, selectedRunId: string) {
     const currentIndex = stageOrder.indexOf(stageId)
     await apiCall(`/api/admin/research-workflow/runs/${selectedRunId}/stages/${stageId}`, {
@@ -611,7 +624,7 @@ export default function PromptPlayground({ apiCall }: { apiCall: ApiCall }) {
       {activeResult?.provider === 'manual' && <p className="staff-prompt-no-citations">This response was pasted manually. Any citations in its text have not been separated or independently checked by Oppserve.</p>}
       {activeStage === 'format' && <div className="staff-workflow-review-items">
       <div><h4>Editorial review status</h4><p>Stage 4 items are saved for staff review. Only items accepted in the review queue can be selected for Stage 5.</p></div>
-        {reviewItems.length === 0 && <p>No review items are saved for this run yet.</p>}
+        {reviewItems.length === 0 && <><p>No review items are saved for this run yet.</p><button type="button" onClick={() => void retrySavedReviewItemSave()} disabled={busy || !runId || !results.format}>{busy ? 'Saving…' : 'Retry saving this result'}</button><p>This uses the Stage 4 response already saved above; it does not send another model request.</p></>}
         {reviewItems.map(reviewItem => {
           const item = formattedItems.find(candidate => candidate.title === reviewItem.title && candidate.sourceUrl === reviewItem.sourceUrl)
           const accepted = reviewItem.status === 'accepted'

@@ -19,6 +19,9 @@ export type PromptWorkflowReviewItemInput = {
   formats?: string[]
   sourceUrl: string
   excerpt: string
+  evidence?: Array<{ field: string; quote: string; url: string }>
+  sourceAuthority?: 'official' | 'aggregator'
+  reviewReason?: string
 }
 
 type StoredItem = {

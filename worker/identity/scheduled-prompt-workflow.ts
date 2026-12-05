@@ -115,7 +115,7 @@ const formattedItemSchema = z.object({
   fields: z.array(z.string().trim().min(2).max(70)).max(fields.length).optional(), topics: z.array(z.string().trim().min(2).max(70)).max(12).optional(),
   formats: z.array(z.string().trim().min(2).max(70)).max(12).optional(), sourceUrl: z.string().url().max(2_048), excerpt: z.string().trim().min(1).max(2_000),
   evidence: z.array(z.object({ field: z.string().max(80), quote: z.string().trim().min(1).max(2_000), url: z.string().url().max(2_048) }).passthrough()).max(30),
-  sourceAuthority: z.string().optional(), reviewReason: z.string().optional(),
+  sourceAuthority: z.enum(['official', 'aggregator']).optional(), reviewReason: z.string().optional(),
 }).passthrough()
 
 async function saveStage(db: D1Database, runId: string, stage: ScheduledStage, prompt: string, result: ProviderResult): Promise<void> {
