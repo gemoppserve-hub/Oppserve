@@ -1214,9 +1214,9 @@ export default function StaffConsole() {
             <div className="staff-source-name">{draft.organizer} · from {draft.sourceName}</div>
             <p>{draft.summary}</p>
             {draft.sourceUrl && <a href={draft.sourceUrl} target="_blank" rel="noopener noreferrer">Open source homepage <ExternalLinkIcon /></a>}
-            <button type="button" onClick={() => { setDraftSuggestions(null); setActiveDraftId(draft.opportunityId) }}>Edit structured details</button>
+            <button type="button" className="staff-draft-edit-toggle" aria-expanded={activeDraftId === draft.opportunityId} onClick={() => { setDraftSuggestions(null); setActiveDraftId(current => current === draft.opportunityId ? '' : draft.opportunityId) }}>{activeDraftId === draft.opportunityId ? 'Close editor' : 'Edit this opportunity'}</button>
+            {activeDraftId === draft.opportunityId && <EditorialDraftEditor opportunityId={draft.opportunityId} suggestions={draftSuggestions ?? undefined} availableSources={sources.filter(source => source.trustState === 'trusted' && source.sourceEnabled).map(({ sourceId, name, homepageUrl, sourceCategory }) => ({ sourceId, name, homepageUrl, sourceCategory }))} apiCall={api} onClose={() => { setActiveDraftId(''); setDraftSuggestions(null) }} onChanged={() => void load()} />}
           </article>)}</div> : !draftsError && <div className="staff-empty staff-draft-empty">No editorial drafts yet. Create one from a reviewed source candidate below.</div>}
-          {activeDraftId && <EditorialDraftEditor opportunityId={activeDraftId} suggestions={draftSuggestions ?? undefined} availableSources={sources.filter(source => source.trustState === 'trusted' && source.sourceEnabled).map(({ sourceId, name, homepageUrl, sourceCategory }) => ({ sourceId, name, homepageUrl, sourceCategory }))} apiCall={api} onClose={() => { setActiveDraftId(''); setDraftSuggestions(null) }} onChanged={() => void load()} />}
         </section>}
 
         {activeSection === 'staff-sources' && <section id="staff-sources" className="staff-section staff-source-registry" aria-labelledby="source-registry-title">

@@ -38,3 +38,5 @@
 .draft-confirmed-details { margin: 10px 0 14px; padding: 0 14px 12px; border: 1px solid #d7e0d5; border-radius: 12px; background: #f8faf6; }
 .draft-confirmed-details > summary { min-height: 48px; display: flex; align-items: center; justify-content: space-between; gap: 12px; color: #365642; font-weight: 650; cursor: pointer; }
 .draft-confirmed-details > summary span { color: #66776b; font-size: 13px; font-weight: 500; }
+.draft-editor-head-actions{display:flex;align-items:center;justify-content:flex-end;gap:8px;flex-wrap:wrap;flex:0 0 auto}.draft-editor .draft-ai-fill-button{background:#365643;color:#fff;border-color:#365643}.staff-draft-edit-toggle{margin-top:10px}
+.draft-editor-head{position:sticky;top:0;z-index:4;padding:10px 0;background:#fffdf8;border-bottom:1px solid #e5dfd4}.draft-editor-head-actions .draft-editor-close{padding:7px 11px;font-size:13px}@media(max-width:700px){.draft-editor-head{align-items:flex-start}.draft-editor-head-actions{align-items:stretch;flex-direction:column}}

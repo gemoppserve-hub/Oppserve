@@ -106,7 +106,7 @@ async function readJson(request: Request): Promise<unknown | null> {
 async function readPromptTestJson(request: Request): Promise<unknown | null> {
   if (!request.headers.get('content-type')?.toLowerCase().startsWith('application/json')) return null
   const contentLength = Number(request.headers.get('content-length'))
-  if (Number.isFinite(contentLength) && contentLength > 16_384) return null
+  if (Number.isFinite(contentLength) && contentLength > 98_304) return null
   if (!request.body) return null
   const reader = request.body.getReader()
   const chunks: Uint8Array[] = []
@@ -117,7 +117,7 @@ async function readPromptTestJson(request: Request): Promise<unknown | null> {
       if (done) break
       if (!value) continue
       size += value.byteLength
-      if (size > 16_384) { await reader.cancel(); return null }
+      if (size > 98_304) { await reader.cancel(); return null }
       chunks.push(value)
     }
     const bytes = new Uint8Array(size)
@@ -243,7 +243,10 @@ export async function handleAdminOperationsRequest(
       return json({ error: auth.reason === 'unauthenticated' ? 'authentication_required' : auth.reason }, status)
     }
     const payload = await readPromptTestJson(request)
-    const parsed = z.object({ provider: z.enum(['openrouter', 'groq', 'gemini']).default('groq'), prompt: z.string().trim().min(1).max(12_000), webSearch: z.boolean() }).strict().safeParse(payload)
+    if (typeof payload === 'object' && payload !== null && typeof (payload as Record<string, unknown>).prompt === 'string' && ((payload as Record<string, unknown>).prompt as string).length > 80_000) {
+      return json({ error: 'provider_prompt_too_large', diagnostics: { maximumCharacters: 80_000 } }, 413)
+    }
+    const parsed = z.object({ provider: z.enum(['openrouter', 'groq', 'gemini']).default('groq'), prompt: z.string().trim().min(1).max(80_000), webSearch: z.boolean() }).strict().safeParse(payload)
     if (!parsed.success) return json({ error: 'invalid_request' }, 400)
     const provider = parsed.data.provider
     const apiKey = provider === 'groq' ? env.GROQ_API_KEY : provider === 'gemini' ? env.GEMINI_API_KEY : env.OPENROUTER_API_KEY
@@ -260,7 +263,7 @@ export async function handleAdminOperationsRequest(
           headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
           body: JSON.stringify({
             contents: [{ role: 'user', parts: [{ text: parsed.data.prompt }] }],
-            generationConfig: { maxOutputTokens: 3_000 },
+            generationConfig: { maxOutputTokens: 8_192 },
             ...(parsed.data.webSearch ? { tools: [{ google_search: {} }] } : {}),
           }),
           signal: AbortSignal.timeout(providerRequestTimeoutMs),
@@ -287,6 +290,7 @@ export async function handleAdminOperationsRequest(
       const responseBody = providerPayload as Record<string, unknown>
       const candidates = Array.isArray(responseBody.candidates) ? responseBody.candidates : []
       const firstCandidate = typeof candidates[0] === 'object' && candidates[0] !== null ? candidates[0] as Record<string, unknown> : null
+      if (firstCandidate?.finishReason === 'MAX_TOKENS') return json({ error: 'provider_output_truncated', diagnostics: { provider, reason: 'output_token_limit' } }, 502)
       const candidateContent = typeof firstCandidate?.content === 'object' && firstCandidate.content !== null ? firstCandidate.content as Record<string, unknown> : null
       const parts = Array.isArray(candidateContent?.parts) ? candidateContent.parts : []
       const content = parts.flatMap(part => typeof part === 'object' && part !== null && typeof (part as Record<string, unknown>).text === 'string' ? [(part as Record<string, unknown>).text as string] : []).join('')
@@ -307,7 +311,7 @@ export async function handleAdminOperationsRequest(
       const usage = typeof responseBody.usageMetadata === 'object' && responseBody.usageMetadata !== null ? responseBody.usageMetadata as Record<string, unknown> : null
       const promptTokens = Number.isSafeInteger(usage?.promptTokenCount) ? usage?.promptTokenCount as number : null
       const completionTokens = Number.isSafeInteger(usage?.candidatesTokenCount) ? usage?.candidatesTokenCount as number : null
-      return json({ provider, requestedModel: model, servedModel: model, webSearchRequested: parsed.data.webSearch, response: content.slice(0, 40_000), citations,
+      return json({ provider, requestedModel: model, servedModel: model, webSearchRequested: parsed.data.webSearch, response: content, citations,
         usage: usage ? { promptTokens, completionTokens, totalTokens: Number.isSafeInteger(usage.totalTokenCount) ? usage.totalTokenCount as number : null, costUsd: null } : null })
     }
     try {
@@ -323,7 +327,7 @@ export async function handleAdminOperationsRequest(
           model,
           messages: [{ role: 'user', content: parsed.data.prompt }],
           ...(isGroq
-            ? { max_completion_tokens: 3_000, ...(parsed.data.webSearch ? { reasoning_effort: 'low' } : {}) }
+            ? { max_completion_tokens: 8_192, ...(parsed.data.webSearch ? { reasoning_effort: 'low' } : {}) }
             : { max_completion_tokens: provider === 'openrouter' ? 8_192 : 3_000 }),
           ...(!isGroq && parsed.data.webSearch ? { max_tool_calls: 3 } : {}),
           ...(parsed.data.webSearch ? isGroq
@@ -377,6 +381,7 @@ export async function handleAdminOperationsRequest(
     const choices = Array.isArray(responseBody.choices) ? responseBody.choices : []
     const firstChoice = choices[0]
     const choiceRecord = typeof firstChoice === 'object' && firstChoice !== null ? firstChoice as Record<string, unknown> : null
+    if (choiceRecord?.finish_reason === 'length') return json({ error: 'provider_output_truncated', diagnostics: { provider, reason: 'output_token_limit' } }, 502)
     const message = typeof choiceRecord?.message === 'object' && choiceRecord.message !== null
       ? choiceRecord.message as Record<string, unknown>
       : null
@@ -407,7 +412,7 @@ export async function handleAdminOperationsRequest(
       requestedModel: model,
       servedModel,
       webSearchRequested: parsed.data.webSearch,
-      response: content.slice(0, 40_000),
+      response: content,
       citations,
       usage: usage ? {
         promptTokens: Number.isSafeInteger(usage.prompt_tokens) ? usage.prompt_tokens : null,

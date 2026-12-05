@@ -24,7 +24,7 @@ const draftEditSchema = z.object({
   funding: opportunityRecordSchema.shape.funding,
   openState: opportunityRecordSchema.shape.openState,
   featured: opportunityRecordSchema.shape.featured,
-  evidence: z.array(evidenceEditSchema).min(1).max(12),
+  evidence: z.array(evidenceEditSchema).min(1).max(100),
 }).strict().superRefine((value, context) => {
   const ids = value.evidence.map(item => item.id)
   if (new Set(ids).size !== ids.length) context.addIssue({ code: 'custom', path: ['evidence'], message: 'Evidence IDs must be unique' })
@@ -281,6 +281,7 @@ const manualDraftSchema = z.object({
   formats: z.array(z.enum(participationFormats)).max(12).optional().refine(formats => !formats || new Set(formats).size === formats.length),
   pageUrl: evidenceRecordSchema.shape.pageUrl,
   excerpt: evidenceRecordSchema.shape.excerpt,
+  evidence: z.array(evidenceEditSchema).max(100).optional(),
 }).strict()
 
 /** Creates an unpublished editorial draft from a trusted or explicitly suggested source. */
@@ -304,12 +305,16 @@ export async function createManualEditorialDraft(
       trustState: row.trust_state, addedBy: row.added_by, enabled: row.enabled === 1,
       createdAt: row.created_at, lastCheckedAt: row.last_checked_at,
     }
-    if (!await evidencePagesBelongToLinkedSources(db, [source], [{ sourceId: source.id, pageUrl: parsed.data.pageUrl }])) {
+    const preparedEvidence = parsed.data.evidence?.length ? parsed.data.evidence : [{
+      id: `evidence-${crypto.randomUUID().replaceAll('-', '')}`, sourceId: source.id,
+      fieldPath: row.trust_state === 'trusted' ? 'title' as const : 'other' as const,
+      authorityRole: 'unknown' as const, pageUrl: parsed.data.pageUrl, excerpt: parsed.data.excerpt, confidence: 0.8,
+    }]
+    if (preparedEvidence.some(item => item.sourceId !== source.id) || !await evidencePagesBelongToLinkedSources(db, [source], preparedEvidence)) {
       return { ok: false, reason: 'invalid_record' }
     }
 
     const opportunityId = `opp-${crypto.randomUUID().replaceAll('-', '')}`
-    const evidenceId = `evidence-${crypto.randomUUID().replaceAll('-', '')}`
     const claimPrefix = `claim-${opportunityId}`
     const eventId = crypto.randomUUID()
     const now = nowSeconds()
@@ -317,11 +322,7 @@ export async function createManualEditorialDraft(
     const staffGuard = `EXISTS (SELECT 1 FROM staff_access a WHERE a.staff_principal_id = ? AND a.active = 1 AND a.role IN ('editor', 'administrator'))`
     const opportunityGuard = `EXISTS (SELECT 1 FROM opportunities WHERE opportunity_id = ? AND editorial_state = 'draft' AND record_mode = 'illustrative')`
     const sourceGuard = `EXISTS (SELECT 1 FROM sources WHERE source_id = ? AND trust_state IN ('trusted', 'suggested', 'pending'))`
-    const untrustedSource = row.trust_state !== 'trusted'
-    const evidenceField = untrustedSource ? 'other' : 'title'
-    const evidenceAuthority = untrustedSource ? 'unknown' : row.source_category === 'aggregator_newsletter' ? 'discovery' : 'unknown'
-    const evidenceMethod = untrustedSource ? 'ai' : 'editor'
-    const evidenceConfidence = untrustedSource ? 0.35 : 0.8
+    const evidenceMethod = parsed.data.evidence?.length ? 'ai' : 'editor'
     const statements: D1PreparedStatement[] = [
       db.prepare(`INSERT INTO opportunities (
         opportunity_id, title, organizer, opportunity_type, summary, location_mode, location_label,
@@ -333,12 +334,12 @@ export async function createManualEditorialDraft(
       db.prepare(`INSERT INTO source_opportunities (source_id, opportunity_id)
         SELECT ?, ? WHERE ${opportunityGuard} AND ${sourceGuard} AND ${staffGuard}`)
         .bind(source.id, opportunityId, opportunityId, source.id, input.editorId),
-      db.prepare(`INSERT INTO evidence_observations (
+      ...preparedEvidence.map(item => db.prepare(`INSERT INTO evidence_observations (
         evidence_id, opportunity_id, source_id, field_path, authority_role, page_url, excerpt, observed_at,
         extraction_method, confidence, review_state
       ) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'unreviewed'
         WHERE ${opportunityGuard} AND ${sourceGuard} AND ${staffGuard}`)
-        .bind(evidenceId, opportunityId, source.id, evidenceField, evidenceAuthority, parsed.data.pageUrl, parsed.data.excerpt, now, evidenceMethod, evidenceConfidence, opportunityId, source.id, input.editorId),
+        .bind(item.id, opportunityId, source.id, item.fieldPath, 'unknown', item.pageUrl, item.excerpt, now, evidenceMethod, item.confidence, opportunityId, source.id, input.editorId)),
       ...(['event_date', 'deadline'] as const).map((kind, index) => {
         const date = index === 0 ? parsed.data.eventDate : parsed.data.deadline
         const state = date ? 'estimated' : 'unclear'

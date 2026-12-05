@@ -163,6 +163,26 @@ export async function acceptPromptWorkflowReviewItem(
     }
     if (!source) throw new Error('source_suggestion_failed')
 
+    const evidenceFieldPath: Record<string, 'title' | 'organizer' | 'eventDate' | 'deadline' | 'eligibility' | 'fee' | 'funding' | 'format' | 'location' | 'other'> = {
+      title: 'title', organizer: 'organizer', eventDate: 'eventDate', deadline: 'deadline',
+      eligibility: 'eligibility', fee: 'fee', funding: 'funding', cost: 'fee', applicationRoute: 'other',
+      applicationStatus: 'other', openStatus: 'other', submissionRoute: 'other',
+      participationFormat: 'format', opportunityType: 'format', location: 'location', summary: 'other',
+    }
+    const savedEvidence = (item.evidence ?? [])
+      .filter(entry => typeof entry.quote === 'string' && entry.quote.trim() && entry.quote.length <= 2_000 && typeof entry.url === 'string' && evidenceFieldPath[entry.field])
+      .map(entry => ({
+        id: `evidence-${crypto.randomUUID().replaceAll('-', '')}`, sourceId: source!.source_id,
+        fieldPath: evidenceFieldPath[entry.field], authorityRole: 'unknown' as const,
+        pageUrl: entry.url, excerpt: entry.quote.trim(), confidence: 0.7,
+      }))
+    const leadEvidence = {
+      id: `evidence-${crypto.randomUUID().replaceAll('-', '')}`, sourceId: source.source_id,
+      fieldPath: 'title' as const, authorityRole: 'unknown' as const,
+      pageUrl: item.sourceUrl, excerpt: item.excerpt.slice(0, 2_000), confidence: 0.7,
+    }
+    const evidence = [leadEvidence, ...savedEvidence.filter(entry => !(entry.pageUrl === leadEvidence.pageUrl && entry.excerpt === leadEvidence.excerpt))]
+
     const draft = await createManualEditorialDraft(env, {
       editorId: input.editorId,
       payload: {
@@ -170,7 +190,7 @@ export async function acceptPromptWorkflowReviewItem(
         summary: item.summary, locationMode: item.locationMode, locationLabel: item.locationLabel,
         openState: item.openState, eventDate: item.eventDate, deadline: item.deadline,
         fields: item.fields, topics: item.topics, formats: item.formats,
-        pageUrl: item.sourceUrl, excerpt: item.excerpt,
+        pageUrl: item.sourceUrl, excerpt: item.excerpt, evidence,
       },
     })
     if (!draft.ok) throw new Error(draft.reason)

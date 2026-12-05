@@ -158,7 +158,7 @@ export async function handleAdminResearchWorkflowRequest(
   const approvedItemsMatch = url.pathname.match(/^\/api\/admin\/research-workflow\/runs\/([a-f0-9-]{36})\/approved-items$/i)
   if (approvedItemsMatch && method === 'POST') {
     const runId = approvedItemsMatch[1]
-    const payload = await readJson(request, 40_000)
+    const payload = await readJson(request, 262_144)
     const parsed = z.object({ items: z.array(z.object({ title: z.string().trim().min(4).max(240), sourceUrl: z.string().url().max(2_048) }).strict()).max(20) })
       .strict().safeParse(payload)
     if (!parsed.success || parsed.data.items.some(item => {
@@ -336,12 +336,12 @@ export async function handleAdminResearchWorkflowRequest(
     if (!stageOrder.includes(stageId)) return json({ error: 'invalid_stage' }, 400)
     const payload = await readJson(request, 80_000)
     const parsed = z.object({
-      prompt: z.string().trim().min(1).max(12_000),
+      prompt: z.string().trim().min(1).max(240_000),
       provider: z.enum(['groq', 'openrouter', 'gemini', 'manual']),
       requestedModel: z.string().trim().min(1).max(160),
       servedModel: z.string().trim().max(160).nullable(),
       webSearchRequested: z.boolean(),
-      response: z.string().trim().min(1).max(40_000),
+      response: z.string().trim().min(1).max(240_000),
       citations: z.unknown(),
       usage: z.object({ promptTokens: z.number().int().nonnegative().nullable(), completionTokens: z.number().int().nonnegative().nullable(), totalTokens: z.number().int().nonnegative().nullable(), costUsd: z.number().nonnegative().nullable() }).strict().nullable(),
     }).strict().safeParse(payload)
