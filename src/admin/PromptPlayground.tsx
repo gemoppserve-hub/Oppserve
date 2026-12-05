@@ -150,7 +150,24 @@ function describePromptError(error: unknown): string {
   if (code === 'provider_authentication_failure') return 'The provider rejected its configured API key.'
   if (code === 'provider_rate_limited') return 'The provider returned a rate limit.'
   if (code === 'provider_payment_required') return 'The provider rejected this request because the account or selected route requires available credits.'
-  if (code === 'provider_no_text') return 'The provider responded, but Oppserve found no usable text.'
+  if (code === 'provider_no_text') {
+    const provider = typeof details?.provider === 'string' ? details.provider : ''
+    const providerName = provider === 'openrouter' ? 'OpenRouter' : provider === 'groq' ? 'Groq' : provider === 'gemini' ? 'Gemini' : 'The provider'
+    const model = typeof details?.servedModel === 'string' ? details.servedModel : ''
+    const status = typeof details?.httpStatus === 'number' ? `HTTP ${details.httpStatus}` : ''
+    const finishReason = typeof details?.finishReason === 'string' ? details.finishReason : ''
+    const toolCallCount = typeof details?.toolCallCount === 'number' ? details.toolCallCount : 0
+    const citationCount = typeof details?.citationCount === 'number' ? details.citationCount : 0
+    const responseId = typeof details?.responseId === 'string' ? details.responseId : ''
+    const reasons: string[] = []
+    if (finishReason === 'length') reasons.push('The model hit its output-token limit before returning answer text.')
+    else if (finishReason === 'tool_calls' || toolCallCount > 0) reasons.push('The response contains a tool call but no final answer text.')
+    else if (details?.refusalPresent === true) reasons.push('The model marked the response as a refusal.')
+    else reasons.push('The provider returned an empty or non-text answer.')
+    if (citationCount > 0) reasons.push(`${citationCount} search citation${citationCount === 1 ? '' : 's'} arrived without answer text.`)
+    const context = [provider, model, status, finishReason ? `finish reason ${finishReason}` : '', responseId ? `response ${responseId}` : ''].filter(Boolean).join(' · ')
+    return `${providerName} completed the request, but Oppserve received no usable answer text. ${reasons.join(' ')}${context ? ` Details: ${context}.` : ''} Try the request again; if it repeats, share the response ID with support.`
+  }
   if (code === 'provider_invalid_response') return 'The provider returned a response Oppserve could not read.'
   if (code === 'provider_request_failure') return 'The provider rejected or could not complete this request.'
   return 'The prompt request could not be completed.'
