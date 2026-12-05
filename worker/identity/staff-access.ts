@@ -4,6 +4,7 @@ import { roleHasStaffCapability, type StaffCapability, type StaffRole } from '..
 export interface VerifiedStaffIdentity {
   providerKey: string
   subject: string
+  email?: string
 }
 
 export type StaffIdentityVerification =
@@ -65,6 +66,12 @@ export async function authorizeStaffRequest(
     `).bind(providerKey, subject).first<StaffAccessRow>()
     if (!row) return { ok: false, reason: 'forbidden', identity: verification.identity }
     if (!roleHasStaffCapability(row.role, capability)) return { ok: false, reason: 'forbidden' }
+    if (verification.identity.email) {
+      await env.CATALOGUE_DB.prepare(`
+        UPDATE staff_access SET verified_email = ?
+        WHERE staff_principal_id = ? AND verified_email IS NOT ?
+      `).bind(verification.identity.email, row.staff_principal_id, verification.identity.email).run()
+    }
     return { ok: true, principalId: row.staff_principal_id, role: row.role, capability, identityProvider: providerKey }
   } catch {
     return { ok: false, reason: 'unavailable' }

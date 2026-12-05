@@ -35,7 +35,7 @@ async function fingerprintGoogleSubject(subject: string, key: string): Promise<s
   return `hmac-sha256:v1:${hex}`
 }
 
-/** Verifies Google's signed ID token on every request and returns only its stable subject. */
+/** Verifies Google's signed ID token on every request and returns its stable subject and verified email. */
 export function googleIdTokenStaffVerifier(
   clientId: string | undefined,
   subjectKey: string | undefined,
@@ -62,9 +62,17 @@ export function googleIdTokenStaffVerifier(
         if (typeof payload.sub !== 'string' || !payload.sub || payload.sub.length > 255) {
           return { ok: false, reason: 'unauthenticated' }
         }
+        const email = typeof payload.email === 'string' && payload.email_verified === true &&
+          payload.email.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(payload.email)
+          ? payload.email.trim().toLowerCase()
+          : undefined
         return {
           ok: true,
-          identity: { providerKey: 'google', subject: await fingerprintGoogleSubject(payload.sub, subjectKey) },
+          identity: {
+            providerKey: 'google',
+            subject: await fingerprintGoogleSubject(payload.sub, subjectKey),
+            ...(email ? { email } : {}),
+          },
         }
       } catch (error) {
         const code = typeof error === 'object' && error !== null && 'code' in error

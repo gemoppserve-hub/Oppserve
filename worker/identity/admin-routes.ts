@@ -78,7 +78,7 @@ export async function handleStaffAdminRequest(
   if (request.method === 'GET' && url.pathname === '/api/admin/staff') {
     try {
       const result = await env.CATALOGUE_DB.prepare(`
-        SELECT staff_principal_id, provider_subject, role, active, created_at
+        SELECT staff_principal_id, provider_subject, verified_email, role, active, created_at
         FROM staff_access
         WHERE identity_provider = ?
         ORDER BY active DESC, role, created_at
@@ -86,6 +86,7 @@ export async function handleStaffAdminRequest(
       `).bind(auth.identityProvider).all<{
         staff_principal_id: string
         provider_subject: string
+        verified_email: string | null
         role: StaffRole
         active: number
         created_at: string
@@ -93,6 +94,7 @@ export async function handleStaffAdminRequest(
       return json({ staff: (result.results ?? []).map(row => ({
         staffPrincipalId: row.staff_principal_id,
         providerSubject: row.provider_subject,
+        verifiedEmail: row.verified_email,
         role: row.role,
         active: row.active === 1,
         createdAt: row.created_at,

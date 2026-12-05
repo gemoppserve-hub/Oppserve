@@ -59,6 +59,7 @@ type Candidate = {
 type StaffMember = {
   staffPrincipalId: string
   providerSubject: string
+  verifiedEmail: string | null
   role: StaffRole
   active: boolean
   createdAt: string
@@ -1407,7 +1408,7 @@ export default function StaffConsole() {
 
         {session.role === 'administrator' && activeSection === 'staff-access' && <section id="staff-access" className="staff-section staff-admin-section" aria-labelledby="staff-title">
           <div className="staff-section-head"><div><div className="staff-eyebrow">ADMINISTRATION</div><h2 id="staff-title" tabIndex={-1}>Account roster</h2></div><span className="staff-count">{staff.length} accounts</span></div>
-          <p className="staff-section-intro">Grant access by account reference. This roster stores no names, email addresses, or reader preferences.</p>
+          <p className="staff-section-intro">Verified sign-in email appears here after each staff member signs in. Email is used only to identify staff accounts and is never sent to AI providers.</p>
           {staffAdminError && <div className="staff-inline-error" role="status">{staffAdminError}</div>}
           <form className="staff-add-form" onSubmit={event => void addStaff(event)}>
             <h3>Add a staff account</h3>
@@ -1416,14 +1417,14 @@ export default function StaffConsole() {
             <button type="submit" disabled={busy === 'staff-form'}>{busy === 'staff-form' ? 'Saving…' : 'Add or restore access'}</button>
           </form>
           <div className="staff-roster" role="table" aria-label="Staff access list">
-            <div className="staff-roster-head" role="row"><span role="columnheader">ACCOUNT REFERENCE</span><span role="columnheader">ROLE</span><span role="columnheader">STATUS</span><span role="columnheader">ACTION</span></div>
+            <div className="staff-roster-head" role="row"><span role="columnheader">STAFF EMAIL</span><span role="columnheader">ROLE</span><span role="columnheader">STATUS</span><span role="columnheader">ACTION</span></div>
             {staff.map(member => <div className="staff-roster-row" role="row" key={member.staffPrincipalId}>
-              <div role="cell"><span className="staff-roster-mobile-label">Account reference</span><code>{member.providerSubject}</code></div>
+              <div role="cell"><span className="staff-roster-mobile-label">Staff email</span><strong className="staff-roster-email">{member.verifiedEmail ?? 'Not recorded yet'}</strong><details className="staff-roster-reference"><summary>Account reference</summary><code>{member.providerSubject}</code></details></div>
               <span role="cell"><span className="staff-roster-mobile-label">Role</span><span className="staff-roster-value">{member.active ? member.role : <em>{member.role}</em>}</span></span>
               <span role="cell"><span className="staff-roster-mobile-label">Status</span><span className="staff-roster-value"><i className={member.active ? 'staff-status-active' : 'staff-status-inactive'} />{member.active ? 'Active' : 'Inactive'}</span></span>
               <div role="cell" className="staff-row-actions">
                 <span className="staff-roster-mobile-label">Actions</span>
-                {member.active ? <><select aria-label={`Role for ${member.providerSubject}`} value={roleEdits[member.staffPrincipalId] ?? member.role} onChange={event => setRoleEdits(current => ({ ...current, [member.staffPrincipalId]: event.target.value as StaffRole }))}><option value="editor">Editor</option><option value="administrator">Administrator</option></select><button type="button" onClick={() => void updateStaff(member, { role: roleEdits[member.staffPrincipalId] ?? member.role })} disabled={busy === member.staffPrincipalId}>Save</button><button className="staff-revoke" type="button" onClick={() => void updateStaff(member, { active: false })} disabled={busy === member.staffPrincipalId}>Deactivate</button></> : <button type="button" onClick={() => void restoreStaff(member)} disabled={Boolean(busy)}>Restore</button>}
+                {member.active ? <><select aria-label={`Role for ${member.verifiedEmail ?? member.providerSubject}`} value={roleEdits[member.staffPrincipalId] ?? member.role} onChange={event => setRoleEdits(current => ({ ...current, [member.staffPrincipalId]: event.target.value as StaffRole }))}><option value="editor">Editor</option><option value="administrator">Administrator</option></select><button type="button" onClick={() => void updateStaff(member, { role: roleEdits[member.staffPrincipalId] ?? member.role })} disabled={busy === member.staffPrincipalId}>Save</button><button className="staff-revoke" type="button" onClick={() => void updateStaff(member, { active: false })} disabled={busy === member.staffPrincipalId}>Deactivate</button></> : <button type="button" onClick={() => void restoreStaff(member)} disabled={Boolean(busy)}>Restore</button>}
               </div>
             </div>)}
             {!staff.length && <div className="staff-empty staff-roster-empty">No staff accounts are provisioned yet.</div>}

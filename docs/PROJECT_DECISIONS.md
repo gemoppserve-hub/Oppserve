@@ -17,6 +17,7 @@ This is the project’s concise record of product, hosting, and research-pipelin
 - The opportunity catalogue is public.
 - Researchers do not need accounts. Field and interest preferences and saved opportunity IDs stay in their browser by default. Shared save counts require a separate opt-in and use a pseudonymous device token.
 - Google sign-in is for authorized editors and administrators. Keep user roles server-side. The intended initial staff accounts are the two addresses previously approved by the user; verify their production roles in Staff access when needed.
+- Store a staff member's Google email only when it is explicitly marked verified in the signed Google ID token. Show it only in the administrator-only staff roster so administrators can distinguish accounts; keep the keyed subject reference as the authorization identity. Existing staff addresses are learned after their next authenticated request. Never include staff email in inference prompts or provider requests.
 - Do not send reader preferences, saved items, names, email addresses, or other user identity to Gemini. Gemini receives public opportunity URLs or public source excerpts only.
 - Telegram alerts are optional and user-linked. WhatsApp is deferred.
 
