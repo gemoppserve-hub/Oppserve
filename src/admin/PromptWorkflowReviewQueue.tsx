@@ -12,7 +12,7 @@ type ReviewItem = {
   item: { summary: string; excerpt: string; deadline?: string | null; eventDate?: string | null; fields?: string[]; formats?: string[] }
 }
 
-export default function PromptWorkflowReviewQueue({ apiCall, onOpenDraft }: { apiCall: ApiCall; onOpenDraft: (opportunityId: string) => void }) {
+export default function PromptWorkflowReviewQueue({ apiCall, onOpenDraft }: { apiCall: ApiCall; onOpenDraft: (opportunityId: string, message?: string) => void }) {
   const [items, setItems] = useState<ReviewItem[]>([])
   const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState('')
@@ -45,8 +45,10 @@ export default function PromptWorkflowReviewQueue({ apiCall, onOpenDraft }: { ap
       if (!result.opportunityId) throw new Error('draft_not_created')
       acceptedOpportunityId = result.opportunityId
       if (result.alreadyAccepted) {
-        setStatus({ title: item.title, opportunityId: result.opportunityId, message: 'This item is already in Drafts. Its saved evidence is available for an optional spot-check.' })
+        const message = 'This item is already in Drafts. Its saved evidence is available for an optional spot-check.'
+        setStatus({ title: item.title, opportunityId: result.opportunityId, message })
         await load()
+        onOpenDraft(result.opportunityId, message)
         return
       }
 
@@ -64,20 +66,21 @@ export default function PromptWorkflowReviewQueue({ apiCall, onOpenDraft }: { ap
         method: 'POST', body: JSON.stringify({ ...providerResult, prompt }),
       })
       const applied = await apiCall<{ applied: number; skipped: number; unmatched: number }>(`/api/admin/research-workflow/runs/${item.runId}/enrichment/apply`, { method: 'POST', body: '{}' })
-      setStatus({
-        title: item.title, opportunityId: result.opportunityId,
-        message: applied.applied
+      const message = applied.applied
           ? `Draft created. AI checked missing details and saved ${applied.applied} evidence-backed update${applied.applied === 1 ? '' : 's'} for optional spot-checks.`
           : applied.skipped || applied.unmatched
             ? 'Draft created. AI searched for missing details, but some findings could not be applied automatically. The saved follow-up result is available in the playground if an edge case needs attention.'
-            : 'Draft created. AI checked for missing details and found no additional supported updates. Existing source evidence is available for optional spot-checks.',
-      })
+            : 'Draft created. AI checked for missing details and found no additional supported updates. Existing source evidence is available for optional spot-checks.'
+      setStatus({ title: item.title, opportunityId: result.opportunityId, message })
       await load()
+      onOpenDraft(result.opportunityId, message)
     } catch (reason) {
       const code = reason instanceof Error ? reason.message : ''
       await load()
       if (acceptedOpportunityId) {
-        setStatus({ title: item.title, opportunityId: acceptedOpportunityId, message: 'Draft created, but its automatic detail search did not finish. You can continue with the saved record and use the playground follow-up only if needed.' })
+        const message = 'Draft created, but its automatic detail search did not finish. You can continue with the saved record and use the playground follow-up only if needed.'
+        setStatus({ title: item.title, opportunityId: acceptedOpportunityId, message })
+        onOpenDraft(acceptedOpportunityId, message)
       } else {
         setError(code === 'source_requires_admin_review'
           ? 'The cited source needs an administrator decision before this can become a draft.'
