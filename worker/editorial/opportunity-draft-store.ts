@@ -395,7 +395,7 @@ export async function linkTrustedSourceToEditorialDraft(
   const db = env.CATALOGUE_DB
   try {
     const [source, opportunity, existing] = await Promise.all([
-      db.prepare(`SELECT source_id FROM sources WHERE source_id = ? AND trust_state = 'trusted' AND enabled = 1 LIMIT 1`)
+      db.prepare(`SELECT source_id FROM sources WHERE source_id = ? AND trust_state IN ('trusted', 'suggested', 'pending') LIMIT 1`)
         .bind(input.sourceId).first<{ source_id: string }>(),
       db.prepare(`SELECT opportunity_id, updated_at FROM opportunities WHERE opportunity_id = ? AND editorial_state IN ('draft', 'in_review') AND record_mode = 'illustrative' LIMIT 1`)
         .bind(input.opportunityId).first<{ opportunity_id: string; updated_at: string }>(),
@@ -412,7 +412,7 @@ export async function linkTrustedSourceToEditorialDraft(
       db.prepare(`
         INSERT OR IGNORE INTO source_opportunities (source_id, opportunity_id)
         SELECT ?, ?
-        WHERE EXISTS (SELECT 1 FROM sources WHERE source_id = ? AND trust_state = 'trusted' AND enabled = 1)
+        WHERE EXISTS (SELECT 1 FROM sources WHERE source_id = ? AND trust_state IN ('trusted', 'suggested', 'pending'))
           AND EXISTS (SELECT 1 FROM opportunities WHERE opportunity_id = ? AND updated_at = ? AND editorial_state IN ('draft', 'in_review') AND record_mode = 'illustrative')
           AND EXISTS (SELECT 1 FROM staff_access WHERE staff_principal_id = ? AND active = 1 AND role IN ('editor', 'administrator'))
       `).bind(input.sourceId, input.opportunityId, input.sourceId, input.opportunityId, opportunity.updated_at, input.editorId),
@@ -420,12 +420,12 @@ export async function linkTrustedSourceToEditorialDraft(
         UPDATE opportunities SET updated_at = ?
         WHERE changes() = 1 AND opportunity_id = ? AND updated_at = ?
           AND editorial_state IN ('draft', 'in_review') AND record_mode = 'illustrative'
-          AND EXISTS (SELECT 1 FROM sources WHERE source_id = ? AND trust_state = 'trusted' AND enabled = 1)
+          AND EXISTS (SELECT 1 FROM sources WHERE source_id = ? AND trust_state IN ('trusted', 'suggested', 'pending'))
           AND EXISTS (SELECT 1 FROM staff_access WHERE staff_principal_id = ? AND active = 1 AND role IN ('editor', 'administrator'))
       `).bind(now, input.opportunityId, opportunity.updated_at, input.sourceId, input.editorId),
       db.prepare(`
         INSERT INTO administrative_audit (event_id, actor_staff_principal_id, action, target_type, target_id, details_json, occurred_at)
-        SELECT ?, ?, 'trusted_source_linked_to_draft', 'opportunity', ?, json_object('source_id', ?), ?
+        SELECT ?, ?, 'source_linked_to_draft', 'opportunity', ?, json_object('source_id', ?), ?
         WHERE changes() = 1 AND EXISTS (SELECT 1 FROM opportunities WHERE opportunity_id = ? AND updated_at = ?)
           AND EXISTS (SELECT 1 FROM staff_access WHERE staff_principal_id = ? AND active = 1 AND role IN ('editor', 'administrator'))
       `).bind(eventId, input.editorId, input.opportunityId, input.sourceId, now, input.opportunityId, now, input.editorId),
@@ -434,7 +434,7 @@ export async function linkTrustedSourceToEditorialDraft(
     if (results.some(result => result.meta.changes !== 0)) return { ok: false, reason: 'database_error' }
 
     const [currentSource, currentOpportunity, currentLink] = await Promise.all([
-      db.prepare(`SELECT source_id FROM sources WHERE source_id = ? AND trust_state = 'trusted' AND enabled = 1 LIMIT 1`)
+      db.prepare(`SELECT source_id FROM sources WHERE source_id = ? AND trust_state IN ('trusted', 'suggested', 'pending') LIMIT 1`)
         .bind(input.sourceId).first<{ source_id: string }>(),
       db.prepare(`SELECT opportunity_id, updated_at FROM opportunities WHERE opportunity_id = ? AND editorial_state IN ('draft', 'in_review') AND record_mode = 'illustrative' LIMIT 1`)
         .bind(input.opportunityId).first<{ opportunity_id: string; updated_at: string }>(),

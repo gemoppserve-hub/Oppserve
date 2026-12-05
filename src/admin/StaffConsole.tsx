@@ -1209,7 +1209,7 @@ export default function StaffConsole() {
             </div>
           </details>
           {draftsError && <div className="staff-inline-error" role="status">{draftsError}</div>}
-          {drafts.length ? <div className="staff-draft-list">{drafts.map(draft => <article key={draft.opportunityId}>
+          {drafts.length ? <div className="staff-draft-list">{drafts.map(draft => <article className={activeDraftId === draft.opportunityId ? 'staff-draft-card is-editing' : 'staff-draft-card'} key={draft.opportunityId}>
             <div className="staff-draft-title"><div><span className="staff-tag">DRAFT · NOT PUBLIC</span><h3>{draft.title}</h3></div><time>{when(draft.createdAt)}</time></div>
             <div className="staff-source-name">{draft.organizer} · from {draft.sourceName}</div>
             <p>{draft.summary}</p>
