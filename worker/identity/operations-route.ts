@@ -322,7 +322,9 @@ export async function handleAdminOperationsRequest(
         body: JSON.stringify({
           model,
           messages: [{ role: 'user', content: parsed.data.prompt }],
-          ...(isGroq ? { max_completion_tokens: 3_000, ...(parsed.data.webSearch ? { reasoning_effort: 'low' } : {}) } : { max_tokens: 3_000 }),
+          ...(isGroq
+            ? { max_completion_tokens: 3_000, ...(parsed.data.webSearch ? { reasoning_effort: 'low' } : {}) }
+            : { max_completion_tokens: provider === 'openrouter' ? 8_192 : 3_000 }),
           ...(!isGroq && parsed.data.webSearch ? { max_tool_calls: 3 } : {}),
           ...(parsed.data.webSearch ? isGroq
             ? { tools: [{ type: 'browser_search' }], tool_choice: 'required' }

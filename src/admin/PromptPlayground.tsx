@@ -148,7 +148,16 @@ function describePromptError(error: unknown): string {
   if (code === 'provider_timeout') return 'The provider did not return a response before the request timed out.'
   if (code === 'provider_connection_failure') return 'Oppserve received no HTTP response from the provider.'
   if (code === 'provider_authentication_failure') return 'The provider rejected its configured API key.'
-  if (code === 'provider_rate_limited') return 'The provider returned a rate limit.'
+  if (code === 'provider_rate_limited') {
+    const provider = typeof details?.provider === 'string' ? details.provider : ''
+    const providerName = provider === 'openrouter' ? 'OpenRouter' : provider === 'groq' ? 'Groq' : provider === 'gemini' ? 'Gemini' : 'The provider'
+    const status = typeof details?.httpStatus === 'number' ? `HTTP ${details.httpStatus}` : ''
+    const providerCode = typeof details?.providerErrorCode === 'string' && /^[a-zA-Z0-9_.-]{1,80}$/.test(details.providerErrorCode) ? details.providerErrorCode : ''
+    const parameter = typeof details?.providerErrorParam === 'string' && /^[a-zA-Z0-9_.-]{1,80}$/.test(details.providerErrorParam) ? `field ${details.providerErrorParam}` : ''
+    const providerMessage = typeof details?.providerErrorMessage === 'string' ? details.providerErrorMessage : ''
+    const context = [status, providerCode, parameter].filter(Boolean).join(' · ')
+    return `${providerName} blocked the request under its quota or rate limit${context ? ` (${context})` : ''}.${providerMessage ? ` Provider detail: ${providerMessage}` : ''} Wait for the provider limit to reset, then retry. Repeated failures require checking that provider account’s quota and rate limits.`
+  }
   if (code === 'provider_payment_required') return 'The provider rejected this request because the account or selected route requires available credits.'
   if (code === 'provider_no_text') {
     const provider = typeof details?.provider === 'string' ? details.provider : ''
