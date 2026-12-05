@@ -243,16 +243,73 @@ export async function handleAdminOperationsRequest(
       return json({ error: auth.reason === 'unauthenticated' ? 'authentication_required' : auth.reason }, status)
     }
     const payload = await readPromptTestJson(request)
-    const parsed = z.object({ provider: z.enum(['openrouter', 'groq']).default('groq'), prompt: z.string().trim().min(1).max(12_000), webSearch: z.boolean() }).strict().safeParse(payload)
+    const parsed = z.object({ provider: z.enum(['openrouter', 'groq', 'gemini']).default('groq'), prompt: z.string().trim().min(1).max(12_000), webSearch: z.boolean() }).strict().safeParse(payload)
     if (!parsed.success) return json({ error: 'invalid_request' }, 400)
     const provider = parsed.data.provider
-    const apiKey = provider === 'groq' ? env.GROQ_API_KEY : env.OPENROUTER_API_KEY
-    const model = provider === 'groq' ? 'openai/gpt-oss-120b' : 'openrouter/free'
+    const apiKey = provider === 'groq' ? env.GROQ_API_KEY : provider === 'gemini' ? env.GEMINI_API_KEY : env.OPENROUTER_API_KEY
+    const model = provider === 'groq' ? 'openai/gpt-oss-120b' : provider === 'gemini' ? env.GEMINI_URL_CONTEXT_MODEL?.trim() || 'gemini-3.5-flash-lite' : 'openrouter/free'
     if (!apiKey?.trim()) return json({ error: `${provider}_not_configured` }, 503)
 
     let providerResponse: Response
     const providerRequestStartedAt = Date.now()
     const providerRequestTimeoutMs = 120_000
+    if (provider === 'gemini') {
+      try {
+        providerResponse = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
+          body: JSON.stringify({
+            contents: [{ role: 'user', parts: [{ text: parsed.data.prompt }] }],
+            generationConfig: { maxOutputTokens: 3_000 },
+            ...(parsed.data.webSearch ? { tools: [{ google_search: {} }] } : {}),
+          }),
+          signal: AbortSignal.timeout(providerRequestTimeoutMs),
+        })
+      } catch (failure) {
+        const errorName = failure instanceof Error && /^[A-Za-z][A-Za-z0-9]{0,39}$/.test(failure.name) ? failure.name : 'unknown'
+        const timedOut = errorName === 'TimeoutError'
+        return json({ error: timedOut ? 'provider_timeout' : 'provider_connection_failure', diagnostics: {
+          provider, phase: 'provider_request', elapsedMs: Math.max(0, Date.now() - providerRequestStartedAt), timeoutMs: providerRequestTimeoutMs, errorName,
+        } }, 502)
+      }
+      const providerPayload = await readProviderJson(providerResponse)
+      if (!providerResponse.ok) {
+        const error = providerResponse.status === 401 || providerResponse.status === 403 ? 'provider_authentication_failure'
+          : providerResponse.status === 429 ? 'provider_rate_limited'
+            : providerResponse.status === 402 ? 'provider_payment_required' : 'provider_request_failure'
+        const providerError = readProviderErrorDetails(providerPayload, apiKey, parsed.data.prompt)
+        return json({ error, statusCode: providerResponse.status, diagnostics: {
+          provider, httpStatus: providerResponse.status, providerErrorType: providerError.type,
+          providerErrorCode: providerError.code, providerErrorParam: providerError.param, providerErrorMessage: providerError.message,
+        } }, providerResponse.status === 429 ? 429 : 502)
+      }
+      if (typeof providerPayload !== 'object' || providerPayload === null) return json({ error: 'provider_invalid_response', diagnostics: { provider, httpStatus: providerResponse.status, responseParsed: false } }, 502)
+      const responseBody = providerPayload as Record<string, unknown>
+      const candidates = Array.isArray(responseBody.candidates) ? responseBody.candidates : []
+      const firstCandidate = typeof candidates[0] === 'object' && candidates[0] !== null ? candidates[0] as Record<string, unknown> : null
+      const candidateContent = typeof firstCandidate?.content === 'object' && firstCandidate.content !== null ? firstCandidate.content as Record<string, unknown> : null
+      const parts = Array.isArray(candidateContent?.parts) ? candidateContent.parts : []
+      const content = parts.flatMap(part => typeof part === 'object' && part !== null && typeof (part as Record<string, unknown>).text === 'string' ? [(part as Record<string, unknown>).text as string] : []).join('')
+      const grounding = typeof firstCandidate?.groundingMetadata === 'object' && firstCandidate.groundingMetadata !== null ? firstCandidate.groundingMetadata as Record<string, unknown> : null
+      const chunks = Array.isArray(grounding?.groundingChunks) ? grounding.groundingChunks : []
+      const citations = chunks.flatMap(chunk => {
+        if (typeof chunk !== 'object' || chunk === null) return []
+        const record = chunk as Record<string, unknown>
+        const web = typeof record.web === 'object' && record.web !== null ? record.web as Record<string, unknown> : null
+        if (typeof web?.uri !== 'string') return []
+        try {
+          const citationUrl = new URL(web.uri)
+          if (citationUrl.protocol !== 'https:') return []
+          return [{ url: citationUrl.toString(), title: typeof web.title === 'string' ? web.title.slice(0, 300) : null, excerpt: null }]
+        } catch { return [] }
+      }).slice(0, 40)
+      if (!content.trim()) return json({ error: 'provider_no_text', diagnostics: { provider, httpStatus: providerResponse.status, candidateCount: candidates.length, citationCount: citations.length } }, 502)
+      const usage = typeof responseBody.usageMetadata === 'object' && responseBody.usageMetadata !== null ? responseBody.usageMetadata as Record<string, unknown> : null
+      const promptTokens = Number.isSafeInteger(usage?.promptTokenCount) ? usage?.promptTokenCount as number : null
+      const completionTokens = Number.isSafeInteger(usage?.candidatesTokenCount) ? usage?.candidatesTokenCount as number : null
+      return json({ provider, requestedModel: model, servedModel: model, webSearchRequested: parsed.data.webSearch, response: content.slice(0, 40_000), citations,
+        usage: usage ? { promptTokens, completionTokens, totalTokens: Number.isSafeInteger(usage.totalTokenCount) ? usage.totalTokenCount as number : null, costUsd: null } : null })
+    }
     try {
       const isGroq = provider === 'groq'
       providerResponse = await fetch(isGroq ? 'https://api.groq.com/openai/v1/chat/completions' : 'https://openrouter.ai/api/v1/chat/completions', {

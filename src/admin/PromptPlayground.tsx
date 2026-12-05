@@ -3,7 +3,7 @@ import { fields, opportunityTypes, participationFormats } from '../domain/taxono
 import './PromptPlayground.css'
 
 type PromptWorkflowResult = {
-  provider: 'openrouter' | 'groq' | 'manual'
+  provider: 'openrouter' | 'groq' | 'gemini' | 'manual'
   requestedModel: string
   servedModel: string | null
   webSearchRequested: boolean
@@ -19,8 +19,8 @@ type ReviewItem = Record<string, unknown> & { title: string; organizer: string; 
 type SavedReviewItem = { itemId: string; title: string; sourceUrl: string; status: string; opportunityId: string | null }
 const workflowSessionKey = 'oppserve:research-workflow:v1'
 const stages: Stage[] = [
-  { id: 'discover', title: '1. Find leads', description: 'Groq searches the live web. Trusted sources are priorities, never a domain limit.', searches: true },
-  { id: 'qualify', title: '2. Verify opportunities', description: 'Groq checks the cited announcements and applies the date rule before anything advances.', searches: true },
+  { id: 'discover', title: '1. Find leads', description: 'The selected model searches the live web. Trusted sources are priorities, never a domain limit.', searches: true },
+  { id: 'qualify', title: '2. Verify opportunities', description: 'The selected model checks cited announcements and applies the date rule before anything advances.', searches: true },
   { id: 'classify', title: '3. Classify', description: 'Map only supported facts to Oppserve’s canonical fields and types.', searches: false },
   { id: 'format', title: '4. Prepare for review', description: 'Format the cleaned items for staff review. This step does not publish or write to the catalogue.', searches: false },
   { id: 'enrich', title: '5. Investigate approved items', description: 'Search only for missing details on items you explicitly approve for follow-up.', searches: true },
@@ -106,7 +106,7 @@ function compactApprovedItems(items: ReviewItem[]): ReviewItem[] {
   }))
 }
 
-function readWorkflowSession(): { activeStage: StageId; runId: string | null; asOfDate: string; prompts: Partial<Record<StageId, string>>; results: Partial<Record<StageId, PromptWorkflowResult>>; approvedItems: string; manualOutput: string; manualSourceLabel: string } | null {
+function readWorkflowSession(): { activeStage: StageId; runId: string | null; provider: 'groq' | 'openrouter' | 'gemini'; asOfDate: string; prompts: Partial<Record<StageId, string>>; results: Partial<Record<StageId, PromptWorkflowResult>>; approvedItems: string; manualOutput: string; manualSourceLabel: string } | null {
   if (typeof window === 'undefined') return null
   try {
     const stored = window.sessionStorage.getItem(workflowSessionKey)
@@ -119,6 +119,7 @@ function readWorkflowSession(): { activeStage: StageId; runId: string | null; as
     return {
       activeStage: value.activeStage as StageId,
       runId: typeof value.runId === 'string' ? value.runId : null,
+      provider: value.provider === 'gemini' || value.provider === 'openrouter' ? value.provider : 'groq',
       asOfDate: typeof value.asOfDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value.asOfDate) ? value.asOfDate : asOfDate(),
       prompts: Object.fromEntries(validStages.flatMap(id => typeof prompts[id] === 'string' ? [[id, prompts[id]!.slice(0, 12_000)]] : [])),
       results,
@@ -141,6 +142,7 @@ function describePromptError(error: unknown): string {
     return `Groq rejected this request (${[status, providerCode, parameter ? `field ${parameter}` : ''].filter(Boolean).join(' · ')}). Check the request format and try again.`
   }
   if (code === 'groq_not_configured') return 'Groq is not configured in this deployment.'
+  if (code === 'gemini_not_configured') return 'Gemini is not configured in this deployment.'
   if (code === 'openrouter_not_configured') return 'Groq failed and OpenRouter’s free fallback is not configured.'
   if (code === 'provider_timeout') return 'The provider did not return a response before the request timed out.'
   if (code === 'provider_connection_failure') return 'Oppserve received no HTTP response from the provider.'
@@ -156,9 +158,10 @@ function describePromptError(error: unknown): string {
 export default function PromptPlayground({ apiCall }: { apiCall: ApiCall }) {
   const [savedSession] = useState(readWorkflowSession)
   const [activeStage, setActiveStage] = useState<StageId>(savedSession?.activeStage ?? 'discover')
+  const [selectedProvider, setSelectedProvider] = useState<'groq' | 'openrouter' | 'gemini'>(savedSession?.provider ?? 'groq')
   const [runId, setRunId] = useState<string | null>(savedSession?.runId ?? null)
   const [runAsOfDate, setRunAsOfDate] = useState(savedSession?.asOfDate ?? asOfDate())
-  const [workflowRuns, setWorkflowRuns] = useState<Array<{ runId: string; asOfDate: string; createdAt: string; updatedAt: string; completedStages: StageId[] }>>([])
+  const [workflowRuns, setWorkflowRuns] = useState<Array<{ runId: string; asOfDate: string; createdAt: string; updatedAt: string; completedStages: StageId[]; trigger_type?: 'manual' | 'scheduled'; workflow_status?: string; last_error_code?: string | null }>>([])
   const [prompts, setPrompts] = useState<Record<StageId, string>>(() => ({
     discover: initialPrompt('discover', '', '', savedSession?.asOfDate), qualify: initialPrompt('qualify', '', '', savedSession?.asOfDate),
     classify: initialPrompt('classify', '', '', savedSession?.asOfDate), format: initialPrompt('format', '', '', savedSession?.asOfDate), enrich: initialPrompt('enrich', '', '', savedSession?.asOfDate),
@@ -180,15 +183,15 @@ export default function PromptPlayground({ apiCall }: { apiCall: ApiCall }) {
   const [error, setError] = useState('')
 
   useEffect(() => {
-    try { window.sessionStorage.setItem(workflowSessionKey, JSON.stringify({ activeStage, runId, asOfDate: runAsOfDate, prompts, results, approvedItems, manualOutput, manualSourceLabel })) } catch { /* Session storage may be disabled or full. */ }
-  }, [activeStage, runId, runAsOfDate, prompts, results, approvedItems, manualOutput, manualSourceLabel])
+    try { window.sessionStorage.setItem(workflowSessionKey, JSON.stringify({ activeStage, runId, provider: selectedProvider, asOfDate: runAsOfDate, prompts, results, approvedItems, manualOutput, manualSourceLabel })) } catch { /* Session storage may be disabled or full. */ }
+  }, [activeStage, runId, selectedProvider, runAsOfDate, prompts, results, approvedItems, manualOutput, manualSourceLabel])
 
   useEffect(() => {
     let cancelled = false
-    void apiCall<{ runs: Array<{ run_id: string; as_of_date: string; created_at: string; updated_at: string; completedStages: StageId[] }> }>('/api/admin/research-workflow/runs')
+    void apiCall<{ runs: Array<{ run_id: string; as_of_date: string; created_at: string; updated_at: string; completedStages: StageId[]; trigger_type?: 'manual' | 'scheduled'; workflow_status?: string; last_error_code?: string | null }> }>('/api/admin/research-workflow/runs')
       .then(({ runs }) => {
         if (cancelled) return
-        setWorkflowRuns(runs.map(run => ({ runId: run.run_id, asOfDate: run.as_of_date, createdAt: run.created_at, updatedAt: run.updated_at, completedStages: run.completedStages })))
+        setWorkflowRuns(runs.map(run => ({ runId: run.run_id, asOfDate: run.as_of_date, createdAt: run.created_at, updatedAt: run.updated_at, completedStages: run.completedStages, trigger_type: run.trigger_type, workflow_status: run.workflow_status, last_error_code: run.last_error_code })))
         if (!savedSession?.runId) return
         return apiCall<{ run: { run_id: string; as_of_date: string }; approvedItems: Array<{ title: string; sourceUrl: string }>; approvedItemsInitialized: boolean; reviewItems: SavedReviewItem[]; stages: Array<{ stageId: StageId } & PromptWorkflowResult & { prompt: string }> }>(`/api/admin/research-workflow/runs/${savedSession.runId}`)
           .then(({ run, approvedItems: savedApprovals, approvedItemsInitialized, reviewItems: savedReviewItems, stages: savedStages }) => {
@@ -231,7 +234,7 @@ export default function PromptPlayground({ apiCall }: { apiCall: ApiCall }) {
   const acceptedReviewItems = reviewItems.filter(item => item.status === 'accepted')
   const enrichmentReady = activeStage !== 'enrich' || selectedApprovedItems.length > 0 && approvalPersisted && !approvalSaving
   const activeResult = results[activeStage]
-  const activeResultProviderLabel = activeResult?.provider === 'manual' ? 'Entered manually' : activeResult?.provider === 'groq' ? 'Completed by Groq' : 'Completed by OpenRouter free fallback'
+  const activeResultProviderLabel = activeResult?.provider === 'manual' ? 'Entered manually' : activeResult?.provider === 'groq' ? 'Completed by Groq' : activeResult?.provider === 'gemini' ? 'Completed by Gemini' : 'Completed by OpenRouter'
   const activeResultModelLabel = activeResult?.servedModel ?? (activeResult?.provider === 'manual' ? 'External AI' : 'model not reported')
 
   function selectStage(id: StageId) {
@@ -254,7 +257,7 @@ export default function PromptPlayground({ apiCall }: { apiCall: ApiCall }) {
     return initialPrompt(id, previous, '', runAsOfDate)
   }
 
-  async function callProvider(provider: 'groq' | 'openrouter', prompt: string, webSearch: boolean) {
+  async function callProvider(provider: 'groq' | 'openrouter' | 'gemini', prompt: string, webSearch: boolean) {
     return apiCall<PromptWorkflowResult>('/api/admin/operations/prompt-test', {
       method: 'POST', body: JSON.stringify({ provider, prompt, webSearch }),
     })
@@ -402,9 +405,9 @@ export default function PromptPlayground({ apiCall }: { apiCall: ApiCall }) {
   async function requestStage(stageId: StageId, prompt: string) {
     const stageInfo = stages.find(item => item.id === stageId)!
     try {
-      return await callProvider('groq', prompt, stageInfo.searches)
-    } catch (groqFailure) {
-      if (stageInfo.searches) throw groqFailure
+      return await callProvider(selectedProvider, prompt, stageInfo.searches)
+    } catch (providerFailure) {
+      if (stageInfo.searches || selectedProvider !== 'groq') throw providerFailure
       return callProvider('openrouter', prompt, false)
     }
   }
@@ -512,14 +515,14 @@ export default function PromptPlayground({ apiCall }: { apiCall: ApiCall }) {
   return <section className="staff-prompt-playground" aria-labelledby="prompt-playground-title">
     <div className="staff-ops-panel-title">
       <div><span className="staff-eyebrow">PROMPT-LED RESEARCH</span><h3 id="prompt-playground-title">Opportunity research workflow</h3></div>
-      <div className="staff-workflow-title-actions"><span>Primary: Groq · openai/gpt-oss-120b</span><button type="button" onClick={clearWorkflow} disabled={busy}>Close current run</button></div>
+      <div className="staff-workflow-title-actions"><span>Scheduled runs use Groq · openai/gpt-oss-120b</span><button type="button" onClick={clearWorkflow} disabled={busy}>Close current run</button></div>
     </div>
     <p className="staff-prompt-playground-intro">Run all four preparation stages with one click, or run a stage separately. Each completed stage is saved before the next begins. Stage 4 sends items to staff review; it does not create drafts or publish anything.</p>
     <div className="staff-workflow-run-controls">
       <div><label htmlFor="staff-workflow-run">Saved research run</label>
         <select id="staff-workflow-run" value={runId ?? ''} onChange={event => void loadRun(event.target.value)} disabled={busy}>
           <option value="">Choose a saved run…</option>
-          {workflowRuns.map(run => <option key={run.runId} value={run.runId}>{run.asOfDate} · {run.completedStages.length}/5 stages · {run.runId.slice(0, 8)}</option>)}
+          {workflowRuns.map(run => <option key={run.runId} value={run.runId}>{run.asOfDate} · {run.trigger_type === 'scheduled' ? `Automatic · ${run.workflow_status}` : 'Manual'} · {run.completedStages.length}/{run.trigger_type === 'scheduled' ? 4 : 5} stages · {run.runId.slice(0, 8)}</option>)}
         </select>
       </div>
       <button type="button" onClick={() => void startNewRun()} disabled={busy}>{busy && !runId ? 'Starting…' : 'Start new run'}</button>
@@ -543,15 +546,22 @@ export default function PromptPlayground({ apiCall }: { apiCall: ApiCall }) {
       {selectedApprovedItems.length === 0 && <p className="staff-prompt-playground-cost-note">Accept items in the review queue, refresh their status, then select them in Stage 4 before running Stage 5.</p>}
     </>}
     <form onSubmit={event => void submit(event)}>
+      <label htmlFor="staff-workflow-provider">Model for this run</label>
+      <select id="staff-workflow-provider" value={selectedProvider} onChange={event => setSelectedProvider(event.target.value as typeof selectedProvider)} disabled={busy}>
+        <option value="groq">Groq · openai/gpt-oss-120b</option>
+        <option value="openrouter">OpenRouter · openrouter/free</option>
+        <option value="gemini">Gemini · gemini-3.5-flash-lite</option>
+      </select>
+      {selectedProvider === 'gemini' && <p className="staff-prompt-playground-cost-note">Gemini uses Google Search when this stage searches. Google may charge for grounding according to the project’s billing and quota; no other provider is used as a fallback.</p>}
       <div className="staff-workflow-prompt-label"><label htmlFor="staff-workflow-prompt">Stage prompt · editable</label><button type="button" onClick={() => void copyCurrentPrompt()}>Copy prompt</button></div>
       <textarea id="staff-workflow-prompt" value={prompts[activeStage]} onChange={event => setPrompts(current => ({ ...current, [activeStage]: event.target.value }))}
         maxLength={12_000} rows={10} required />
       {copyStatus && <p className="staff-prompt-playground-cost-note" role="status">{copyStatus}</p>}
       {!priorReady && <p className="staff-prompt-playground-error" role="status">Run the previous stage first so its result can be checked here.</p>}
-      {stage.searches && <p className="staff-prompt-playground-cost-note">This request requires Groq’s built-in browser_search tool. Search usage and any charges follow the Groq account.</p>}
-      {!stage.searches && <p className="staff-prompt-playground-cost-note">If Groq cannot complete this text-only stage, Oppserve may retry it with the fixed OpenRouter free route. No paid model is selected.</p>}
+      {stage.searches && <p className="staff-prompt-playground-cost-note">Live search is required for this stage and will use the selected provider’s built-in search option.</p>}
+      {!stage.searches && selectedProvider === 'groq' && <p className="staff-prompt-playground-cost-note">If Groq cannot complete this text-only stage, Oppserve may retry it with the fixed OpenRouter free route.</p>}
       <div className="staff-prompt-playground-controls">
-        <span>{stage.searches ? 'Groq search required' : 'Groq primary · OpenRouter free fallback'}</span>
+        <span>{stage.searches ? `${selectedProvider === 'gemini' ? 'Gemini Google Search' : selectedProvider === 'groq' ? 'Groq browser search' : 'OpenRouter native search'} required` : `${selectedProvider === 'gemini' ? 'Gemini' : selectedProvider === 'groq' ? 'Groq' : 'OpenRouter'} selected`}</span>
         <button type="submit" disabled={busy || !runId || !prompts[activeStage].trim() || !priorReady || !enrichmentReady}>{busy ? 'Waiting for provider…' : results[activeStage] ? 'Run stage again' : 'Run stage'}</button>
       </div>
     </form>

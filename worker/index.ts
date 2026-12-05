@@ -1,8 +1,6 @@
 import { handleCatalogueRequest, handleDiscoveryRequest, type CatalogueApiEnv } from './catalogue-api.js'
-import { runScheduledSourceSweep, type SourceSchedulerEnv } from './ingestion/scheduler.js'
-import { runScheduledGeminiExtraction } from './ingestion/scheduled-gemini-extraction.js'
-import { processManualDiscoveryRun } from './ingestion/manual-discovery-run.js'
-import { configureTrustedSourceNetwork } from './ingestion/scheduled-source-setup.js'
+import type { SourceSchedulerEnv } from './ingestion/scheduler.js'
+import { advanceScheduledPromptWorkflow, createScheduledPromptWorkflowRun } from './identity/scheduled-prompt-workflow.js'
 import { withWorkerSecurityHeaders } from './security-headers.js'
 import type { Ai } from '@cloudflare/workers-types'
 import {
@@ -91,23 +89,15 @@ export default {
   },
   async scheduled(controller, env: AppEnv) {
     if (controller.cron === '* * * * *') {
-      await processManualDiscoveryRun(env)
-      await runScheduledSourceSweep(env)
+      await advanceScheduledPromptWorkflow(env)
       return
     }
     if (controller.cron === '0 1 * * *') {
-      // Process the full due queue in provider-sized batches. Stop only when there
-      // is no due work or a provider returns a non-completed result; provider-native
-      // limits, rather than an app-generated daily inference cap, decide availability.
-      let batch: Awaited<ReturnType<typeof runScheduledGeminiExtraction>>
-      do {
-        batch = await runScheduledGeminiExtraction(env)
-      } while (batch.state === 'completed' && batch.candidates > 0)
+      await createScheduledPromptWorkflowRun(env)
+      await advanceScheduledPromptWorkflow(env)
       return
     }
     await cleanupExpiredTelegramLinkChallenges(env)
-    await configureTrustedSourceNetwork(env)
-    await runScheduledSourceSweep(env)
     await runScheduledTelegramDigests(env)
   },
 } satisfies ExportedHandler<AppEnv>;

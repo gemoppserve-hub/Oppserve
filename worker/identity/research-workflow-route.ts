@@ -92,10 +92,10 @@ export async function handleAdminResearchWorkflowRequest(
   if (url.pathname === `${basePath}/runs` && method === 'GET') {
     try {
       const result = await env.CATALOGUE_DB.prepare(`
-        SELECT r.run_id, r.as_of_date, r.created_at, r.updated_at,
+        SELECT r.run_id, r.as_of_date, r.created_at, r.updated_at, r.trigger_type, r.workflow_status, r.last_error_code,
           (SELECT json_group_array(stage_id) FROM prompt_workflow_stage_results s WHERE s.run_id = r.run_id) AS completed_stages
         FROM prompt_workflow_runs r ORDER BY r.updated_at DESC LIMIT 20
-      `).all<{ run_id: string; as_of_date: string; created_at: string; updated_at: string; completed_stages: string }>()
+      `).all<{ run_id: string; as_of_date: string; created_at: string; updated_at: string; trigger_type: 'manual' | 'scheduled'; workflow_status: string; last_error_code: string | null; completed_stages: string }>()
       return json({ runs: (result.results ?? []).map(run => ({ ...run, completedStages: JSON.parse(run.completed_stages || '[]') as string[] })) })
     } catch { return json({ error: 'database_error' }, 500) }
   }
@@ -317,7 +317,7 @@ export async function handleAdminResearchWorkflowRequest(
     const payload = await readJson(request, 80_000)
     const parsed = z.object({
       prompt: z.string().trim().min(1).max(12_000),
-      provider: z.enum(['groq', 'openrouter', 'manual']),
+      provider: z.enum(['groq', 'openrouter', 'gemini', 'manual']),
       requestedModel: z.string().trim().min(1).max(160),
       servedModel: z.string().trim().max(160).nullable(),
       webSearchRequested: z.boolean(),

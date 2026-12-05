@@ -63,38 +63,6 @@ type StaffMember = {
   active: boolean
   createdAt: string
 }
-type ManualDiscoveryRun = {
-  run_id: string
-  state: 'queued' | 'collecting' | 'extracting' | 'completed' | 'partial' | 'failed'
-  sources_total: number
-  ai_batches: number
-  ai_candidates: number
-  ai_auto_published: number
-  ai_staff_review: number
-  ai_suppressed: number
-  last_error: string | null
-  created_at: string
-  started_at: string | null
-  updated_at: string
-  finished_at: string | null
-  sources: Record<string, number>
-  candidatesAdded: number
-}
-
-function discoveryRunFailureLabel(code: string): string {
-  const retry = code.match(/_retry_after_(\d+)s$/)?.[1]
-  const baseCode = code.replace(/_retry_after_\d+s$/, '').replace(/^triage_/, '')
-  if (baseCode === 'provider_quota_requests_per_day') return `Paused: Google Gemini daily request quota reached.${retry ? ` Provider retry delay: ${retry} seconds.` : ' Check the Gemini project quota and reset time in Google AI Studio.'}`
-  if (baseCode === 'provider_quota_requests_per_minute') return `Paused: Google Gemini request rate limit reached.${retry ? ` Retry after ${retry} seconds.` : ' Google did not report a retry delay.'}`
-  if (baseCode === 'provider_quota_tokens_per_minute') return `Paused: Google Gemini token rate limit reached.${retry ? ` Retry after ${retry} seconds.` : ' Google did not report a retry delay.'}`
-  if (baseCode === 'provider_quota_exhausted_unspecified') return `Paused: Google Gemini returned a quota limit, but did not identify which quota.${retry ? ` Retry after ${retry} seconds.` : ' Check the project and model usage in Google AI Studio.'}`
-  if (baseCode.startsWith('provider_http_')) return `Paused: Google Gemini API returned ${baseCode.replaceAll('_', ' ')}.`
-  if (baseCode === 'openrouter_free_rate_limit') return 'Paused: Gemini reached its quota and OpenRouter’s free-model request limit is also reached.'
-  if (baseCode.startsWith('openrouter_fallback_')) return `Paused: the OpenRouter free fallback returned ${baseCode.replaceAll('_', ' ')}.`
-  if (code === 'candidate_page_unavailable') return 'Paused before Gemini: an announcement page could not be fetched or read as HTML.'
-  if (code === 'daily_scan_limit') return 'Older run stopped by the source scan limit. Start a new run to continue.'
-  return `Paused: ${baseCode.replaceAll('_', ' ')}`
-}
 type CandidateCursor = { trustRating: number; observedAt: string; candidateId: string }
 type StaffSectionHeading = { title: string; description: string }
 const staffSectionHeadings: Record<string, StaffSectionHeading> = {
@@ -105,6 +73,7 @@ const staffSectionHeadings: Record<string, StaffSectionHeading> = {
   'staff-published': { title: 'Published opportunities', description: 'Review public records and correct details when needed.' },
   'staff-archived': { title: 'Archived opportunities', description: 'Reopen records that need another round of review.' },
   'staff-operations': { title: 'System health', description: 'See what needs attention first, then open the resource and service details you need.' },
+  'staff-playground': { title: 'AI playground', description: 'Run prompt-led research, review prepared leads, and use pasted AI results when needed.' },
   'staff-access': { title: 'Staff access', description: 'Manage administrator and editor permissions.' },
 }
 type AiExtractionResult = {
@@ -437,12 +406,12 @@ export default function StaffConsole() {
   const [, setAuthRevision] = useState(0)
   const [activeSection, setActiveSection] = useState(() => {
     const requested = window.location.hash.slice(1)
-    return ['staff-review', 'staff-drafts', 'staff-sources', 'staff-published', 'staff-archived', 'staff-operations', 'staff-access'].includes(requested)
+    return ['staff-review', 'staff-drafts', 'staff-sources', 'staff-published', 'staff-archived', 'staff-operations', 'staff-playground', 'staff-access'].includes(requested)
       ? requested
       : 'staff-review'
   })
   const [openOrganizer, setOpenOrganizer] = useState<'edit' | 'admin' | null>(() =>
-    ['staff-operations', 'staff-access'].includes(activeSection) ? 'admin' : 'edit')
+    ['staff-operations', 'staff-playground', 'staff-access'].includes(activeSection) ? 'admin' : 'edit')
   const navTabsRef = useRef<HTMLDivElement>(null)
   const [navScrollState, setNavScrollState] = useState({ canScrollLeft: false, canScrollRight: false })
   const focusSectionHeading = useRef(false)
@@ -465,8 +434,6 @@ export default function StaffConsole() {
   const [staff, setStaff] = useState<StaffMember[]>([])
   const [operations, setOperations] = useState<OperationsData | null>(null)
   const [operationsError, setOperationsError] = useState('')
-  const [manualRun, setManualRun] = useState<ManualDiscoveryRun | null>(null)
-  const [manualRunError, setManualRunError] = useState('')
   const [staffAdminError, setStaffAdminError] = useState('')
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
@@ -554,10 +521,9 @@ export default function StaffConsole() {
         setSourceError(describeError(reason))
       }
       if (identity.role === 'administrator') {
-        const [rosterResult, operationsResult, manualRunResult] = await Promise.allSettled([
+        const [rosterResult, operationsResult] = await Promise.allSettled([
           api<{ staff: StaffMember[] }>('/api/admin/staff'),
           api<OperationsData>('/api/admin/operations'),
-          api<{ run: ManualDiscoveryRun | null }>('/api/admin/discovery-run'),
         ])
         if (rosterResult.status === 'fulfilled' && Array.isArray(rosterResult.value.staff)) {
           setStaff(rosterResult.value.staff)
@@ -573,17 +539,9 @@ export default function StaffConsole() {
           setOperations(null)
           setOperationsError(describeError(operationsResult.status === 'rejected' ? operationsResult.reason : new Error('invalid_operations_data')))
         }
-        if (manualRunResult.status === 'fulfilled') {
-          setManualRun(manualRunResult.value.run)
-          setManualRunError('')
-        } else {
-          setManualRun(null)
-          setManualRunError(describeError(manualRunResult.reason))
-        }
       } else {
         setStaff([])
         setOperations(null)
-        setManualRun(null)
       }
     } catch (reason) {
       setSession(null)
@@ -598,69 +556,6 @@ export default function StaffConsole() {
       setLoading(false)
     }
   }, [refreshCandidateQueue])
-
-  const refreshAfterManualRun = useCallback(async () => {
-    const [queueResult, draftsResult, publishedResult, operationsResult] = await Promise.allSettled([
-      refreshCandidateQueue(),
-      api<{ items: EditorialDraft[] }>('/api/editorial/drafts'),
-      api<{ items: PublishedOpportunity[] }>('/api/editorial/published'),
-      api<OperationsData>('/api/admin/operations'),
-    ])
-    if (draftsResult.status === 'fulfilled' && Array.isArray(draftsResult.value.items)) setDrafts(draftsResult.value.items)
-    if (publishedResult.status === 'fulfilled' && Array.isArray(publishedResult.value.items)) setPublished(publishedResult.value.items)
-    if (operationsResult.status === 'fulfilled' && operationsResult.value.catalogue && Array.isArray(operationsResult.value.sources)) setOperations(operationsResult.value)
-    if (queueResult.status === 'rejected') setError('The run finished, but the candidate queue did not refresh. Use Refresh to try again.')
-  }, [refreshCandidateQueue])
-
-  async function startManualDiscoveryRun() {
-    setBusy('manual-discovery-run')
-    setManualRunError('')
-    setError('')
-    setNotice('')
-    try {
-      const started = await api<{ runId: string; state: ManualDiscoveryRun['state']; sourceCount: number }>('/api/admin/discovery-run', {
-        method: 'POST', body: '{}',
-      })
-      const status = await api<{ run: ManualDiscoveryRun }>(`/api/admin/discovery-run/${started.runId}`)
-      setManualRun(status.run)
-      setNotice(`Discovery run queued for ${started.sourceCount} monitored sources. Progress is saved if you leave this page.`)
-    } catch (reason) {
-      const code = reason instanceof Error ? reason.message : ''
-      if (code === 'discovery_already_running') {
-        try {
-          const status = await api<{ run: ManualDiscoveryRun | null }>('/api/admin/discovery-run')
-          setManualRun(status.run)
-        } catch { /* Keep the original conflict message visible. */ }
-        setManualRunError('A discovery run is already in progress. Its saved progress is shown below.')
-      } else if (code === 'collection_disabled') setManualRunError('Source collection is paused. Resume it in Automation controls first.')
-      else if (code === 'ai_extraction_unavailable') setManualRunError('Gemini extraction is paused or not configured for this deployment.')
-      else if (code === 'no_monitored_sources') setManualRunError('No sources are enabled for monitoring yet. Enable a trusted source in Sources, then run this again.')
-      else setManualRunError('The discovery run could not be started. Refresh the workspace and try again.')
-    } finally { setBusy('') }
-  }
-
-  useEffect(() => {
-    if (session?.role !== 'administrator' || !manualRun || !['queued', 'collecting', 'extracting'].includes(manualRun.state)) return
-    let active = true
-    let polling = false
-    const runId = manualRun.run_id
-    const poll = async () => {
-      if (polling) return
-      polling = true
-      try {
-        const response = await api<{ run: ManualDiscoveryRun | null }>(`/api/admin/discovery-run/${runId}`)
-        if (!active || !response.run) return
-        setManualRun(response.run)
-        setManualRunError('')
-        if (['completed', 'partial', 'failed'].includes(response.run.state)) await refreshAfterManualRun()
-      } catch {
-        if (active) setManualRunError('Progress could not be refreshed just now. The run continues in the background.')
-      } finally { polling = false }
-    }
-    const timer = window.setInterval(() => void poll(), 5_000)
-    void poll()
-    return () => { active = false; window.clearInterval(timer) }
-  }, [session?.role, manualRun?.run_id, manualRun?.state, refreshAfterManualRun])
 
   useEffect(() => {
     void api<GoogleAuthConfiguration>('/api/auth/config').then(setAuthConfig).catch(() => setAuthConfig({ provider: null, googleClientId: null }))
@@ -1123,7 +1018,7 @@ export default function StaffConsole() {
   useEffect(() => {
     const allowedSections = new Set([
       'staff-review', 'staff-drafts', 'staff-sources', 'staff-published', 'staff-archived',
-      ...(role === 'administrator' ? ['staff-operations', 'staff-access'] : []),
+      ...(role === 'administrator' ? ['staff-operations', 'staff-playground', 'staff-access'] : []),
     ])
     const syncFromLocation = () => {
       const requested = window.location.hash.slice(1)
@@ -1133,7 +1028,7 @@ export default function StaffConsole() {
         window.scrollTo({ top: 0, behavior: 'auto' })
       }
       setActiveSection(destination)
-      setOpenOrganizer(['staff-operations', 'staff-access'].includes(destination) ? 'admin' : 'edit')
+      setOpenOrganizer(['staff-operations', 'staff-playground', 'staff-access'].includes(destination) ? 'admin' : 'edit')
     }
     syncFromLocation()
     window.addEventListener('popstate', syncFromLocation)
@@ -1186,6 +1081,7 @@ export default function StaffConsole() {
   ]
   const adminDestinations = [
     { id: 'staff-operations', label: 'System health' },
+    { id: 'staff-playground', label: 'AI playground' },
     { id: 'staff-access', label: 'Staff access' },
   ]
   const navigateToSection = (destination: string) => {
@@ -1193,7 +1089,7 @@ export default function StaffConsole() {
     window.history.pushState(null, '', `${window.location.pathname}${window.location.search}#${destination}`)
     focusSectionHeading.current = true
     setActiveSection(destination)
-    setOpenOrganizer(['staff-operations', 'staff-access'].includes(destination) ? 'admin' : 'edit')
+    setOpenOrganizer(['staff-operations', 'staff-playground', 'staff-access'].includes(destination) ? 'admin' : 'edit')
     const behavior: ScrollBehavior = window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth'
     window.scrollTo({ top: 0, behavior })
   }
@@ -1383,29 +1279,6 @@ export default function StaffConsole() {
           <div className="staff-section-head"><div><div className="staff-eyebrow">ADMINISTRATION</div><h2 id="operations-title" tabIndex={-1}>Operational overview</h2></div><span className="staff-count">{operations ? `Updated ${when(operations.asOf)}` : loading ? 'Loading…' : 'Unavailable'}</span></div>
           <p className="staff-section-intro">Start with the queues and services that may need action. Detailed service status, activity, and source checks are grouped below.</p>
           {operationsError && <div className="staff-inline-error" role="status">{operationsError}</div>}
-          <PromptPlayground apiCall={api} />
-          {session?.role === 'administrator' && <section className="staff-manual-run" aria-labelledby="manual-run-title">
-            <div className="staff-manual-run-copy">
-              <h3 id="manual-run-title">Update opportunities</h3>
-              <p>Check monitored sources, then let Gemini assess newly collected and queued items. Progress is saved automatically.</p>
-            </div>
-            <button type="button" className="staff-manual-run-button" onClick={() => void startManualDiscoveryRun()}
-              disabled={Boolean(busy) || Boolean(manualRun && ['queued', 'collecting', 'extracting'].includes(manualRun.state))}>
-              {busy === 'manual-discovery-run' ? 'Starting…' : manualRun && ['queued', 'collecting', 'extracting'].includes(manualRun.state) ? 'Run in progress' : 'Run now'}
-            </button>
-            {manualRun && <div className={`staff-manual-run-status is-${manualRun.state}`} role="status" aria-live="polite">
-              <div className="staff-manual-run-status-heading">
-                <strong>{manualRun.state === 'queued' ? 'Waiting to start' : manualRun.state === 'collecting' ? 'Checking sources' : manualRun.state === 'extracting' ? 'AI is reviewing findings' : manualRun.state === 'completed' ? 'Update complete' : manualRun.state === 'partial' ? 'Update finished with gaps' : 'Update failed'}</strong>
-                {manualRun.finished_at && <span>{when(manualRun.finished_at)}</span>}
-              </div>
-              <p>{manualRun.sources.succeeded ?? 0} of {manualRun.sources_total} sources checked · {(manualRun.sources.failed ?? 0) + (manualRun.sources.blocked ?? 0)} failed or blocked · {manualRun.sources.budget_skipped ?? 0} previously capped · {manualRun.sources.not_run ?? 0} not run</p>
-              <p>{manualRun.candidatesAdded} new candidates · {manualRun.ai_candidates} assessed by AI</p>
-              {(manualRun.ai_auto_published > 0 || manualRun.ai_staff_review > 0 || manualRun.ai_suppressed > 0) &&
-                <p>{manualRun.ai_auto_published} published · {manualRun.ai_staff_review} sent to staff review · {manualRun.ai_suppressed} suppressed</p>}
-              {manualRun.last_error && <small>{discoveryRunFailureLabel(manualRun.last_error)}</small>}
-            </div>}
-            {manualRunError && <p className="staff-manual-run-error" role="status">{manualRunError}</p>}
-          </section>}
           {operations && <>
             <div className="staff-ops-overview" role="group" aria-label="Operational areas that may need attention">
               <article className="staff-ops-overview-card">
@@ -1525,6 +1398,11 @@ export default function StaffConsole() {
             </section>
             </details>
           </>}
+        </section>}
+
+        {session.role === 'administrator' && activeSection === 'staff-playground' && <section id="staff-playground" className="staff-section staff-admin-section" aria-labelledby="playground-title">
+          <div className="staff-section-head"><div><div className="staff-eyebrow">ADMINISTRATION</div><h2 id="playground-title" tabIndex={-1}>AI playground</h2></div></div>
+          <PromptPlayground apiCall={api} />
         </section>}
 
         {session.role === 'administrator' && activeSection === 'staff-access' && <section id="staff-access" className="staff-section staff-admin-section" aria-labelledby="staff-title">
