@@ -1214,7 +1214,9 @@ export default function StaffConsole() {
             <div className="staff-source-name">{draft.organizer} · from {draft.sourceName}</div>
             <p>{draft.summary}</p>
             {draft.sourceUrl && <a href={draft.sourceUrl} target="_blank" rel="noopener noreferrer">Open source homepage <ExternalLinkIcon /></a>}
-            <button type="button" className="staff-draft-edit-toggle" aria-expanded={activeDraftId === draft.opportunityId} onClick={() => { setDraftSuggestions(null); setActiveDraftId(current => current === draft.opportunityId ? '' : draft.opportunityId) }}>{activeDraftId === draft.opportunityId ? 'Close editor' : 'Edit this opportunity'}</button>
+            {activeDraftId === draft.opportunityId
+              ? <div className="staff-draft-editor-open" role="status"><span>Editing this card</span><small>Use the pinned “Collapse editor” control to close these details.</small></div>
+              : <div className="staff-draft-edit-prompt"><span>Need to complete or correct this card?</span><button type="button" className="staff-draft-edit-toggle" aria-expanded="false" aria-controls={`draft-editor-${draft.opportunityId}`} onClick={() => { setDraftSuggestions(null); setActiveDraftId(draft.opportunityId) }}>Open card editor <span aria-hidden="true">→</span></button></div>}
             {activeDraftId === draft.opportunityId && <EditorialDraftEditor opportunityId={draft.opportunityId} suggestions={draftSuggestions ?? undefined} availableSources={sources.filter(source => source.trustState === 'trusted' && source.sourceEnabled).map(({ sourceId, name, homepageUrl, sourceCategory }) => ({ sourceId, name, homepageUrl, sourceCategory }))} apiCall={api} onClose={() => { setActiveDraftId(''); setDraftSuggestions(null) }} onChanged={() => void load()} />}
           </article>)}</div> : !draftsError && <div className="staff-empty staff-draft-empty">No editorial drafts yet. Create one from a reviewed source candidate below.</div>}
         </section>}
