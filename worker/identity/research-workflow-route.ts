@@ -261,7 +261,7 @@ export async function handleAdminResearchWorkflowRequest(
         opportunityType: z.enum(opportunityTypes).optional(),
         summary: z.string().trim().min(30).max(1_200),
         locationMode: z.enum(['in_person', 'online', 'hybrid', 'unknown']).optional(),
-        locationLabel: z.string().trim().min(1).max(160).optional(),
+        locationLabel: z.string().trim().min(1).max(160).nullable().optional(),
         openState: z.enum(['open', 'closed', 'unknown']).optional(),
         eventDate: dateOnly.nullable().optional(),
         deadline: dateOnly.nullable().optional(),
@@ -279,7 +279,10 @@ export async function handleAdminResearchWorkflowRequest(
         reviewReason: z.string().trim().min(1).max(1_200).optional(),
       }).strict()).min(1).max(30),
     }).strict().safeParse(payload)
-    if (!parsed.success) return json({ error: 'invalid_request' }, 400)
+    if (!parsed.success) return json({
+      error: 'invalid_request',
+      issues: parsed.error.issues.slice(0, 5).map(issue => ({ path: issue.path.map(String).join('.'), code: issue.code })),
+    }, 400)
     for (const item of parsed.data.items) {
       const selectedFields = fields.filter(field => !item.fields?.length || item.fields.includes(field.id))
       const allowedTopics = new Set<string>(selectedFields.flatMap(field => field.interests))

@@ -136,6 +136,20 @@ function describePromptError(error: unknown): string {
     ? (error as Error & { details?: { diagnostics?: Record<string, unknown> } }).details?.diagnostics
     : undefined
   if (code === 'search_requires_groq') return 'Oppserve rejected this stage result while saving it because live search was restricted to Groq. The provider may already have completed its request.'
+  if (code === 'invalid_request') {
+    const details = error instanceof Error && typeof error === 'object' && 'details' in error
+      ? (error as Error & { details?: { issues?: Array<{ path?: string; code?: string }> } }).details
+      : undefined
+    const issue = details?.issues?.[0]
+    return issue?.path
+      ? `Stage 4 could not be added to staff review because “${issue.path}” does not match the review format (${issue.code ?? 'invalid value'}). The saved result is unchanged.`
+      : 'Stage 4 could not be added to staff review because its data does not match the review format. The saved result is unchanged.'
+  }
+  if (code === 'invalid_taxonomy') return 'Stage 4 used a field, interest, or participation format that Oppserve does not recognize. The saved result is unchanged.'
+  if (code === 'source_evidence_required') return 'Stage 4 needs an exact source quote matching each item’s excerpt before it can enter staff review. The saved result is unchanged.'
+  if (code === 'invalid_source_url') return 'Stage 4 included a source address that cannot be used safely. The saved result is unchanged.'
+  if (code === 'item_not_in_saved_format_output') return 'A review item did not match the saved Stage 4 result. The saved result is unchanged.'
+  if (code === 'database_unavailable' || code === 'database_error' || code === 'review_items_unavailable') return 'The review queue could not be reached after automatic retries. The Stage 4 result remains saved and will be retried when the run is opened again.'
   if (code === 'provider_request_failure' && details?.provider === 'groq') {
     const status = typeof details.httpStatus === 'number' ? `HTTP ${details.httpStatus}` : 'request error'
     const providerCode = typeof details.providerErrorCode === 'string' && /^[a-zA-Z0-9_.-]{1,80}$/.test(details.providerErrorCode) ? details.providerErrorCode : ''
@@ -221,7 +235,7 @@ export default function PromptPlayground({ apiCall }: { apiCall: ApiCall }) {
         setWorkflowRuns(runs.map(run => ({ runId: run.run_id, asOfDate: run.as_of_date, createdAt: run.created_at, updatedAt: run.updated_at, completedStages: run.completedStages, trigger_type: run.trigger_type, workflow_status: run.workflow_status, last_error_code: run.last_error_code })))
         if (!savedSession?.runId) return
         return apiCall<{ run: { run_id: string; as_of_date: string }; approvedItems: Array<{ title: string; sourceUrl: string }>; approvedItemsInitialized: boolean; reviewItems: SavedReviewItem[]; stages: Array<{ stageId: StageId } & PromptWorkflowResult & { prompt: string }> }>(`/api/admin/research-workflow/runs/${savedSession.runId}`)
-          .then(({ run, approvedItems: savedApprovals, approvedItemsInitialized, reviewItems: savedReviewItems, stages: savedStages }) => {
+          .then(async ({ run, approvedItems: savedApprovals, approvedItemsInitialized, reviewItems: savedReviewItems, stages: savedStages }) => {
             if (cancelled) return
             const nextResults: Partial<Record<StageId, PromptWorkflowResult>> = {}
             const nextPrompts: Partial<Record<StageId, string>> = {}
@@ -235,13 +249,18 @@ export default function PromptPlayground({ apiCall }: { apiCall: ApiCall }) {
             setRunId(savedSession.runId)
             setRunAsOfDate(run.as_of_date)
             setResults(nextResults)
+            let effectiveReviewItems = savedReviewItems
+            if (effectiveReviewItems.length === 0 && nextResults.format?.response) {
+              try { effectiveReviewItems = await persistReviewItems(savedSession.runId!, nextResults.format.response) }
+              catch (reason) { if (!cancelled) setError(describePromptError(reason)) }
+            }
             const formatted = parseReviewItems(nextResults.format?.response ?? '')
             const hydratedApprovals = compactApprovedItems(savedApprovals.flatMap(approved => {
-              const reviewItem = savedReviewItems.find(candidate => candidate.status === 'accepted' && candidate.title === approved.title && candidate.sourceUrl === approved.sourceUrl)
+              const reviewItem = effectiveReviewItems.find(candidate => candidate.status === 'accepted' && candidate.title === approved.title && candidate.sourceUrl === approved.sourceUrl)
               const item = formatted.find(candidate => candidate.title === approved.title && candidate.sourceUrl === approved.sourceUrl)
               return reviewItem && item ? [item] : []
             }))
-            setReviewItems(savedReviewItems)
+            setReviewItems(effectiveReviewItems)
             setApprovedItems(JSON.stringify(hydratedApprovals, null, 2))
             setApprovalPersisted(approvedItemsInitialized && hydratedApprovals.length === savedApprovals.length)
             setPrompts({ discover: initialPrompt('discover', '', '', run.as_of_date), qualify: initialPrompt('qualify', '', '', run.as_of_date), classify: initialPrompt('classify', '', '', run.as_of_date), format: initialPrompt('format', '', '', run.as_of_date), enrich: initialPrompt('enrich', '', '', run.as_of_date), ...nextPrompts })
@@ -392,34 +411,35 @@ export default function PromptPlayground({ apiCall }: { apiCall: ApiCall }) {
     }
   }
 
-  async function persistReviewItems(selectedRunId: string, response: string) {
+  async function persistReviewItems(selectedRunId: string, response: string): Promise<SavedReviewItem[]> {
     setApprovedItems('')
     setApprovalPersisted(false)
     setReviewItems([])
     const items = parseReviewItemsOutput(response)
-    const result = await apiCall<{ reviewItems?: SavedReviewItem[] }>(
-      `/api/admin/research-workflow/runs/${selectedRunId}/review-items`,
-      { method: 'POST', body: JSON.stringify({ items }) },
-    )
-    if (result.reviewItems) setReviewItems(result.reviewItems)
-    else {
-      const run = await apiCall<{ reviewItems: SavedReviewItem[] }>(`/api/admin/research-workflow/runs/${selectedRunId}`)
-      setReviewItems(run.reviewItems)
+    let reviewItems: SavedReviewItem[] | undefined
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      try {
+        const result = await apiCall<{ reviewItems?: SavedReviewItem[] }>(
+          `/api/admin/research-workflow/runs/${selectedRunId}/review-items`,
+          { method: 'POST', body: JSON.stringify({ items }) },
+        )
+        if (result.reviewItems) reviewItems = result.reviewItems
+        else {
+          const run = await apiCall<{ reviewItems: SavedReviewItem[] }>(`/api/admin/research-workflow/runs/${selectedRunId}`)
+          reviewItems = run.reviewItems
+        }
+        break
+      } catch (reason) {
+        const status = typeof reason === 'object' && reason !== null && 'status' in reason ? Number(reason.status) : 0
+        const retryable = status === 0 || status === 408 || status === 425 || status === 429 || status >= 500
+        if (!retryable || attempt === 2) throw reason
+        await new Promise(resolve => window.setTimeout(resolve, 350 * (attempt + 1)))
+      }
     }
+    if (!reviewItems) throw new Error('review_items_unavailable')
+    setReviewItems(reviewItems)
     setEnrichmentStatus('')
-  }
-
-  async function retrySavedReviewItemSave() {
-    if (!runId || !results.format || busy) return
-    setBusy(true)
-    setError('')
-    try {
-      await persistReviewItems(runId, results.format.response)
-    } catch (reason) {
-      setError(reason instanceof Error
-        ? `Oppserve could not add the saved Stage 4 result to staff review (${reason.message}).`
-        : 'Oppserve could not add the saved Stage 4 result to staff review.')
-    } finally { setBusy(false) }
+    return reviewItems
   }
 
   async function saveStageResult(stageId: StageId, prompt: string, response: PromptWorkflowResult, selectedRunId: string) {
@@ -532,14 +552,19 @@ export default function PromptPlayground({ apiCall }: { apiCall: ApiCall }) {
         nextResults[saved.stageId] = { provider: saved.provider, requestedModel: saved.requestedModel, servedModel: saved.servedModel, webSearchRequested: saved.webSearchRequested, response: saved.response, citations: saved.citations, usage: saved.usage }
         nextPrompts[saved.stageId] = saved.prompt
       }
+      let effectiveReviewItems = savedReviewItems
+      if (effectiveReviewItems.length === 0 && nextResults.format?.response) {
+        try { effectiveReviewItems = await persistReviewItems(selectedRunId, nextResults.format.response) }
+        catch (reason) { setError(describePromptError(reason)) }
+      }
       const formatted = parseReviewItems(nextResults.format?.response ?? '')
       const hydratedApprovals = compactApprovedItems(savedApprovals.flatMap(approved => {
-        const reviewItem = savedReviewItems.find(candidate => candidate.status === 'accepted' && candidate.title === approved.title && candidate.sourceUrl === approved.sourceUrl)
+        const reviewItem = effectiveReviewItems.find(candidate => candidate.status === 'accepted' && candidate.title === approved.title && candidate.sourceUrl === approved.sourceUrl)
         const item = formatted.find(candidate => candidate.title === approved.title && candidate.sourceUrl === approved.sourceUrl)
         return reviewItem && item ? [item] : []
       }))
       const serializedApprovals = JSON.stringify(hydratedApprovals, null, 2)
-      setRunId(selectedRunId); setRunAsOfDate(run.as_of_date); setResults(nextResults); setReviewItems(savedReviewItems); setApprovedItems(serializedApprovals); setApprovalPersisted(approvedItemsInitialized && hydratedApprovals.length === savedApprovals.length); setPrompts({ discover: initialPrompt('discover', '', '', run.as_of_date), qualify: initialPrompt('qualify', '', '', run.as_of_date), classify: initialPrompt('classify', '', '', run.as_of_date), format: initialPrompt('format', '', '', run.as_of_date), ...nextPrompts, enrich: initialPrompt('enrich', '', serializedApprovals, run.as_of_date) }); if (selectedRunId !== runId) setActiveStage('discover'); setEnrichmentStatus('')
+      setRunId(selectedRunId); setRunAsOfDate(run.as_of_date); setResults(nextResults); setReviewItems(effectiveReviewItems); setApprovedItems(serializedApprovals); setApprovalPersisted(approvedItemsInitialized && hydratedApprovals.length === savedApprovals.length); setPrompts({ discover: initialPrompt('discover', '', '', run.as_of_date), qualify: initialPrompt('qualify', '', '', run.as_of_date), classify: initialPrompt('classify', '', '', run.as_of_date), format: initialPrompt('format', '', '', run.as_of_date), ...nextPrompts, enrich: initialPrompt('enrich', '', serializedApprovals, run.as_of_date) }); if (selectedRunId !== runId) setActiveStage('discover'); setEnrichmentStatus('')
     } catch { setError('Oppserve could not load that saved research run.') }
     finally { setBusy(false) }
   }
@@ -624,7 +649,7 @@ export default function PromptPlayground({ apiCall }: { apiCall: ApiCall }) {
       {activeResult?.provider === 'manual' && <p className="staff-prompt-no-citations">This response was pasted manually. Any citations in its text have not been separated or independently checked by Oppserve.</p>}
       {activeStage === 'format' && <div className="staff-workflow-review-items">
       <div><h4>Editorial review status</h4><p>Stage 4 items are saved for staff review. Only items accepted in the review queue can be selected for Stage 5.</p></div>
-        {reviewItems.length === 0 && <><p>No review items are saved for this run yet.</p><button type="button" onClick={() => void retrySavedReviewItemSave()} disabled={busy || !runId || !results.format}>{busy ? 'Saving…' : 'Retry saving this result'}</button><p>This uses the Stage 4 response already saved above; it does not send another model request.</p></>}
+        {reviewItems.length === 0 && <p>No review items are saved for this run yet. Temporary save failures are retried automatically; a validation problem is reported above.</p>}
         {reviewItems.map(reviewItem => {
           const item = formattedItems.find(candidate => candidate.title === reviewItem.title && candidate.sourceUrl === reviewItem.sourceUrl)
           const accepted = reviewItem.status === 'accepted'

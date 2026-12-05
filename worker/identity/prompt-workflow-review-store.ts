@@ -10,7 +10,7 @@ export type PromptWorkflowReviewItemInput = {
   opportunityType?: string
   summary: string
   locationMode?: string
-  locationLabel?: string
+  locationLabel?: string | null
   openState?: string
   eventDate?: string | null
   deadline?: string | null
