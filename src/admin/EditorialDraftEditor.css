@@ -5,3 +5,14 @@
 .draft-ai-panel{margin:22px 0;padding:18px;border:1px solid #d8e1d5;border-radius:16px;background:#f2f6ef}.draft-ai-panel h3{margin:5px 0}.draft-ai-panel>div:first-child p{max-width:800px;color:#68776b;font-size:13px;line-height:1.5}.draft-ai-claims{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.draft-ai-claims article{padding:12px;background:#fff;border:1px solid #e2e7de;border-radius:11px}.draft-ai-claims article>b{font-size:12px;color:#516a56}.draft-ai-claims article>small{display:block;margin-top:8px;color:#818a80}.draft-ai-value{display:grid;gap:7px;margin-top:10px;padding-top:9px;border-top:1px solid #edf0e9;color:#4b5d50;font-size:13px}.draft-ai-value q{color:#6f7c70;font-size:12px;font-style:italic}.draft-editor .draft-ai-value button{justify-self:start;padding:7px 11px;font-size:12px}@media(max-width:700px){.draft-ai-claims{grid-template-columns:1fr}}
 .draft-evidence-authority-note{padding:8px 10px;border-left:2px solid #c58b50;background:#f8f3e9;line-height:1.45}
 .draft-discovery-item{margin:12px 0;padding:12px 14px;border:1px solid #e8dec6;border-radius:11px;background:#fbf7eb}.draft-discovery-item b{color:#6d6042;font-size:12px}.draft-discovery-item p{margin:5px 0 8px;color:#7d7259;font-size:12px;line-height:1.45}.draft-discovery-item a{color:#52705a;font-size:12px;font-weight:650;text-underline-offset:3px}
+.draft-publication-checklist { margin: 18px 0; padding: 18px; border: 1px solid #d5dfd3; border-radius: 14px; background: #f5f8f3; }
+.draft-publication-checklist h3 { margin: 4px 0; color: #304e3b; font: 600 19px/1.3 'Manrope', sans-serif; }
+.draft-publication-checklist p { margin: 0 0 12px; color: #596b5e; font-size: 14px; line-height: 1.5; }
+.draft-publication-checklist ul { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.draft-publication-checklist li { display: flex; align-items: baseline; flex-wrap: wrap; gap: 8px; font-size: 14px; }
+.draft-publication-checklist li.complete > span:first-child { color: #386343; font-weight: 800; }
+.draft-publication-checklist li.incomplete > span:first-child { color: #9a6634; font-weight: 800; }
+.draft-checklist-action { color: #7d5f31; font-size: 13px; }
+.draft-confirmed-details { margin: 10px 0 14px; padding: 0 14px 12px; border: 1px solid #d7e0d5; border-radius: 12px; background: #f8faf6; }
+.draft-confirmed-details > summary { min-height: 48px; display: flex; align-items: center; justify-content: space-between; gap: 12px; color: #365642; font-weight: 650; cursor: pointer; }
+.draft-confirmed-details > summary span { color: #66776b; font-size: 13px; font-weight: 500; }

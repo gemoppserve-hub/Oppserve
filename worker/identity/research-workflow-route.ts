@@ -1,7 +1,8 @@
 import { z } from 'zod'
 import { configuredStaffIdentityVerifier, type AccessIdentityContext } from './cloudflare-access.js'
 import { authorizeStaffRequest } from './staff-access.js'
-import { applyResearchFollowUpUpdates, createManualEditorialDraft } from '../editorial/opportunity-draft-store.js'
+import { applyResearchFollowUpUpdates } from '../editorial/opportunity-draft-store.js'
+import { acceptPromptWorkflowReviewItem, dismissPromptWorkflowReviewItem, listPromptWorkflowReviewItems, savePromptWorkflowReviewItems } from './prompt-workflow-review-store.js'
 import { fields, opportunityTypes, participationFormats } from '../../src/domain/taxonomy.js'
 
 export interface AdminResearchWorkflowEnv {
@@ -79,7 +80,10 @@ export async function handleAdminResearchWorkflowRequest(
   const write = method === 'POST'
   if (!['GET', 'POST'].includes(method)) return json({ error: 'method_not_allowed' }, 405)
   if (write && !sameOrigin(request)) return json({ error: 'invalid_request' }, 400)
-  const auth = await authorizeStaffRequest(request, env, configuredStaffIdentityVerifier(access, env), write ? 'operations.control' : 'operations.view')
+  const editorialReviewRequest = url.pathname === `${basePath}/review-items` ||
+    /^\/api\/admin\/research-workflow\/runs\/[a-f0-9-]{36}\/review-items$/i.test(url.pathname) ||
+    /^\/api\/admin\/research-workflow\/review-items\/workflow-review-[a-f0-9-]{36}\/(?:accept|dismiss)$/i.test(url.pathname)
+  const auth = await authorizeStaffRequest(request, env, configuredStaffIdentityVerifier(access, env), editorialReviewRequest ? 'candidates.review' : write ? 'operations.control' : 'operations.view')
   if (!auth.ok) {
     const status = auth.reason === 'unauthenticated' ? 401 : auth.reason === 'forbidden' ? 403 : 503
     return json({ error: auth.reason === 'unauthenticated' ? 'authentication_required' : auth.reason }, status)
@@ -96,6 +100,23 @@ export async function handleAdminResearchWorkflowRequest(
     } catch { return json({ error: 'database_error' }, 500) }
   }
 
+  if (url.pathname === `${basePath}/review-items` && method === 'GET') {
+    const result = await listPromptWorkflowReviewItems(env)
+    return result.ok ? json({ items: result.items }) : json({ error: result.reason }, result.reason === 'database_unavailable' ? 503 : 500)
+  }
+
+  const reviewDecisionMatch = url.pathname.match(/^\/api\/admin\/research-workflow\/review-items\/(workflow-review-[a-f0-9-]{36})\/(accept|dismiss)$/i)
+  if (reviewDecisionMatch && method === 'POST') {
+    const itemId = reviewDecisionMatch[1]
+    const payload = await readJson(request, 1_000)
+    if (payload !== null && (typeof payload !== 'object' || Array.isArray(payload) || Object.keys(payload).length !== 0)) return json({ error: 'invalid_request' }, 400)
+    const result = reviewDecisionMatch[2] === 'accept'
+      ? await acceptPromptWorkflowReviewItem(env, { itemId, editorId: auth.principalId })
+      : await dismissPromptWorkflowReviewItem(env, { itemId, editorId: auth.principalId })
+    if (!result.ok) return json({ error: result.reason }, result.reason === 'database_unavailable' ? 503 : result.reason === 'acceptance_in_progress' ? 409 : 400)
+    return json(result)
+  }
+
   if (url.pathname === `${basePath}/runs` && method === 'POST') {
     const now = new Date().toISOString()
     const runId = crypto.randomUUID()
@@ -110,15 +131,19 @@ export async function handleAdminResearchWorkflowRequest(
   if (runMatch && method === 'GET') {
     const runId = runMatch[1]
     try {
-      const [run, stages] = await Promise.all([
+      const [run, stages, reviewItems] = await Promise.all([
         env.CATALOGUE_DB.prepare('SELECT run_id, as_of_date, created_at, updated_at, approved_items_json, approved_items_initialized FROM prompt_workflow_runs WHERE run_id = ?').bind(runId).first<Record<string, unknown>>(),
         env.CATALOGUE_DB.prepare('SELECT stage_id, prompt_version, prompt_text, provider_id, requested_model_id, served_model_id, web_search_requested, response_text, citations_json, usage_json, completed_at FROM prompt_workflow_stage_results WHERE run_id = ? ORDER BY completed_at')
           .bind(runId).all<Record<string, unknown>>(),
+        env.CATALOGUE_DB.prepare('SELECT item_id, title, source_url, status, opportunity_id FROM prompt_workflow_review_items WHERE run_id = ? ORDER BY created_at')
+          .bind(runId).all<{ item_id: string; title: string; source_url: string; status: string; opportunity_id: string | null }>(),
       ])
       if (!run) return json({ error: 'run_not_found' }, 404)
       let approvedItems: unknown = []
       try { approvedItems = JSON.parse(String(run.approved_items_json ?? '[]')) } catch { return json({ error: 'invalid_saved_approvals' }, 500) }
-      return json({ run, approvedItems, approvedItemsInitialized: run.approved_items_initialized === 1, stages: (stages.results ?? []).map(stage => ({
+      return json({ run, approvedItems, approvedItemsInitialized: run.approved_items_initialized === 1,
+        reviewItems: (reviewItems.results ?? []).map(item => ({ itemId: item.item_id, title: item.title, sourceUrl: item.source_url, status: item.status, opportunityId: item.opportunity_id })),
+        stages: (stages.results ?? []).map(stage => ({
         stageId: stage.stage_id, promptVersion: stage.prompt_version, prompt: stage.prompt_text,
         provider: stage.provider_id, requestedModel: stage.requested_model_id, servedModel: stage.served_model_id,
         response: stage.response_text, citations: JSON.parse(String(stage.citations_json)),
@@ -154,6 +179,12 @@ export async function handleAdminResearchWorkflowRequest(
       if (!formatted.success) return json({ error: 'invalid_saved_format_output' }, 409)
       const available = new Set(formatted.data.map(item => JSON.stringify([item.title, item.sourceUrl])))
       if (identities.some(identity => !available.has(identity))) return json({ error: 'item_not_in_saved_format_output' }, 400)
+      for (const item of parsed.data.items) {
+        const accepted = await env.CATALOGUE_DB.prepare(`SELECT 1 FROM prompt_workflow_review_items
+          WHERE run_id = ? AND title = ? AND source_url = ? AND status = 'accepted' LIMIT 1`)
+          .bind(runId, item.title, item.sourceUrl).first()
+        if (!accepted) return json({ error: 'approved_item_not_accepted' }, 409)
+      }
       const now = new Date().toISOString()
       await env.CATALOGUE_DB.prepare('UPDATE prompt_workflow_runs SET approved_items_json = ?, approved_items_initialized = 1, updated_at = ? WHERE run_id = ?')
         .bind(serializedApprovals, now, runId).run()
@@ -174,6 +205,13 @@ export async function handleAdminResearchWorkflowRequest(
     try { approved = z.array(z.object({ title: z.string(), sourceUrl: z.string().url() }).strict()).max(20).parse(JSON.parse(run.approved_items_json)) }
     catch { return json({ error: 'invalid_saved_approvals' }, 409) }
     if (!approved.length) return json({ error: 'approved_items_required' }, 409)
+    for (const item of approved) {
+      const acceptedDraft = await env.CATALOGUE_DB.prepare(`SELECT 1 FROM prompt_workflow_review_items r
+        JOIN opportunities o ON o.opportunity_id = r.opportunity_id
+        WHERE r.run_id = ? AND r.title = ? AND r.source_url = ? AND r.status = 'accepted' AND o.editorial_state = 'draft' LIMIT 1`)
+        .bind(runId, item.title, item.sourceUrl).first()
+      if (!acceptedDraft) return json({ error: 'approved_draft_required' }, 409)
+    }
     const responseText = stage.response_text.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '')
     const followUpSchema = z.array(z.object({
       title: z.string().trim().min(4).max(240), sourceUrl: z.string().url().max(2_048),
@@ -202,7 +240,7 @@ export async function handleAdminResearchWorkflowRequest(
     return json(result)
   }
 
-  const editorialDraftsMatch = url.pathname.match(/^\/api\/admin\/research-workflow\/runs\/([a-f0-9-]{36})\/editorial-drafts$/i)
+  const editorialDraftsMatch = url.pathname.match(/^\/api\/admin\/research-workflow\/runs\/([a-f0-9-]{36})\/review-items$/i)
   if (editorialDraftsMatch && method === 'POST') {
     const runId = editorialDraftsMatch[1]
     const payload = await readJson(request, 80_000)
@@ -226,7 +264,9 @@ export async function handleAdminResearchWorkflowRequest(
     }).strict().safeParse(payload)
     if (!parsed.success) return json({ error: 'invalid_request' }, 400)
     for (const item of parsed.data.items) {
-      if (item.fields?.some(field => !fields.some(known => known.id === field)) || item.topics && new Set(item.topics).size !== item.topics.length ||
+      const selectedFields = fields.filter(field => !item.fields?.length || item.fields.includes(field.id))
+      const allowedTopics = new Set<string>(selectedFields.flatMap(field => field.interests))
+      if (item.fields?.some(field => !fields.some(known => known.id === field)) || item.topics?.some(topic => !allowedTopics.has(topic)) || item.topics && new Set(item.topics).size !== item.topics.length ||
         item.formats?.some(format => !participationFormats.includes(format as typeof participationFormats[number])) || item.formats && new Set(item.formats).size !== item.formats.length) {
         return json({ error: 'invalid_taxonomy' }, 400)
       }
@@ -251,61 +291,22 @@ export async function handleAdminResearchWorkflowRequest(
     const allowedItems = new Set(savedItems.data.map(item => JSON.stringify([item.title, item.sourceUrl])))
     if (parsed.data.items.some(item => !allowedItems.has(JSON.stringify([item.title, item.sourceUrl])))) return json({ error: 'item_not_in_saved_format_output' }, 400)
 
-    const created: Array<{ opportunityId: string; title: string }> = []
-    const alreadyPresent: Array<{ opportunityId: string; title: string }> = []
-    const rejected: Array<{ title: string; reason: string }> = []
     for (const item of parsed.data.items) {
-      let cited: URL
       try {
-        cited = new URL(item.sourceUrl)
-        if (cited.protocol !== 'https:' || cited.username || cited.password || (cited.port && cited.port !== '443') || !publicHostname.test(cited.hostname.toLowerCase())) throw new Error('unsafe_url')
-      } catch { rejected.push({ title: item.title, reason: 'invalid_source_url' }); continue }
-      const homepageUrl = `${cited.origin}/`
-      const duplicate = await env.CATALOGUE_DB.prepare(`
-        SELECT o.opportunity_id FROM opportunities o JOIN evidence_observations e ON e.opportunity_id = o.opportunity_id
-        WHERE lower(o.title) = lower(?) AND lower(e.page_url) = lower(?) AND o.editorial_state IN ('draft', 'in_review') LIMIT 1
-      `).bind(item.title, item.sourceUrl).first<{ opportunity_id: string }>()
-      if (duplicate) { alreadyPresent.push({ opportunityId: duplicate.opportunity_id, title: item.title }); continue }
-
-      let source = await env.CATALOGUE_DB.prepare(`
-        SELECT source_id, trust_state, enabled FROM sources
-        WHERE lower(homepage_url) = lower(?) OR lower(homepage_url) LIKE lower(?) LIMIT 1
-      `).bind(homepageUrl, `${cited.origin}/%`).first<{ source_id: string; trust_state: string; enabled: number }>()
-      if (source && !((source.trust_state === 'trusted' && source.enabled === 1) || (source.trust_state === 'suggested' && source.enabled === 0))) {
-        rejected.push({ title: item.title, reason: 'source_requires_admin_review' }); continue
-      }
-      if (!source) {
-        const sourceId = `suggested-${crypto.randomUUID().replaceAll('-', '')}`
-        const now = new Date().toISOString()
-        try {
-          const inserted = await env.CATALOGUE_DB.batch([
-            env.CATALOGUE_DB.prepare(`INSERT INTO sources (source_id, name, homepage_url, source_category, trust_state, added_by, enabled, created_at)
-              VALUES (?, ?, ?, 'other', 'suggested', 'editor', 0, ?)`)
-              .bind(sourceId, cited.hostname, homepageUrl, now),
-            env.CATALOGUE_DB.prepare(`INSERT INTO administrative_audit (event_id, actor_staff_principal_id, action, target_type, target_id, details_json, occurred_at)
-              SELECT ?, ?, 'source_suggested', 'source', ?, json_object('trust_state', 'suggested', 'reason', 'prompt_research'), ?
-              WHERE EXISTS (SELECT 1 FROM sources WHERE source_id = ? AND trust_state = 'suggested')`)
-              .bind(crypto.randomUUID(), auth.principalId, sourceId, now, sourceId),
-          ])
-          if (inserted[0].meta.changes !== 1 || inserted[1].meta.changes !== 1) throw new Error('source_insert_failed')
-          source = { source_id: sourceId, trust_state: 'suggested', enabled: 0 }
-        } catch { rejected.push({ title: item.title, reason: 'source_suggestion_failed' }); continue }
-      }
-
-      const draft = await createManualEditorialDraft(env, {
-        editorId: auth.principalId,
-        payload: {
-          sourceId: source.source_id, title: item.title, organizer: item.organizer, type: item.opportunityType,
-          summary: item.summary, locationMode: item.locationMode, locationLabel: item.locationLabel,
-          openState: item.openState, eventDate: item.eventDate, deadline: item.deadline,
-          fields: item.fields, topics: item.topics, formats: item.formats,
-          pageUrl: item.sourceUrl, excerpt: item.excerpt,
-        },
-      })
-      if (draft.ok) created.push({ opportunityId: draft.opportunityId, title: item.title })
-      else rejected.push({ title: item.title, reason: draft.reason })
+        const cited = new URL(item.sourceUrl)
+        if (cited.protocol !== 'https:' || cited.username || cited.password || (cited.port && cited.port !== '443') || !publicHostname.test(cited.hostname.toLowerCase())) return json({ error: 'invalid_source_url' }, 400)
+      } catch { return json({ error: 'invalid_source_url' }, 400) }
+      const quotes = savedItems.data.find(saved => saved.title === item.title && saved.sourceUrl === item.sourceUrl)
+      const evidence = quotes && Array.isArray(quotes.evidence) ? quotes.evidence : []
+      const hasExactPageQuote = evidence.some(entry => typeof entry === 'object' && entry !== null &&
+        (entry as Record<string, unknown>).url === item.sourceUrl && typeof (entry as Record<string, unknown>).quote === 'string' &&
+        ((entry as Record<string, unknown>).quote as string).trim() === item.excerpt)
+      if (!hasExactPageQuote) return json({ error: 'source_evidence_required' }, 400)
     }
-    return json({ created, alreadyPresent, rejected })
+    const queued = await savePromptWorkflowReviewItems(env, { runId, items: parsed.data.items })
+    return queued.ok ? json(queued) : json({ error: queued.reason }, queued.reason === 'database_unavailable' ? 503 : 500)
+
+
   }
 
   const stageMatch = url.pathname.match(/^\/api\/admin\/research-workflow\/runs\/([a-f0-9-]{36})\/stages\/([a-z]+)$/i)

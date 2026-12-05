@@ -8,7 +8,7 @@ export interface OpportunityDraftEnv { CATALOGUE_DB?: D1Database }
 const evidenceEditSchema = evidenceRecordSchema.omit({ opportunityId: true, observedAt: true, extractionMethod: true, reviewState: true })
 const draftEditSchema = z.object({
   expectedUpdatedAt: z.string().regex(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/),
-  editorialState: z.enum(['draft', 'in_review']),
+  editorialState: z.enum(['draft', 'in_review', 'published']),
   title: opportunityRecordSchema.shape.title,
   organizer: opportunityRecordSchema.shape.organizer,
   type: opportunityRecordSchema.shape.type,
@@ -38,7 +38,7 @@ export type EditorialDraftDetail = {
   updatedAt: string
   createdAt: string
   candidateItemUrl: string | null
-  editorialState: 'draft' | 'in_review'
+  editorialState: 'draft' | 'in_review' | 'published'
   sourceIds: string[]
   sources: SourceRecord[]
   data: Omit<OpportunityRecord, 'id' | 'sourceIds' | 'evidenceIds' | 'recordMode' | 'editorialState' | 'createdAt' | 'updatedAt' | 'checkedAt' | 'adminVerified' | 'interestCount'> & {
@@ -72,7 +72,7 @@ type OpportunityRow = {
   opportunity_id: string; title: string; organizer: string; opportunity_type: OpportunityRecord['type']
   summary: string; location_mode: OpportunityRecord['location']['mode']; location_label: string
   open_state: OpportunityRecord['openState']; editorial_state: string; record_mode: string
-  featured: number; created_at: string; updated_at: string; checked_at: string | null
+  featured: number; created_at: string; updated_at: string; checked_at: string | null; published_at: string | null
 }
 type SourceRow = {
   source_id: string; name: string; homepage_url: string | null; trust_state: SourceRecord['trustState']
@@ -80,7 +80,7 @@ type SourceRow = {
 }
 type EvidenceRow = {
   evidence_id: string; source_id: string; field_path: EvidenceRecord['fieldPath']; authority_role: EvidenceRecord['authorityRole']; page_url: string
-  excerpt: string; confidence: number
+  excerpt: string; confidence: number; review_state: EvidenceRecord['reviewState']; extraction_method: EvidenceRecord['extractionMethod']
 }
 type ClaimRow = {
   claim_id: string; claim_kind: 'event_date' | 'deadline' | 'eligibility' | 'fee' | 'funding';
@@ -139,13 +139,14 @@ async function evidencePagesBelongToLinkedSources(
 
 async function loadDraftBundle(db: D1Database, opportunityId: string): Promise<{ row: OpportunityRow; bundle: CatalogueBundle } | null> {
   const row = await db.prepare(`
-    SELECT * FROM opportunities WHERE opportunity_id = ? AND editorial_state IN ('draft', 'in_review')
-      AND record_mode = 'illustrative' LIMIT 1
+    SELECT * FROM opportunities WHERE opportunity_id = ? AND (
+      (editorial_state IN ('draft', 'in_review') AND record_mode = 'illustrative') OR
+      (editorial_state = 'published' AND record_mode = 'verified')) LIMIT 1
   `).bind(opportunityId).first<OpportunityRow>()
   if (!row) return null
   const [sourceRows, evidenceRows, claimRows] = await Promise.all([
     selectRows<SourceRow>(db, `SELECT s.* FROM source_opportunities so JOIN sources s ON s.source_id = so.source_id WHERE so.opportunity_id = ? ORDER BY s.source_id`, [opportunityId]),
-    selectRows<EvidenceRow>(db, `SELECT evidence_id, source_id, field_path, authority_role, page_url, excerpt, confidence FROM evidence_observations WHERE opportunity_id = ? ORDER BY observed_at, evidence_id`, [opportunityId]),
+    selectRows<EvidenceRow>(db, `SELECT evidence_id, source_id, field_path, authority_role, page_url, excerpt, confidence, review_state, extraction_method FROM evidence_observations WHERE opportunity_id = ? ORDER BY observed_at, evidence_id`, [opportunityId]),
     selectRows<ClaimRow>(db, `SELECT * FROM opportunity_claims WHERE opportunity_id = ? ORDER BY claim_kind`, [opportunityId]),
   ])
   if (!sourceRows.length) return null
@@ -198,7 +199,7 @@ async function loadDraftBundle(db: D1Database, opportunityId: string): Promise<{
   const evidence: EvidenceRecord[] = evidenceRows.map(item => ({
     id: item.evidence_id, opportunityId, sourceId: item.source_id, fieldPath: item.field_path, authorityRole: item.authority_role,
     pageUrl: item.page_url, excerpt: item.excerpt, observedAt: row.updated_at,
-    extractionMethod: 'editor', confidence: item.confidence, reviewState: 'unreviewed',
+    extractionMethod: item.extraction_method, confidence: item.confidence, reviewState: item.review_state,
   }))
   const record: OpportunityRecord = {
     id: opportunityId, title: row.title, organizer: row.organizer, type: row.opportunity_type,
@@ -207,22 +208,22 @@ async function loadDraftBundle(db: D1Database, opportunityId: string): Promise<{
     fields: specialtyRows.map(item => item.specialty_id) as OpportunityRecord['fields'],
     topics: topicRows.map(item => item.topic), summary: row.summary, eligibility: text('eligibility'),
     cost: financial('fee'), funding: financial('funding'), openState: row.open_state,
-    editorialState: row.editorial_state as 'draft' | 'in_review', recordMode: 'illustrative',
+    editorialState: row.editorial_state as 'draft' | 'in_review' | 'published', recordMode: row.record_mode as OpportunityRecord['recordMode'],
     sourceIds: sourceRows.map(item => item.source_id), evidenceIds: evidenceRows.map(item => item.evidence_id),
-    featured: row.featured === 1, adminVerified: false, interestCount: 0,
-    createdAt: row.created_at, updatedAt: row.updated_at, checkedAt: null,
+    featured: row.featured === 1, adminVerified: row.editorial_state === 'published', interestCount: 0,
+    createdAt: row.created_at, updatedAt: row.updated_at, checkedAt: row.checked_at,
   }
   return { row, bundle: { sources, evidence, opportunities: [record] } }
 }
 
-function insertGuardedRows(db: D1Database, table: string, columns: string[], rows: unknown[][], opportunityId: string, updatedAt: string, state: string): D1PreparedStatement | null {
+function insertGuardedRows(db: D1Database, table: string, columns: string[], rows: unknown[][], opportunityId: string, updatedAt: string, state: string, recordMode = 'illustrative'): D1PreparedStatement | null {
   if (!rows.length) return null
   const aliases = columns.map((_, index) => `c${index}`)
   const values = rows.map(row => `(${row.map(() => '?').join(', ')})`).join(', ')
   const selected = aliases.join(', ')
   const sql = `WITH input (${selected}) AS (VALUES ${values})
     INSERT OR IGNORE INTO ${table} (${columns.join(', ')}) SELECT ${selected} FROM input
-    WHERE EXISTS (SELECT 1 FROM opportunities WHERE opportunity_id = ? AND updated_at = ? AND editorial_state = '${state}' AND record_mode = 'illustrative')`
+    WHERE EXISTS (SELECT 1 FROM opportunities WHERE opportunity_id = ? AND updated_at = ? AND editorial_state = '${state}' AND record_mode = '${recordMode}')`
   return db.prepare(sql).bind(...rows.flat(), opportunityId, updatedAt)
 }
 
@@ -557,7 +558,7 @@ export async function applyResearchFollowUpUpdates(
         SELECT DISTINCT o.opportunity_id, o.updated_at, o.location_mode, o.location_label, o.open_state
         FROM opportunities o JOIN evidence_observations e ON e.opportunity_id = o.opportunity_id
         WHERE o.title = ? AND lower(e.page_url) = lower(?)
-          AND o.editorial_state IN ('draft', 'in_review') AND o.record_mode = 'illustrative'
+          AND o.editorial_state = 'draft' AND o.record_mode = 'illustrative'
         LIMIT 2
       `).bind(lead.title, lead.sourceUrl).all<{ opportunity_id: string; updated_at: string; location_mode: string; location_label: string; open_state: string }>()
       const matches = found.results ?? []
@@ -629,10 +630,10 @@ export async function applyResearchFollowUpUpdates(
       if (!accepted.length) continue
 
       const updatedAt = nextTimestampAfter(opportunity.updated_at)
-      const guard = `EXISTS (SELECT 1 FROM opportunities WHERE opportunity_id = ? AND updated_at = ? AND editorial_state IN ('draft', 'in_review') AND record_mode = 'illustrative')`
+      const guard = `EXISTS (SELECT 1 FROM opportunities WHERE opportunity_id = ? AND updated_at = ? AND editorial_state = 'draft' AND record_mode = 'illustrative')`
       const staffGuard = `EXISTS (SELECT 1 FROM staff_access WHERE staff_principal_id = ? AND active = 1 AND role IN ('editor', 'administrator'))`
       const statements: D1PreparedStatement[] = [db.prepare(`UPDATE opportunities SET location_mode = ?, location_label = ?, open_state = ?, updated_at = ?
-        WHERE opportunity_id = ? AND updated_at = ? AND editorial_state IN ('draft', 'in_review') AND record_mode = 'illustrative' AND ${staffGuard}`)
+        WHERE opportunity_id = ? AND updated_at = ? AND editorial_state = 'draft' AND record_mode = 'illustrative' AND ${staffGuard}`)
         .bind(nextLocationMode, nextLocationLabel, nextOpenState, updatedAt, opportunity.opportunity_id, opportunity.updated_at, input.editorId)]
       for (const item of accepted) {
         const evidenceId = `ev-${crypto.randomUUID().replaceAll('-', '')}`
@@ -696,7 +697,7 @@ export async function getEditorialDraft(env: OpportunityDraftEnv, opportunityId:
     return { ok: true, value: {
       opportunityId, updatedAt: loaded.row.updated_at, createdAt: loaded.row.created_at,
       candidateItemUrl: safeCandidateItemUrl(candidate?.item_url ?? null),
-      editorialState: record.editorialState as 'draft' | 'in_review', sourceIds: record.sourceIds,
+      editorialState: record.editorialState as 'draft' | 'in_review' | 'published', sourceIds: record.sourceIds,
       sources: loaded.bundle.sources, data,
     } }
   } catch { return { ok: false, reason: 'database_error' } }
@@ -705,7 +706,7 @@ export async function getEditorialDraft(env: OpportunityDraftEnv, opportunityId:
 export async function saveEditorialDraft(
   env: OpportunityDraftEnv,
   input: { opportunityId: string; editorId: string; payload: unknown },
-): Promise<DraftStoreResult<{ opportunityId: string; updatedAt: string; editorialState: 'draft' | 'in_review' }>> {
+): Promise<DraftStoreResult<{ opportunityId: string; updatedAt: string; editorialState: 'draft' | 'in_review' | 'published' }>> {
   if (!env.CATALOGUE_DB) return { ok: false, reason: 'database_unavailable' }
   const parsed = draftEditSchema.safeParse(input.payload)
   if (!parsed.success) return { ok: false, reason: 'invalid_record' }
@@ -714,20 +715,29 @@ export async function saveEditorialDraft(
     const loaded = await loadDraftBundle(db, input.opportunityId)
     if (!loaded) return { ok: false, reason: 'not_found' }
     if (loaded.row.updated_at !== parsed.data.expectedUpdatedAt) return { ok: false, reason: 'stale_draft' }
+    const isPublishedEdit = loaded.row.editorial_state === 'published' && parsed.data.editorialState === 'published'
+    if ((loaded.row.editorial_state === 'published') !== (parsed.data.editorialState === 'published')) return { ok: false, reason: 'invalid_record' }
+    const recordMode: OpportunityRecord['recordMode'] = isPublishedEdit ? 'verified' : 'illustrative'
     const sourceIds = loaded.bundle.opportunities[0].sourceIds
     if (parsed.data.evidence.some(item => !sourceIds.includes(item.sourceId)) ||
       !await evidencePagesBelongToLinkedSources(db, loaded.bundle.sources, parsed.data.evidence)) return { ok: false, reason: 'invalid_record' }
     const updatedAt = nextTimestampAfter(loaded.row.updated_at)
-    const evidence: EvidenceRecord[] = parsed.data.evidence.map(item => ({
-      ...item, opportunityId: input.opportunityId, observedAt: updatedAt,
-      extractionMethod: 'editor', reviewState: 'unreviewed',
-    }))
+    const previousEvidence = new Map(loaded.bundle.evidence.map(item => [item.id, item]))
+    const evidence: EvidenceRecord[] = parsed.data.evidence.map(item => {
+      const previous = previousEvidence.get(item.id)
+      const unchanged = previous && previous.sourceId === item.sourceId && previous.fieldPath === item.fieldPath &&
+        previous.authorityRole === item.authorityRole && previous.pageUrl === item.pageUrl && previous.excerpt === item.excerpt && previous.confidence === item.confidence
+      return {
+        ...item, opportunityId: input.opportunityId, observedAt: updatedAt,
+        extractionMethod: unchanged ? previous.extractionMethod : 'editor', reviewState: unchanged ? previous.reviewState : 'unreviewed',
+      }
+    })
     const { expectedUpdatedAt: _expectedUpdatedAt, editorialState: _editorialState, evidence: _evidence, ...recordFields } = parsed.data
     const record: OpportunityRecord = {
       id: input.opportunityId, ...recordFields, editorialState: parsed.data.editorialState,
-      sourceIds, evidenceIds: evidence.map(item => item.id), recordMode: 'illustrative',
-      adminVerified: false, interestCount: 0,
-      createdAt: loaded.row.created_at, updatedAt, checkedAt: null,
+      sourceIds, evidenceIds: evidence.map(item => item.id), recordMode,
+      adminVerified: isPublishedEdit, interestCount: 0,
+      createdAt: loaded.row.created_at, updatedAt, checkedAt: isPublishedEdit ? loaded.row.checked_at : null,
     } as unknown as OpportunityRecord
     const bundle: CatalogueBundle = { sources: loaded.bundle.sources, evidence, opportunities: [record] }
     try { validateCatalogueBundle(bundle) } catch { return { ok: false, reason: 'invalid_record' } }
@@ -739,38 +749,38 @@ export async function saveEditorialDraft(
       displayLabel: variant.displayLabel, evidenceIds: variant.evidenceIds,
     })))
     const variantEvidenceRows = variantRows.flatMap(item => item.evidenceIds.map(evidenceId => [item.id, input.opportunityId, evidenceId]))
-    const guard = `EXISTS (SELECT 1 FROM opportunities WHERE opportunity_id = ? AND updated_at = ? AND editorial_state = '${parsed.data.editorialState}' AND record_mode = 'illustrative')`
+    const guard = `EXISTS (SELECT 1 FROM opportunities WHERE opportunity_id = ? AND updated_at = ? AND editorial_state = '${parsed.data.editorialState}' AND record_mode = '${recordMode}')`
     const actorGuard = `EXISTS (SELECT 1 FROM staff_access WHERE staff_principal_id = ? AND active = 1 AND role IN ('editor', 'administrator'))`
     const specialtyRows = fields.map(field => [field.id, field.label, 1])
     const statements: D1PreparedStatement[] = [
-      db.prepare(`UPDATE opportunities SET title = ?, organizer = ?, opportunity_type = ?, summary = ?, location_mode = ?, location_label = ?, open_state = ?, editorial_state = ?, record_mode = 'illustrative', featured = ?, updated_at = ?, checked_at = NULL, published_at = NULL
-        WHERE opportunity_id = ? AND updated_at = ? AND editorial_state IN ('draft', 'in_review') AND record_mode = 'illustrative' AND ${actorGuard}`)
-        .bind(record.title, record.organizer, record.type, record.summary, record.location.mode, record.location.label, record.openState, parsed.data.editorialState, Number(record.featured), updatedAt, input.opportunityId, parsed.data.expectedUpdatedAt, input.editorId),
-      db.prepare(`DELETE FROM opportunity_claims WHERE opportunity_id = ? AND ${guard}`).bind(input.opportunityId, input.opportunityId, updatedAt),
-      db.prepare(`DELETE FROM evidence_observations WHERE opportunity_id = ? AND ${guard}`).bind(input.opportunityId, input.opportunityId, updatedAt),
-      db.prepare(`DELETE FROM opportunity_specialties WHERE opportunity_id = ? AND ${guard}`).bind(input.opportunityId, input.opportunityId, updatedAt),
-      db.prepare(`DELETE FROM opportunity_formats WHERE opportunity_id = ? AND ${guard}`).bind(input.opportunityId, input.opportunityId, updatedAt),
-      db.prepare(`DELETE FROM opportunity_topics WHERE opportunity_id = ? AND ${guard}`).bind(input.opportunityId, input.opportunityId, updatedAt),
+      db.prepare(`UPDATE opportunities SET title = ?, organizer = ?, opportunity_type = ?, summary = ?, location_mode = ?, location_label = ?, open_state = ?, editorial_state = ?, record_mode = ?, featured = ?, updated_at = ?, checked_at = CASE WHEN ? = 'published' THEN checked_at ELSE NULL END, published_at = CASE WHEN ? = 'published' THEN published_at ELSE NULL END
+        WHERE opportunity_id = ? AND updated_at = ? AND ((editorial_state IN ('draft', 'in_review') AND record_mode = 'illustrative') OR (editorial_state = 'published' AND record_mode = 'verified' AND ? = 'published')) AND ${actorGuard}`)
+        .bind(record.title, record.organizer, record.type, record.summary, record.location.mode, record.location.label, record.openState, parsed.data.editorialState, recordMode, Number(record.featured), updatedAt, parsed.data.editorialState, parsed.data.editorialState, input.opportunityId, parsed.data.expectedUpdatedAt, parsed.data.editorialState, input.editorId),
+       db.prepare(`DELETE FROM opportunity_claims WHERE opportunity_id = ? AND ${guard}`).bind(input.opportunityId, input.opportunityId, updatedAt),
+       db.prepare(`DELETE FROM evidence_observations WHERE opportunity_id = ? AND ${guard}`).bind(input.opportunityId, input.opportunityId, updatedAt),
+       db.prepare(`DELETE FROM opportunity_specialties WHERE opportunity_id = ? AND ${guard}`).bind(input.opportunityId, input.opportunityId, updatedAt),
+       db.prepare(`DELETE FROM opportunity_formats WHERE opportunity_id = ? AND ${guard}`).bind(input.opportunityId, input.opportunityId, updatedAt),
+       db.prepare(`DELETE FROM opportunity_topics WHERE opportunity_id = ? AND ${guard}`).bind(input.opportunityId, input.opportunityId, updatedAt),
     ]
     for (const [specialtyId, label, active] of specialtyRows) {
       statements.push(db.prepare(`INSERT INTO specialties (specialty_id, label, active) VALUES (?, ?, ?) ON CONFLICT(specialty_id) DO UPDATE SET label = excluded.label, active = excluded.active`).bind(specialtyId, label, active))
     }
     const evidenceInsert = insertGuardedRows(db, 'evidence_observations', ['evidence_id', 'opportunity_id', 'source_id', 'field_path', 'authority_role', 'page_url', 'excerpt', 'observed_at', 'extraction_method', 'confidence', 'review_state'],
-      evidence.map(item => [item.id, item.opportunityId, item.sourceId, item.fieldPath, item.authorityRole, item.pageUrl, item.excerpt, item.observedAt, item.extractionMethod, item.confidence, item.reviewState]), input.opportunityId, updatedAt, parsed.data.editorialState)
+      evidence.map(item => [item.id, item.opportunityId, item.sourceId, item.fieldPath, item.authorityRole, item.pageUrl, item.excerpt, item.observedAt, item.extractionMethod, item.confidence, item.reviewState]), input.opportunityId, updatedAt, parsed.data.editorialState, recordMode)
     if (evidenceInsert) statements.push(evidenceInsert)
     const addGuard = (statement: D1PreparedStatement | null) => { if (statement) statements.push(statement) }
-    addGuard(insertGuardedRows(db, 'opportunity_specialties', ['opportunity_id', 'specialty_id'], record.fields.map(id => [input.opportunityId, id]), input.opportunityId, updatedAt, parsed.data.editorialState))
-    addGuard(insertGuardedRows(db, 'opportunity_formats', ['opportunity_id', 'format_id'], record.formats.map(id => [input.opportunityId, id]), input.opportunityId, updatedAt, parsed.data.editorialState))
-    addGuard(insertGuardedRows(db, 'opportunity_topics', ['opportunity_id', 'topic'], record.topics.map(topic => [input.opportunityId, topic]), input.opportunityId, updatedAt, parsed.data.editorialState))
+    addGuard(insertGuardedRows(db, 'opportunity_specialties', ['opportunity_id', 'specialty_id'], record.fields.map(id => [input.opportunityId, id]), input.opportunityId, updatedAt, parsed.data.editorialState, recordMode))
+    addGuard(insertGuardedRows(db, 'opportunity_formats', ['opportunity_id', 'format_id'], record.formats.map(id => [input.opportunityId, id]), input.opportunityId, updatedAt, parsed.data.editorialState, recordMode))
+    addGuard(insertGuardedRows(db, 'opportunity_topics', ['opportunity_id', 'topic'], record.topics.map(topic => [input.opportunityId, topic]), input.opportunityId, updatedAt, parsed.data.editorialState, recordMode))
     addGuard(insertGuardedRows(db, 'opportunity_claims', ['claim_id', 'opportunity_id', 'claim_kind', 'state', 'display_label', 'starts_on', 'ends_on', 'amount', 'currency', 'summary'],
-      claimRows.map(item => [item.id, input.opportunityId, item.kind, item.claim.state, item.claim.displayLabel, item.startsOn, item.endsOn, item.amount, item.currency, item.summary]), input.opportunityId, updatedAt, parsed.data.editorialState))
-    addGuard(insertGuardedRows(db, 'claim_evidence', ['claim_id', 'opportunity_id', 'evidence_id'], claimEvidenceRows, input.opportunityId, updatedAt, parsed.data.editorialState))
+      claimRows.map(item => [item.id, input.opportunityId, item.kind, item.claim.state, item.claim.displayLabel, item.startsOn, item.endsOn, item.amount, item.currency, item.summary]), input.opportunityId, updatedAt, parsed.data.editorialState, recordMode))
+    addGuard(insertGuardedRows(db, 'claim_evidence', ['claim_id', 'opportunity_id', 'evidence_id'], claimEvidenceRows, input.opportunityId, updatedAt, parsed.data.editorialState, recordMode))
     addGuard(insertGuardedRows(db, 'claim_variants', ['variant_id', 'claim_id', 'opportunity_id', 'display_label'],
-      variantRows.map(item => [item.id, item.claimId, input.opportunityId, item.displayLabel]), input.opportunityId, updatedAt, parsed.data.editorialState))
-    addGuard(insertGuardedRows(db, 'variant_evidence', ['variant_id', 'opportunity_id', 'evidence_id'], variantEvidenceRows, input.opportunityId, updatedAt, parsed.data.editorialState))
+      variantRows.map(item => [item.id, item.claimId, input.opportunityId, item.displayLabel]), input.opportunityId, updatedAt, parsed.data.editorialState, recordMode))
+    addGuard(insertGuardedRows(db, 'variant_evidence', ['variant_id', 'opportunity_id', 'evidence_id'], variantEvidenceRows, input.opportunityId, updatedAt, parsed.data.editorialState, recordMode))
     statements.push(db.prepare(`INSERT INTO administrative_audit (event_id, actor_staff_principal_id, action, target_type, target_id, details_json, occurred_at)
-      SELECT ?, ?, 'editorial_draft_saved', 'opportunity', ?, json_object('editorial_state', ?), ? WHERE EXISTS (SELECT 1 FROM opportunities WHERE opportunity_id = ? AND updated_at = ?)`)
-      .bind(crypto.randomUUID(), input.editorId, input.opportunityId, parsed.data.editorialState, updatedAt, input.opportunityId, updatedAt))
+      SELECT ?, ?, ?, 'opportunity', ?, json_object('editorial_state', ?), ? WHERE EXISTS (SELECT 1 FROM opportunities WHERE opportunity_id = ? AND updated_at = ?)`)
+      .bind(crypto.randomUUID(), input.editorId, isPublishedEdit ? 'published_opportunity_edited' : 'editorial_draft_saved', input.opportunityId, parsed.data.editorialState, updatedAt, input.opportunityId, updatedAt))
     const results = await db.batch(statements)
     if (results[0].meta.changes !== 1) return { ok: false, reason: 'stale_draft' }
     if (results.at(-1)?.meta.changes !== 1) return { ok: false, reason: 'database_error' }

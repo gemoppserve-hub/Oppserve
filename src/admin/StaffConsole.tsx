@@ -3,6 +3,7 @@ import './StaffConsole.css'
 import SourceProfileEditor from './SourceProfileEditor.js'
 import SourcePolicyEditor from './SourcePolicyEditor.js'
 import EditorialDraftEditor from './EditorialDraftEditor.js'
+import PromptWorkflowReviewQueue from './PromptWorkflowReviewQueue.js'
 import PromptPlayground from './PromptPlayground.js'
 import { fields, type FieldId } from '../domain/taxonomy.js'
 import { sourceCategories, sourceCategoryLabels, type SourceCategory } from '../domain/source.js'
@@ -428,6 +429,7 @@ export default function StaffConsole() {
       ? requested
       : 'staff-review'
   })
+  const [openOrganizer, setOpenOrganizer] = useState<'edit' | 'admin' | null>('edit')
   const focusSectionHeading = useRef(false)
   const role = session?.role
   const [candidates, setCandidates] = useState<Candidate[]>([])
@@ -437,6 +439,7 @@ export default function StaffConsole() {
   const [archived, setArchived] = useState<PublishedOpportunity[]>([])
   const [archivedError, setArchivedError] = useState('')
   const [activeDraftId, setActiveDraftId] = useState('')
+  const [activePublishedId, setActivePublishedId] = useState('')
   const [draftSuggestions, setDraftSuggestions] = useState<DraftSuggestions | null>(null)
   const [draftsError, setDraftsError] = useState('')
   const [sources, setSources] = useState<SourceRecord[]>([])
@@ -1192,15 +1195,18 @@ export default function StaffConsole() {
 
       {session && <>
         <nav className="staff-workspace-nav" aria-label="Staff workspace sections">
-          <div className="staff-nav-groups">
-            <div className="staff-nav-group" role="group" aria-labelledby="staff-work-nav-title">
-              <span id="staff-work-nav-title" className="staff-nav-group-title">Editorial work</span>
-              <div className="staff-nav-links">{renderDestinationLinks(editorialDestinations)}</div>
+          <div className="staff-nav-layout">
+            <div className="staff-nav-organizers" role="group" aria-label="Section organizers">
+              <button type="button" className={openOrganizer === 'edit' ? 'active' : ''} aria-label="Edit sections" aria-expanded={openOrganizer === 'edit'} onClick={() => setOpenOrganizer(current => current === 'edit' ? null : 'edit')}><span aria-hidden="true">✎</span></button>
+              {session.role === 'administrator' && <button type="button" className={openOrganizer === 'admin' ? 'active' : ''} aria-label="Administration sections" aria-expanded={openOrganizer === 'admin'} onClick={() => setOpenOrganizer(current => current === 'admin' ? null : 'admin')}><span aria-hidden="true">⚙</span></button>}
             </div>
-            {session.role === 'administrator' && <div className="staff-nav-group staff-nav-admin" role="group" aria-labelledby="staff-admin-nav-title">
-              <span id="staff-admin-nav-title" className="staff-nav-group-title">Administration</span>
-              <div className="staff-nav-links">{renderDestinationLinks(adminDestinations)}</div>
+            {openOrganizer && <div className="staff-nav-organizer-panel" role="group" aria-label={openOrganizer === 'edit' ? 'Editorial work sections' : 'Administration sections'}>
+              <span className="staff-nav-group-title">{openOrganizer === 'edit' ? 'Edit' : 'Admin'}</span>
+              {renderDestinationLinks(openOrganizer === 'edit' ? editorialDestinations : adminDestinations)}
             </div>}
+            <div className="staff-nav-tabs" role="group" aria-label="All available sections">
+              {renderDestinationLinks([...editorialDestinations, ...(session.role === 'administrator' ? adminDestinations : [])])}
+            </div>
           </div>
           <label className="staff-mobile-nav"><span>Section</span><select value={activeSection} onChange={event => navigateToSection(event.currentTarget.value)}>
             <optgroup label="Editorial work">{editorialDestinations.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}</optgroup>
@@ -1210,6 +1216,7 @@ export default function StaffConsole() {
         {activeSection === 'staff-review' && <section id="staff-review" className="staff-section" aria-labelledby="review-title">
           <div className="staff-section-head"><div><div className="staff-eyebrow">SOURCE REVIEW</div><h2 id="review-title" tabIndex={-1}>New candidate records</h2></div><span className="staff-count">{loading ? 'Loading…' : `${candidates.length}${nextCursor ? '+' : ''} shown`}</span></div>
           <p className="staff-section-intro">Recent announcements first. Source ratings rank reliable publishers; clearly future-year notices stay visible.</p>
+          <PromptWorkflowReviewQueue apiCall={api} onOpenDraft={opportunityId => { navigateToSection('staff-drafts'); setActiveDraftId(opportunityId) }} />
           <div className="staff-url-batch-actions"><span>{selectedGeminiCandidates.length} of 10 selected</span><button type="button" className="staff-secondary-action" onClick={() => void extractSelectedUrlsWithGemini()} disabled={Boolean(busy) || selectedGeminiCandidates.length === 0}>{busy === 'gemini-url-batch' ? 'Reading approved URLs…' : 'Review selected URLs with AI'}</button><button type="button" className="staff-text-action" onClick={() => setSelectedGeminiCandidates([])} disabled={Boolean(busy) || !selectedGeminiCandidates.length}>Clear selection</button></div>
           {renderGeminiBatch()}
           {olderCandidateCount > 0 && <button className="staff-load-more" type="button" onClick={() => void toggleOlderCandidates()} disabled={Boolean(busy)}>{showOlderCandidates ? 'Hide older announcements' : `Show ${olderCandidateCount} older announcements`}</button>}
@@ -1303,8 +1310,9 @@ export default function StaffConsole() {
             <div className="staff-draft-title"><div><span className="staff-tag">PUBLISHED · PUBLIC</span><h3>{opportunity.title}</h3></div><time>Published {when(opportunity.publishedAt)}</time></div>
             <div className="staff-source-name">{opportunity.organizer}</div>
             <p>{opportunity.summary}</p>
-            <div className="staff-published-actions"><small>{opportunity.adminVerified ? `Admin verified${opportunity.adminVerifiedAt ? ` · ${when(opportunity.adminVerifiedAt)}` : ''}` : 'Not admin verified'}</small><div className="staff-opportunity-actions">{session?.role === 'administrator' && <button type="button" className={opportunity.adminVerified ? 'staff-verify-button is-verified' : 'staff-verify-button'} onClick={() => void setOpportunityVerification(opportunity, !opportunity.adminVerified)} disabled={Boolean(busy)}>{busy === `verification:${opportunity.opportunityId}` ? 'Saving…' : opportunity.adminVerified ? 'Remove verification' : 'Mark admin verified'}</button>}<button type="button" onClick={() => void archiveOpportunity(opportunity)} disabled={Boolean(busy)}>{busy === `archive:${opportunity.opportunityId}` ? 'Archiving…' : 'Archive from public catalogue'}</button></div></div>
+             <div className="staff-published-actions"><small>{opportunity.adminVerified ? `Admin verified${opportunity.adminVerifiedAt ? ` · ${when(opportunity.adminVerifiedAt)}` : ''}` : 'Not admin verified'}</small><div className="staff-opportunity-actions"><button type="button" onClick={() => setActivePublishedId(opportunity.opportunityId)}>Edit public card</button>{session?.role === 'administrator' && <button type="button" className={opportunity.adminVerified ? 'staff-verify-button is-verified' : 'staff-verify-button'} onClick={() => void setOpportunityVerification(opportunity, !opportunity.adminVerified)} disabled={Boolean(busy)}>{busy === `verification:${opportunity.opportunityId}` ? 'Saving…' : opportunity.adminVerified ? 'Remove verification' : 'Mark admin verified'}</button>}<button type="button" onClick={() => void archiveOpportunity(opportunity)} disabled={Boolean(busy)}>{busy === `archive:${opportunity.opportunityId}` ? 'Archiving…' : 'Archive from public catalogue'}</button></div></div>
           </article>)}</div> : !publishedError && <div className="staff-empty staff-draft-empty">No published opportunities are currently listed.</div>}
+           {activePublishedId && <EditorialDraftEditor opportunityId={activePublishedId} availableSources={sources.filter(source => source.trustState === 'trusted' && source.sourceEnabled).map(({ sourceId, name, homepageUrl, sourceCategory }) => ({ sourceId, name, homepageUrl, sourceCategory }))} apiCall={api} onClose={() => setActivePublishedId('')} onChanged={() => void load()} />}
         </section>}
 
         {activeSection === 'staff-archived' && <section id="staff-archived" className="staff-section staff-published-section" aria-labelledby="archived-title">

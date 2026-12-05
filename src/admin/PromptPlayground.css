@@ -8,9 +8,17 @@
 .staff-workflow-run-controls select, .staff-workflow-run-controls > button { min-height: 40px; padding: 7px 11px; border: 1px solid #cad7c9; border-radius: 9px; background: #fffefa; color: #263b2e; font: inherit; font-size: 13px; }
 .staff-workflow-run-controls > button { background: #58745c; border-color: #58745c; color: #fff; font-weight: 650; cursor: pointer; }
 .staff-workflow-run-controls > button:disabled { opacity: .6; cursor: wait; }
+.staff-workflow-automation-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 9px 12px; margin: 0 0 14px; }
+.staff-workflow-automation-controls > button { min-height: 42px; padding: 0 16px; border: 1px solid #58745c; border-radius: 10px; background: #58745c; color: #fff; font: inherit; font-size: 14px; font-weight: 650; cursor: pointer; }
+.staff-workflow-automation-controls > button:disabled { opacity: .6; cursor: wait; }
+.staff-workflow-automation-controls > .staff-workflow-stop { border-color: #9a6b45; background: #fffefa; color: #79512f; }
+.staff-workflow-automation-controls p { flex: 1 1 100%; margin: 0; color: #59675d; font-size: 13px; line-height: 1.5; }
+.staff-workflow-refresh { justify-self: start; padding: 6px 9px; border: 1px solid #cad7c9; border-radius: 8px; background: #fffefa; color: #405b49; font: inherit; font-size: 12px; cursor: pointer; }
+.staff-workflow-refresh:disabled { opacity: .6; cursor: wait; }
 .staff-workflow-steps { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; margin: 0 0 14px; }
 .staff-workflow-steps button { min-width: 0; display: grid; gap: 5px; padding: 10px; border: 1px solid #d2ddd0; border-radius: 10px; background: #fffefa; color: #405b49; text-align: left; font: inherit; cursor: pointer; }
 .staff-workflow-steps button.active { border-color: #58745c; background: #eaf0e8; box-shadow: inset 0 0 0 1px #58745c; }
+.staff-workflow-steps button:disabled { opacity: .72; cursor: wait; }
 .staff-workflow-steps button span { font-size: 13px; font-weight: 650; }
 .staff-workflow-steps button small { color: #69786d; font-size: 11px; }
 .staff-workflow-stage-summary { margin: 0 0 12px; color: #405b49; }
