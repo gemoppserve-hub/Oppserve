@@ -365,24 +365,21 @@
 .staff-session b { color: #2e503b; font-size: 14px; }
 .staff-session > span { color: #617568; font-size: 13px; }
 .staff-session small { flex: 1 1 260px; margin-left: auto; }
-.staff-workspace-nav { position: sticky; top: 0; z-index: 10; display: block; overflow: visible; margin: 14px 0 16px; padding: 6px 10px 0; border: 0; border-bottom: 1px solid #d9e0d7; border-radius: 0; background: #f3f5ef; box-shadow: 0 5px 14px #253b2d0b; }
-.staff-nav-layout { display: flex; align-items: stretch; gap: 8px; min-width: 0; }
-.staff-nav-organizers { display: flex; flex: 0 0 auto; flex-direction: column; gap: 3px; }
-.staff-nav-organizers button { width: 42px; min-height: 42px; border: 1px solid #cfdbcd; border-radius: 9px; background: #fffefa; color: #405b47; font-size: 20px; line-height: 1; cursor: pointer; }
+.staff-workspace-nav { position: sticky; top: 0; z-index: 10; display: block; overflow: hidden; margin: 14px 0 16px; padding: 8px; border: 1px solid #d9e0d7; border-radius: 15px; background: #fffefa; box-shadow: 0 5px 16px #253b2d0b; }
+.staff-nav-layout { display: flex; align-items: stretch; gap: 12px; min-width: 0; min-height: 48px; }
+.staff-nav-organizers { display: flex; flex: 0 0 auto; flex-direction: column; justify-content: center; gap: 5px; padding-right: 10px; border-right: 1px solid #e1e6de; }
+.staff-nav-organizers button { display: grid; place-items: center; width: 40px; min-height: 40px; padding: 8px; border: 1px solid #d7e0d5; border-radius: 10px; background: #fffefa; color: #526558; cursor: pointer; transition: background-color .15s ease, border-color .15s ease, color .15s ease; }
+.staff-nav-organizers button svg { width: 19px; height: 19px; }
 .staff-nav-organizers button:hover, .staff-nav-organizers button.active { border-color: #6d8a72; background: #eaf1e8; color: #294c37; }
 .staff-nav-organizers button:focus-visible { outline: 3px solid #a18448; outline-offset: 2px; }
-.staff-nav-organizer-panel { display: flex; flex: 0 0 auto; align-items: stretch; gap: 2px; max-width: min(44vw, 460px); overflow-x: auto; border-right: 1px solid #d9e0d7; padding-right: 8px; }
-.staff-nav-tabs { display: flex; flex: 1 1 auto; align-items: stretch; min-width: 0; overflow-x: auto; overscroll-behavior-inline: contain; scrollbar-width: thin; }
-.staff-nav-groups { display: flex; flex: 0 0 auto; align-items: stretch; gap: 8px; }
-.staff-nav-group { display: flex; flex: 0 0 auto; align-items: center; gap: 5px; min-width: 0; }
-.staff-nav-group-title { display: inline-flex; align-items: center; min-height: 44px; margin: 0 2px 0 0; color: #6b7c6f; font-size: 10px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; white-space: nowrap; }
-.staff-nav-links { display: flex; flex: 0 0 auto; flex-wrap: nowrap; gap: 2px; }
-.staff-nav-admin { padding-left: 10px; border-top: 0; border-left: 1px solid #d9e0d7; }
-.staff-mobile-nav { display: none; }
-.staff-workspace-nav a { min-width: 0; min-height: 46px; display: inline-flex; flex: 0 0 auto; align-items: center; padding: 0 12px; border: 0; border-bottom: 3px solid transparent; border-radius: 7px 7px 0 0; background: transparent; color: #526558; font-size: 14px; font-weight: 600; line-height: 1.35; text-decoration: none; white-space: normal; }
-.staff-workspace-nav a:hover { background: #eaf0e8; color: #294c37; }
+.staff-nav-organizer-panel { display: flex; flex: 1 1 auto; align-items: center; gap: 12px; min-width: 0; }
+.staff-nav-tabs { display: flex; flex: 1 1 auto; align-items: center; gap: 4px; min-width: 0; overflow-x: auto; overflow-y: hidden; overscroll-behavior-inline: contain; scrollbar-width: none; -ms-overflow-style: none; }
+.staff-nav-tabs::-webkit-scrollbar { display: none; }
+.staff-nav-group-title { display: inline-flex; flex: 0 0 auto; align-items: center; min-height: 38px; padding: 0 12px 0 4px; border-right: 1px solid #e1e6de; color: #738176; font-size: 11px; font-weight: 750; letter-spacing: .08em; text-transform: uppercase; white-space: nowrap; }
+.staff-workspace-nav a { min-width: max-content; min-height: 40px; display: inline-flex; flex: 0 0 auto; align-items: center; padding: 0 13px; border: 1px solid transparent; border-radius: 10px; background: transparent; color: #526558; font-size: 14px; font-weight: 600; line-height: 1.3; text-decoration: none; white-space: nowrap; scroll-snap-align: start; }
+.staff-workspace-nav a:hover { background: #f1f5ef; color: #294c37; }
 .staff-workspace-nav a:focus-visible { position: relative; z-index: 1; outline-offset: 1px; }
-.staff-workspace-nav a.active { border-bottom-color: #66836c; background: #eaf1e8; color: #294c37; font-weight: 700; }
+.staff-workspace-nav a.active { border-color: #d3e0d1; background: #eaf1e8; color: #294c37; font-weight: 700; }
 .staff-section { min-width: 0; margin: 18px 0 0; padding: clamp(20px, 3vw, 30px); border-color: #d2dcd1; border-radius: 18px; background: #fffefa; box-shadow: 0 8px 24px #253b2d0b; }
 .staff-section-head { align-items: center; gap: 14px; margin-bottom: 8px; }
 .staff-section-head h2 { margin-top: 4px; line-height: 1.25; }
@@ -432,13 +429,13 @@
 @media (max-width: 760px) {
   .staff-content { width: min(100% - 32px, 680px); padding-top: 26px; }
   .staff-topbar { padding-inline: 16px; }
-  .staff-workspace-nav { padding-top: 8px; }
-  .staff-nav-layout { flex-wrap: wrap; }
-  .staff-nav-organizer-panel { max-width: calc(100% - 58px); }
-  .staff-nav-tabs { flex-basis: 100%; }
-  .staff-mobile-nav { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 10px; width: 100%; padding: 0 8px 8px; }
-  .staff-mobile-nav > span { color: #526558; font-size: 14px; font-weight: 650; }
-  .staff-mobile-nav select { width: 100%; min-width: 0; min-height: 44px; padding: 0 12px; border: 1px solid #cbd7c9; border-radius: 10px; background: #fffefa; color: #304537; font: 600 14px 'DM Sans',sans-serif; }
+  .staff-workspace-nav { padding: 7px; }
+  .staff-nav-layout { gap: 8px; min-height: 44px; }
+  .staff-nav-organizers { flex-direction: row; gap: 4px; padding-right: 8px; }
+  .staff-nav-organizers button { width: 38px; min-height: 38px; padding: 7px; }
+  .staff-nav-organizer-panel { gap: 7px; }
+  .staff-nav-group-title { min-height: 34px; padding: 0 8px 0 2px; font-size: 10px; }
+  .staff-workspace-nav a { min-height: 38px; padding-inline: 10px; font-size: 13px; }
   .staff-review-actions { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .staff-section-head { align-items: flex-start; }
   .staff-count { max-width: 45%; }

@@ -198,6 +198,14 @@ function LockIcon() {
   return <svg className="staff-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="4.5" y="10" width="15" height="11" rx="2"/><path d="M8 10V7a4 4 0 1 1 8 0v3M12 14.5v2"/></svg>
 }
 
+function EditSectionsIcon() {
+  return <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m14.5 5.5 4 4M4 20l4.2-.8L19 7.4a2.1 2.1 0 0 0-3-3L5.2 15.2 4 20Z"/><path d="M13 20h7"/></svg>
+}
+
+function AdminSectionsIcon() {
+  return <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="m19.4 15 .1.1 1.1.9-1.5 2.6-1.4-.5a7.6 7.6 0 0 1-1.5.9l-.3 1.5h-3l-.3-1.5a7.6 7.6 0 0 1-1.5-.9l-1.4.5-1.5-2.6 1.1-.9a7.4 7.4 0 0 1 0-1.8l-1.1-.9 1.5-2.6 1.4.5a7.6 7.6 0 0 1 1.5-.9l.3-1.5h3l.3 1.5a7.6 7.6 0 0 1 1.5.9l1.4-.5 1.5 2.6-1.1.9a7.4 7.4 0 0 1-.1 1.7Z" transform="translate(-1 -1) scale(1.08)"/></svg>
+}
+
 function GoogleSignInButton({ clientId, onCredential }: { clientId: string; onCredential: (token: string) => void }) {
   const container = useRef<HTMLDivElement>(null)
   const [loadError, setLoadError] = useState(false)
@@ -429,7 +437,8 @@ export default function StaffConsole() {
       ? requested
       : 'staff-review'
   })
-  const [openOrganizer, setOpenOrganizer] = useState<'edit' | 'admin' | null>('edit')
+  const [openOrganizer, setOpenOrganizer] = useState<'edit' | 'admin' | null>(() =>
+    ['staff-operations', 'staff-access'].includes(activeSection) ? 'admin' : 'edit')
   const focusSectionHeading = useRef(false)
   const role = session?.role
   const [candidates, setCandidates] = useState<Candidate[]>([])
@@ -1118,6 +1127,7 @@ export default function StaffConsole() {
         window.scrollTo({ top: 0, behavior: 'auto' })
       }
       setActiveSection(destination)
+      setOpenOrganizer(['staff-operations', 'staff-access'].includes(destination) ? 'admin' : 'edit')
     }
     syncFromLocation()
     window.addEventListener('popstate', syncFromLocation)
@@ -1153,6 +1163,7 @@ export default function StaffConsole() {
     window.history.pushState(null, '', `${window.location.pathname}${window.location.search}#${destination}`)
     focusSectionHeading.current = true
     setActiveSection(destination)
+    setOpenOrganizer(['staff-operations', 'staff-access'].includes(destination) ? 'admin' : 'edit')
     const behavior: ScrollBehavior = window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth'
     window.scrollTo({ top: 0, behavior })
   }
@@ -1197,21 +1208,16 @@ export default function StaffConsole() {
         <nav className="staff-workspace-nav" aria-label="Staff workspace sections">
           <div className="staff-nav-layout">
             <div className="staff-nav-organizers" role="group" aria-label="Section organizers">
-              <button type="button" className={openOrganizer === 'edit' ? 'active' : ''} aria-label="Edit sections" aria-expanded={openOrganizer === 'edit'} onClick={() => setOpenOrganizer(current => current === 'edit' ? null : 'edit')}><span aria-hidden="true">✎</span></button>
-              {session.role === 'administrator' && <button type="button" className={openOrganizer === 'admin' ? 'active' : ''} aria-label="Administration sections" aria-expanded={openOrganizer === 'admin'} onClick={() => setOpenOrganizer(current => current === 'admin' ? null : 'admin')}><span aria-hidden="true">⚙</span></button>}
+              <button type="button" className={openOrganizer === 'edit' ? 'active' : ''} aria-label="Edit sections" aria-controls="staff-nav-edit" aria-expanded={openOrganizer === 'edit'} title="Edit sections" onClick={() => setOpenOrganizer(current => current === 'edit' ? null : 'edit')}><EditSectionsIcon /></button>
+              {session.role === 'administrator' && <button type="button" className={openOrganizer === 'admin' ? 'active' : ''} aria-label="Administration sections" aria-controls="staff-nav-admin" aria-expanded={openOrganizer === 'admin'} title="Administration sections" onClick={() => setOpenOrganizer(current => current === 'admin' ? null : 'admin')}><AdminSectionsIcon /></button>}
             </div>
-            {openOrganizer && <div className="staff-nav-organizer-panel" role="group" aria-label={openOrganizer === 'edit' ? 'Editorial work sections' : 'Administration sections'}>
+            {openOrganizer && <div id={`staff-nav-${openOrganizer}`} className="staff-nav-organizer-panel">
               <span className="staff-nav-group-title">{openOrganizer === 'edit' ? 'Edit' : 'Admin'}</span>
-              {renderDestinationLinks(openOrganizer === 'edit' ? editorialDestinations : adminDestinations)}
+              <div className="staff-nav-tabs" role="group" aria-label={openOrganizer === 'edit' ? 'Editorial work sections' : 'Administration sections'}>
+                {renderDestinationLinks(openOrganizer === 'edit' ? editorialDestinations : adminDestinations)}
+              </div>
             </div>}
-            <div className="staff-nav-tabs" role="group" aria-label="All available sections">
-              {renderDestinationLinks([...editorialDestinations, ...(session.role === 'administrator' ? adminDestinations : [])])}
-            </div>
           </div>
-          <label className="staff-mobile-nav"><span>Section</span><select value={activeSection} onChange={event => navigateToSection(event.currentTarget.value)}>
-            <optgroup label="Editorial work">{editorialDestinations.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}</optgroup>
-            {session.role === 'administrator' && <optgroup label="Administration">{adminDestinations.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}</optgroup>}
-          </select></label>
         </nav>
         {activeSection === 'staff-review' && <section id="staff-review" className="staff-section" aria-labelledby="review-title">
           <div className="staff-section-head"><div><div className="staff-eyebrow">SOURCE REVIEW</div><h2 id="review-title" tabIndex={-1}>New candidate records</h2></div><span className="staff-count">{loading ? 'Loading…' : `${candidates.length}${nextCursor ? '+' : ''} shown`}</span></div>
