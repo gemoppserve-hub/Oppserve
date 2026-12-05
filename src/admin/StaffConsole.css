@@ -365,18 +365,26 @@
 .staff-session b { color: #2e503b; font-size: 14px; }
 .staff-session > span { color: #617568; font-size: 13px; }
 .staff-session small { flex: 1 1 260px; margin-left: auto; }
-.staff-workspace-nav { position: sticky; top: 0; z-index: 10; display: block; overflow: hidden; margin: 14px 0 16px; padding: 8px; border: 1px solid #d9e0d7; border-radius: 15px; background: #fffefa; box-shadow: 0 5px 16px #253b2d0b; }
-.staff-nav-layout { display: flex; align-items: stretch; gap: 12px; min-width: 0; min-height: 48px; }
-.staff-nav-organizers { display: flex; flex: 0 0 auto; flex-direction: column; justify-content: center; gap: 5px; padding-right: 10px; border-right: 1px solid #e1e6de; }
-.staff-nav-organizers button { display: grid; place-items: center; width: 40px; min-height: 40px; padding: 8px; border: 1px solid #d7e0d5; border-radius: 10px; background: #fffefa; color: #526558; cursor: pointer; transition: background-color .15s ease, border-color .15s ease, color .15s ease; }
-.staff-nav-organizers button svg { width: 19px; height: 19px; }
-.staff-nav-organizers button:hover, .staff-nav-organizers button.active { border-color: #6d8a72; background: #eaf1e8; color: #294c37; }
-.staff-nav-organizers button:focus-visible { outline: 3px solid #a18448; outline-offset: 2px; }
-.staff-nav-organizer-panel { display: flex; flex: 1 1 auto; align-items: center; gap: 12px; min-width: 0; }
-.staff-nav-tabs { display: flex; flex: 1 1 auto; align-items: center; gap: 4px; min-width: 0; overflow-x: auto; overflow-y: hidden; overscroll-behavior-inline: contain; scrollbar-width: none; -ms-overflow-style: none; }
+.staff-workspace-nav { position: sticky; top: 0; z-index: 10; display: block; overflow: hidden; margin: 14px 0 16px; padding: 7px; border: 1px solid #d9e0d7; border-radius: 16px; background: #f4f6f1; box-shadow: 0 5px 16px #253b2d0b; }
+.staff-nav-layout { display: flex; align-items: stretch; gap: 5px; min-width: 0; min-height: 50px; }
+.staff-nav-organizers { display: flex; flex: 0 0 auto; align-items: center; gap: 3px; }
+.staff-nav-organizers button { display: grid; place-items: center; width: 40px; min-height: 42px; padding: 9px; border: 1px solid transparent; border-radius: 11px; background: transparent; color: #526558; cursor: pointer; transition: background-color .15s ease, border-color .15s ease, color .15s ease; }
+.staff-nav-organizers button svg, .staff-nav-active-organizer svg { width: 19px; height: 19px; flex: 0 0 auto; }
+.staff-nav-organizers button:hover { border-color: #d3dfd1; background: #fffefa; color: #294c37; }
+.staff-nav-organizers button:focus-visible, .staff-nav-active-organizer:focus-visible, .staff-nav-scroll-controls button:focus-visible { outline: 3px solid #a18448; outline-offset: 2px; }
+.staff-nav-active-organizer { display: inline-flex; flex: 0 0 auto; align-items: center; gap: 8px; min-height: 44px; padding: 0 12px; border: 1px solid #cbd9c8; border-right: 0; border-radius: 12px 0 0 12px; background: #eaf1e8; color: #294c37; font: inherit; font-size: 13px; font-weight: 750; cursor: pointer; }
+.staff-nav-active-organizer:hover { background: #e3ede1; }
+.staff-nav-collapse-mark { display: grid; place-items: center; width: 14px; height: 18px; margin-left: 2px; color: #6d806f; }
+.staff-nav-collapse-mark svg { display: block; width: 14px; height: 14px; }
+.staff-nav-organizer-panel { display: flex; flex: 1 1 auto; align-items: center; gap: 3px; min-width: 0; padding: 3px; border: 1px solid #cbd9c8; border-left: 0; border-radius: 0 12px 12px 0; background: #fffefa; }
+.staff-nav-tabs { display: flex; flex: 1 1 auto; align-items: center; gap: 3px; min-width: 0; overflow-x: auto; overflow-y: hidden; overscroll-behavior-inline: contain; scrollbar-width: none; -ms-overflow-style: none; scroll-snap-type: x proximity; }
 .staff-nav-tabs::-webkit-scrollbar { display: none; }
-.staff-nav-group-title { display: inline-flex; flex: 0 0 auto; align-items: center; min-height: 38px; padding: 0 12px 0 4px; border-right: 1px solid #e1e6de; color: #738176; font-size: 11px; font-weight: 750; letter-spacing: .08em; text-transform: uppercase; white-space: nowrap; }
-.staff-workspace-nav a { min-width: max-content; min-height: 40px; display: inline-flex; flex: 0 0 auto; align-items: center; padding: 0 13px; border: 1px solid transparent; border-radius: 10px; background: transparent; color: #526558; font-size: 14px; font-weight: 600; line-height: 1.3; text-decoration: none; white-space: nowrap; scroll-snap-align: start; }
+.staff-nav-scroll-controls { display: flex; flex: 0 0 auto; align-items: center; gap: 2px; margin-left: 3px; padding-left: 4px; border-left: 1px solid #e6ebe3; }
+.staff-nav-scroll-controls button { display: grid; place-items: center; width: 32px; min-height: 34px; padding: 7px; border: 1px solid #d7e0d5; border-radius: 9px; background: #f8faf6; color: #405b47; cursor: pointer; }
+.staff-nav-scroll-controls button:hover:not(:disabled) { border-color: #8ca68d; background: #edf3ea; }
+.staff-nav-scroll-controls button:disabled { color: #a4ada3; cursor: default; opacity: .55; }
+.staff-nav-scroll-controls svg { width: 17px; height: 17px; }
+.staff-workspace-nav a { min-width: max-content; min-height: 38px; display: inline-flex; flex: 0 0 auto; align-items: center; padding: 0 12px; border: 1px solid transparent; border-radius: 9px; background: transparent; color: #526558; font-size: 13px; font-weight: 600; line-height: 1.3; text-decoration: none; white-space: nowrap; scroll-snap-align: start; }
 .staff-workspace-nav a:hover { background: #f1f5ef; color: #294c37; }
 .staff-workspace-nav a:focus-visible { position: relative; z-index: 1; outline-offset: 1px; }
 .staff-workspace-nav a.active { border-color: #d3e0d1; background: #eaf1e8; color: #294c37; font-weight: 700; }
@@ -430,12 +438,14 @@
   .staff-content { width: min(100% - 32px, 680px); padding-top: 26px; }
   .staff-topbar { padding-inline: 16px; }
   .staff-workspace-nav { padding: 7px; }
-  .staff-nav-layout { gap: 8px; min-height: 44px; }
-  .staff-nav-organizers { flex-direction: row; gap: 4px; padding-right: 8px; }
-  .staff-nav-organizers button { width: 38px; min-height: 38px; padding: 7px; }
-  .staff-nav-organizer-panel { gap: 7px; }
-  .staff-nav-group-title { min-height: 34px; padding: 0 8px 0 2px; font-size: 10px; }
-  .staff-workspace-nav a { min-height: 38px; padding-inline: 10px; font-size: 13px; }
+  .staff-nav-layout { gap: 4px; min-height: 44px; }
+  .staff-nav-organizers { gap: 1px; }
+  .staff-nav-organizers button { width: 36px; min-height: 38px; padding: 7px; }
+  .staff-nav-active-organizer { gap: 6px; min-height: 40px; padding-inline: 9px; font-size: 12px; }
+  .staff-nav-organizer-panel { gap: 2px; padding: 2px; }
+  .staff-nav-scroll-controls { gap: 1px; margin-left: 1px; padding-left: 2px; }
+  .staff-nav-scroll-controls button { width: 28px; min-height: 32px; padding: 6px; }
+  .staff-workspace-nav a { min-height: 34px; padding-inline: 9px; font-size: 12px; }
   .staff-review-actions { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .staff-section-head { align-items: flex-start; }
   .staff-count { max-width: 45%; }
@@ -453,10 +463,13 @@
   .staff-refresh { min-height: 44px; padding-inline: 12px; font-size: 13px; }
   .staff-session { gap: 8px 12px; font-size: 13px; }
   .staff-session small { flex-basis: 100%; }
-  .staff-workspace-nav { gap: 6px; margin-top: 14px; padding-inline: 6px; }
-  .staff-nav-group { gap: 3px; }
-  .staff-nav-admin { padding-left: 7px; }
-  .staff-workspace-nav a { min-height: 44px; padding-inline: 10px; font-size: 13px; }
+  .staff-workspace-nav { margin-top: 14px; padding-inline: 5px; }
+  .staff-nav-layout { gap: 3px; }
+  .staff-nav-organizers button { width: 32px; }
+  .staff-nav-active-organizer { gap: 5px; padding-inline: 7px; font-size: 11px; }
+  .staff-nav-active-organizer svg { width: 17px; height: 17px; }
+  .staff-nav-scroll-controls button { width: 25px; }
+  .staff-workspace-nav a { padding-inline: 8px; font-size: 11px; }
   .staff-section { margin-top: 14px; padding: 18px 16px; border-radius: 16px; }
   .staff-section-head { gap: 8px; }
   .staff-section-head h2 { font-size: 21px; }

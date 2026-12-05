@@ -206,6 +206,10 @@ function AdminSectionsIcon() {
   return <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="m19.4 15 .1.1 1.1.9-1.5 2.6-1.4-.5a7.6 7.6 0 0 1-1.5.9l-.3 1.5h-3l-.3-1.5a7.6 7.6 0 0 1-1.5-.9l-1.4.5-1.5-2.6 1.1-.9a7.4 7.4 0 0 1 0-1.8l-1.1-.9 1.5-2.6 1.4.5a7.6 7.6 0 0 1 1.5-.9l.3-1.5h3l.3 1.5a7.6 7.6 0 0 1 1.5.9l1.4-.5 1.5 2.6-1.1.9a7.4 7.4 0 0 1-.1 1.7Z" transform="translate(-1 -1) scale(1.08)"/></svg>
 }
 
+function ChevronSectionIcon({ direction }: { direction: 'left' | 'right' }) {
+  return <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={direction === 'left' ? 'm14.5 5-7 7 7 7' : 'm9.5 5 7 7-7 7'} /></svg>
+}
+
 function GoogleSignInButton({ clientId, onCredential }: { clientId: string; onCredential: (token: string) => void }) {
   const container = useRef<HTMLDivElement>(null)
   const [loadError, setLoadError] = useState(false)
@@ -439,6 +443,8 @@ export default function StaffConsole() {
   })
   const [openOrganizer, setOpenOrganizer] = useState<'edit' | 'admin' | null>(() =>
     ['staff-operations', 'staff-access'].includes(activeSection) ? 'admin' : 'edit')
+  const navTabsRef = useRef<HTMLDivElement>(null)
+  const [navScrollState, setNavScrollState] = useState({ canScrollLeft: false, canScrollRight: false })
   const focusSectionHeading = useRef(false)
   const role = session?.role
   const [candidates, setCandidates] = useState<Candidate[]>([])
@@ -1145,6 +1151,30 @@ export default function StaffConsole() {
     document.querySelector<HTMLAnchorElement>('.staff-workspace-nav a[aria-current="page"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'auto' })
   }, [activeSection])
 
+  useEffect(() => {
+    const tabs = navTabsRef.current
+    if (!tabs) {
+      setNavScrollState({ canScrollLeft: false, canScrollRight: false })
+      return
+    }
+    const updateScrollState = () => {
+      const maxScroll = tabs.scrollWidth - tabs.clientWidth
+      setNavScrollState(current => {
+        const next = { canScrollLeft: tabs.scrollLeft > 2, canScrollRight: maxScroll - tabs.scrollLeft > 2 }
+        return current.canScrollLeft === next.canScrollLeft && current.canScrollRight === next.canScrollRight ? current : next
+      })
+    }
+    const observer = new ResizeObserver(updateScrollState)
+    observer.observe(tabs)
+    tabs.querySelectorAll('a').forEach(link => observer.observe(link))
+    tabs.addEventListener('scroll', updateScrollState, { passive: true })
+    updateScrollState()
+    return () => {
+      observer.disconnect()
+      tabs.removeEventListener('scroll', updateScrollState)
+    }
+  }, [openOrganizer, session?.role])
+
   const trustedManualSources = sources.filter(source => source.trustState === 'trusted' && source.sourceEnabled)
   const currentSectionHeading = staffSectionHeadings[session ? activeSection : 'staff-signin'] ?? staffSectionHeadings['staff-signin']
   const editorialDestinations = [
@@ -1177,6 +1207,12 @@ export default function StaffConsole() {
       navigateToSection(item.id)
     }}
   >{item.label}</a>)
+  const scrollSectionTabs = (direction: -1 | 1) => {
+    const tabs = navTabsRef.current
+    if (!tabs) return
+    const behavior: ScrollBehavior = window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth'
+    tabs.scrollBy({ left: direction * Math.max(180, tabs.clientWidth * 0.7), behavior })
+  }
 
   return <main className="staff-console">
     <a className="staff-skip-link" href="#staff-main">Skip to staff workspace</a>
@@ -1208,15 +1244,25 @@ export default function StaffConsole() {
         <nav className="staff-workspace-nav" aria-label="Staff workspace sections">
           <div className="staff-nav-layout">
             <div className="staff-nav-organizers" role="group" aria-label="Section organizers">
-              <button type="button" className={openOrganizer === 'edit' ? 'active' : ''} aria-label="Edit sections" aria-controls="staff-nav-edit" aria-expanded={openOrganizer === 'edit'} title="Edit sections" onClick={() => setOpenOrganizer(current => current === 'edit' ? null : 'edit')}><EditSectionsIcon /></button>
-              {session.role === 'administrator' && <button type="button" className={openOrganizer === 'admin' ? 'active' : ''} aria-label="Administration sections" aria-controls="staff-nav-admin" aria-expanded={openOrganizer === 'admin'} title="Administration sections" onClick={() => setOpenOrganizer(current => current === 'admin' ? null : 'admin')}><AdminSectionsIcon /></button>}
+              {openOrganizer !== 'edit' && <button type="button" aria-label="Open Edit sections" aria-controls="staff-nav-edit" aria-expanded="false" title="Edit sections" onClick={() => setOpenOrganizer('edit')}><EditSectionsIcon /></button>}
+              {session.role === 'administrator' && openOrganizer !== 'admin' && <button type="button" aria-label="Open Admin sections" aria-controls="staff-nav-admin" aria-expanded="false" title="Admin sections" onClick={() => setOpenOrganizer('admin')}><AdminSectionsIcon /></button>}
             </div>
-            {openOrganizer && <div id={`staff-nav-${openOrganizer}`} className="staff-nav-organizer-panel">
-              <span className="staff-nav-group-title">{openOrganizer === 'edit' ? 'Edit' : 'Admin'}</span>
-              <div className="staff-nav-tabs" role="group" aria-label={openOrganizer === 'edit' ? 'Editorial work sections' : 'Administration sections'}>
-                {renderDestinationLinks(openOrganizer === 'edit' ? editorialDestinations : adminDestinations)}
+            {openOrganizer && <>
+              <button type="button" className="staff-nav-active-organizer" aria-controls={`staff-nav-${openOrganizer}`} aria-expanded="true" aria-label={`Close ${openOrganizer === 'edit' ? 'Edit' : 'Admin'} sections`} title="Close this section menu" onClick={() => setOpenOrganizer(null)}>
+                {openOrganizer === 'edit' ? <EditSectionsIcon /> : <AdminSectionsIcon />}
+                <span>{openOrganizer === 'edit' ? 'Edit' : 'Admin'}</span>
+                <span className="staff-nav-collapse-mark" aria-hidden="true"><ChevronSectionIcon direction="left" /></span>
+              </button>
+              <div id={`staff-nav-${openOrganizer}`} className="staff-nav-organizer-panel">
+                <div className="staff-nav-tabs" ref={navTabsRef} role="group" aria-label={openOrganizer === 'edit' ? 'Editorial work sections' : 'Administration sections'}>
+                  {renderDestinationLinks(openOrganizer === 'edit' ? editorialDestinations : adminDestinations)}
+                </div>
+                {(navScrollState.canScrollLeft || navScrollState.canScrollRight) && <div className="staff-nav-scroll-controls" aria-label="Slide through sections">
+                  <button type="button" aria-label="Show earlier sections" title="Show earlier sections" disabled={!navScrollState.canScrollLeft} onClick={() => scrollSectionTabs(-1)}><ChevronSectionIcon direction="left" /></button>
+                  <button type="button" aria-label="Show more sections" title="Show more sections" disabled={!navScrollState.canScrollRight} onClick={() => scrollSectionTabs(1)}><ChevronSectionIcon direction="right" /></button>
+                </div>}
               </div>
-            </div>}
+            </>}
           </div>
         </nav>
         {activeSection === 'staff-review' && <section id="staff-review" className="staff-section" aria-labelledby="review-title">
