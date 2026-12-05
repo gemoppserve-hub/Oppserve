@@ -141,7 +141,7 @@ export async function acceptPromptWorkflowReviewItem(
     let source = await db.prepare(`SELECT source_id, trust_state, enabled FROM sources
       WHERE lower(homepage_url) = lower(?) OR lower(homepage_url) LIKE lower(?) LIMIT 1`)
       .bind(homepageUrl, `${cited.origin}/%`).first<{ source_id: string; trust_state: string; enabled: number }>()
-    if (source && !((source.trust_state === 'trusted' && source.enabled === 1) || (source.trust_state === 'suggested' && source.enabled === 0))) {
+    if (source && !(source.trust_state === 'trusted' || (source.trust_state === 'suggested' && source.enabled === 0))) {
       await db.prepare(`UPDATE prompt_workflow_review_items SET status = 'needs_review', updated_at = ? WHERE item_id = ? AND status = 'accepting'`).bind(new Date().toISOString(), input.itemId).run()
       return { ok: false as const, reason: 'source_requires_admin_review' }
     }

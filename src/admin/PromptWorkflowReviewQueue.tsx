@@ -83,7 +83,7 @@ export default function PromptWorkflowReviewQueue({ apiCall, onOpenDraft }: { ap
         onOpenDraft(acceptedOpportunityId, message)
       } else {
         setError(code === 'source_requires_admin_review'
-          ? 'The cited source needs an administrator decision before this can become a draft.'
+          ? 'This source has an unresolved or restricted status. An administrator must update its source status before it can become a draft.'
           : code === 'acceptance_in_progress'
             ? 'This item is already being accepted. Refresh the review list in a moment.'
             : 'Oppserve could not update this review item. Refresh and try again.')
