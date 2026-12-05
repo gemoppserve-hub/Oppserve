@@ -135,6 +135,7 @@ function describePromptError(error: unknown): string {
   const details = error instanceof Error && typeof error === 'object' && 'details' in error
     ? (error as Error & { details?: { diagnostics?: Record<string, unknown> } }).details?.diagnostics
     : undefined
+  if (code === 'search_requires_groq') return 'Oppserve rejected this stage result while saving it because live search was restricted to Groq. The provider may already have completed its request.'
   if (code === 'provider_request_failure' && details?.provider === 'groq') {
     const status = typeof details.httpStatus === 'number' ? `HTTP ${details.httpStatus}` : 'request error'
     const providerCode = typeof details.providerErrorCode === 'string' && /^[a-zA-Z0-9_.-]{1,80}$/.test(details.providerErrorCode) ? details.providerErrorCode : ''

@@ -8,6 +8,7 @@ import { fields, opportunityTypes, participationFormats } from '../../src/domain
 export interface AdminResearchWorkflowEnv {
   CATALOGUE_DB?: D1Database
   GOOGLE_OAUTH_CLIENT_ID?: string
+  GEMINI_URL_CONTEXT_MODEL?: string
   STAFF_IDENTITY_HMAC_KEY?: string
 }
 
@@ -338,14 +339,15 @@ export async function handleAdminResearchWorkflowRequest(
     const data = parsed.data
     const citations = validateCitations(data.citations)
     if (!citations) return json({ error: 'invalid_citations' }, 400)
-    const expectedModel = data.provider === 'groq' ? 'openai/gpt-oss-120b' : data.provider === 'openrouter' ? 'openrouter/free' : 'manual'
+    const expectedModel = data.provider === 'groq' ? 'openai/gpt-oss-120b'
+      : data.provider === 'openrouter' ? 'openrouter/free'
+        : data.provider === 'gemini' ? env.GEMINI_URL_CONTEXT_MODEL?.trim() || 'gemini-3.5-flash-lite'
+          : 'manual'
     if (data.requestedModel !== expectedModel) return json({ error: 'invalid_provider_model' }, 400)
     if (data.provider === 'manual') {
       if (data.webSearchRequested || citations.length) return json({ error: 'invalid_manual_result' }, 400)
     } else {
-      if (['discover', 'qualify', 'enrich'].includes(stageId) && data.provider !== 'groq') return json({ error: 'search_requires_groq' }, 400)
       if (['discover', 'qualify', 'enrich'].includes(stageId) !== data.webSearchRequested) return json({ error: 'invalid_search_capability' }, 400)
-      if (data.provider === 'openrouter' && data.webSearchRequested) return json({ error: 'search_requires_groq' }, 400)
     }
     const stageIndex = stageOrder.indexOf(stageId)
     const now = new Date().toISOString()
