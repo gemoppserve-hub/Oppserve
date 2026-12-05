@@ -1140,8 +1140,8 @@ export default function StaffConsole() {
         <nav className="staff-workspace-nav" aria-label="Staff workspace sections">
           <div className="staff-nav-layout">
             <div className="staff-nav-organizers" role="group" aria-label="Section organizers">
-              {openOrganizer !== 'edit' && <button type="button" aria-label="Open Edit sections" aria-controls="staff-nav-edit" aria-expanded="false" title="Edit sections" onClick={() => setOpenOrganizer('edit')}><EditSectionsIcon /></button>}
-              {session.role === 'administrator' && openOrganizer !== 'admin' && <button type="button" aria-label="Open Admin sections" aria-controls="staff-nav-admin" aria-expanded="false" title="Admin sections" onClick={() => setOpenOrganizer('admin')}><AdminSectionsIcon /></button>}
+              {openOrganizer !== 'edit' && <button type="button" aria-label="Open Edit sections" aria-controls="staff-nav-edit" aria-expanded="false" title="Edit sections" onClick={() => setOpenOrganizer('edit')}><EditSectionsIcon /><span>Edit</span></button>}
+              {session.role === 'administrator' && openOrganizer !== 'admin' && <button type="button" aria-label="Open Admin sections" aria-controls="staff-nav-admin" aria-expanded="false" title="Admin sections" onClick={() => setOpenOrganizer('admin')}><AdminSectionsIcon /><span>Admin</span></button>}
             </div>
             {openOrganizer && <>
               <button type="button" className="staff-nav-active-organizer" aria-controls={`staff-nav-${openOrganizer}`} aria-expanded="true" aria-label={`Close ${openOrganizer === 'edit' ? 'Edit' : 'Admin'} sections`} title="Close this section menu" onClick={() => setOpenOrganizer(null)}>

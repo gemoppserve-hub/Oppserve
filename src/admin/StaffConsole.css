@@ -368,9 +368,11 @@
 .staff-workspace-nav { position: sticky; top: 0; z-index: 10; display: block; overflow: hidden; margin: 14px 0 16px; padding: 7px; border: 1px solid #d9e0d7; border-radius: 16px; background: #f4f6f1; box-shadow: 0 5px 16px #253b2d0b; }
 .staff-nav-layout { display: flex; align-items: stretch; gap: 5px; min-width: 0; min-height: 50px; }
 .staff-nav-organizers { display: flex; flex: 0 0 auto; align-items: center; gap: 3px; }
-.staff-nav-organizers button { display: grid; place-items: center; width: 40px; min-height: 42px; padding: 9px; border: 1px solid transparent; border-radius: 11px; background: transparent; color: #526558; cursor: pointer; transition: background-color .15s ease, border-color .15s ease, color .15s ease; }
+.staff-nav-organizers button { display: inline-flex; flex: 0 0 auto; align-items: center; justify-content: flex-start; gap: 7px; width: 40px; min-height: 42px; padding: 9px; overflow: hidden; border: 1px solid transparent; border-radius: 11px; background: transparent; color: #526558; cursor: pointer; white-space: nowrap; transition: width .16s ease, background-color .15s ease, border-color .15s ease, color .15s ease; }
 .staff-nav-organizers button svg, .staff-nav-active-organizer svg { width: 19px; height: 19px; flex: 0 0 auto; }
-.staff-nav-organizers button:hover { border-color: #d3dfd1; background: #fffefa; color: #294c37; }
+.staff-nav-organizers button span { max-width: 0; overflow: hidden; opacity: 0; font-size: 12px; font-weight: 650; transition: max-width .16s ease, opacity .12s ease; }
+.staff-nav-organizers button:hover, .staff-nav-organizers button:focus-visible { width: 88px; border-color: #d3dfd1; background: #fffefa; color: #294c37; }
+.staff-nav-organizers button:hover span, .staff-nav-organizers button:focus-visible span { max-width: 44px; opacity: 1; }
 .staff-nav-organizers button:focus-visible, .staff-nav-active-organizer:focus-visible, .staff-nav-scroll-controls button:focus-visible { outline: 3px solid #a18448; outline-offset: 2px; }
 .staff-nav-active-organizer { display: inline-flex; flex: 0 0 auto; align-items: center; gap: 8px; min-height: 44px; padding: 0 12px; border: 1px solid #cbd9c8; border-right: 0; border-radius: 12px 0 0 12px; background: #eaf1e8; color: #294c37; font: inherit; font-size: 13px; font-weight: 750; cursor: pointer; }
 .staff-nav-active-organizer:hover { background: #e3ede1; }
@@ -379,6 +381,8 @@
 .staff-nav-organizer-panel { display: flex; flex: 1 1 auto; align-items: center; gap: 3px; min-width: 0; padding: 3px; border: 1px solid #cbd9c8; border-left: 0; border-radius: 0 12px 12px 0; background: #fffefa; }
 .staff-nav-tabs { display: flex; flex: 1 1 auto; align-items: center; gap: 3px; min-width: 0; overflow-x: auto; overflow-y: hidden; overscroll-behavior-inline: contain; scrollbar-width: none; -ms-overflow-style: none; scroll-snap-type: x proximity; }
 .staff-nav-tabs::-webkit-scrollbar { display: none; }
+.staff-nav-tabs > a { border-inline: 0 !important; box-shadow: none !important; background-image: none !important; }
+.staff-nav-tabs > a::before, .staff-nav-tabs > a::after { display: none !important; content: none !important; }
 .staff-nav-scroll-controls { display: flex; flex: 0 0 auto; align-items: center; gap: 2px; margin-left: 3px; padding-left: 4px; border-left: 1px solid #e6ebe3; }
 .staff-nav-scroll-controls button { display: grid; place-items: center; width: 32px; min-height: 34px; padding: 7px; border: 1px solid #d7e0d5; border-radius: 9px; background: #f8faf6; color: #405b47; cursor: pointer; }
 .staff-nav-scroll-controls button:hover:not(:disabled) { border-color: #8ca68d; background: #edf3ea; }
@@ -441,6 +445,7 @@
   .staff-nav-layout { gap: 4px; min-height: 44px; }
   .staff-nav-organizers { gap: 1px; }
   .staff-nav-organizers button { width: 36px; min-height: 38px; padding: 7px; }
+  .staff-nav-organizers button:hover, .staff-nav-organizers button:focus-visible { width: 82px; }
   .staff-nav-active-organizer { gap: 6px; min-height: 40px; padding-inline: 9px; font-size: 12px; }
   .staff-nav-organizer-panel { gap: 2px; padding: 2px; }
   .staff-nav-scroll-controls { gap: 1px; margin-left: 1px; padding-left: 2px; }
@@ -466,6 +471,7 @@
   .staff-workspace-nav { margin-top: 14px; padding-inline: 5px; }
   .staff-nav-layout { gap: 3px; }
   .staff-nav-organizers button { width: 32px; }
+  .staff-nav-organizers button:hover, .staff-nav-organizers button:focus-visible { width: 78px; }
   .staff-nav-active-organizer { gap: 5px; padding-inline: 7px; font-size: 11px; }
   .staff-nav-active-organizer svg { width: 17px; height: 17px; }
   .staff-nav-scroll-controls button { width: 25px; }
