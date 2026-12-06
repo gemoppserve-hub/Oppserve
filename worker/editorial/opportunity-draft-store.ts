@@ -7,7 +7,7 @@ export interface OpportunityDraftEnv { CATALOGUE_DB?: D1Database }
 
 const evidenceEditSchema = evidenceRecordSchema.omit({ opportunityId: true, observedAt: true, extractionMethod: true, reviewState: true })
 const draftEditSchema = z.object({
-  expectedUpdatedAt: z.string().regex(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/),
+  expectedUpdatedAt: opportunityRecordSchema.shape.updatedAt,
   editorialState: z.enum(['draft', 'in_review', 'published']),
   title: opportunityRecordSchema.shape.title,
   organizer: opportunityRecordSchema.shape.organizer,
@@ -894,7 +894,7 @@ export async function archivePublishedOpportunity(
 ): Promise<DraftStoreResult<{ opportunityId: string; archivedAt: string }>> {
   if (!env.CATALOGUE_DB) return { ok: false, reason: 'database_unavailable' }
   if (!/^opp-[a-f0-9]{32}$/.test(input.opportunityId) || !/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(input.editorId) ||
-    !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/.test(input.expectedUpdatedAt)) return { ok: false, reason: 'invalid_record' }
+    !opportunityRecordSchema.shape.updatedAt.safeParse(input.expectedUpdatedAt).success) return { ok: false, reason: 'invalid_record' }
   const archivedAt = nextTimestampAfter(input.expectedUpdatedAt)
   try {
     const results = await env.CATALOGUE_DB.batch([
@@ -926,7 +926,7 @@ export async function reopenArchivedOpportunity(
 ): Promise<DraftStoreResult<{ opportunityId: string; reopenedAt: string }>> {
   if (!env.CATALOGUE_DB) return { ok: false, reason: 'database_unavailable' }
   if (!/^opp-[a-f0-9]{32}$/.test(input.opportunityId) || !/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(input.editorId) ||
-    !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/.test(input.expectedUpdatedAt)) return { ok: false, reason: 'invalid_record' }
+    !opportunityRecordSchema.shape.updatedAt.safeParse(input.expectedUpdatedAt).success) return { ok: false, reason: 'invalid_record' }
   const reopenedAt = nextTimestampAfter(input.expectedUpdatedAt)
   try {
     const results = await env.CATALOGUE_DB.batch([

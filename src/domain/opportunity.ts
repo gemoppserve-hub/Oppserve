@@ -4,9 +4,11 @@ import { fields, opportunityTypes, participationFormats } from './taxonomy'
 const fieldIds = fields.map(field => field.id)
 const slugSchema = z.string().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/, 'Use a lowercase, hyphenated stable ID')
 const utcTimestampSchema = z.string().refine(value => {
-  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/.test(value)) return false
+  const match = value.match(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.(\d{1,3}))?Z$/)
+  if (!match) return false
   const date = new Date(value)
-  return Number.isFinite(date.getTime()) && `${date.toISOString().slice(0, 19)}Z` === value
+  const milliseconds = (match[1] ?? '').padEnd(3, '0')
+  return Number.isFinite(date.getTime()) && date.toISOString() === `${value.slice(0, 19)}.${milliseconds}Z`
 }, 'Use a valid UTC timestamp ending in Z')
 const dateOnlySchema = z.string().refine(value => {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false
