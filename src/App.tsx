@@ -732,12 +732,10 @@ function App() {
       <header className="topbar"><div className="mobile-brand"><Brand /></div><div className="breadcrumb">Discover <span>/</span> <b>{screen}</b></div><div className="topbar-right">{import.meta.env.DEV && <button className="dev-operations-link" onClick={() => setShowOperationsPreview(true)}>Operations preview</button>}<button className="alerts-open-button" aria-label="Set up personalized Telegram alerts" onClick={() => setShowTelegramAlerts(true)}><HeaderIcon kind="telegram" /><span>Telegram alerts</span></button><button className="avatar-button" aria-label="Edit interests" onClick={editPreferences}><HeaderIcon kind="interests" /></button></div></header>
       {interestSyncNotice && <div className="interest-sync-notice" role="status">{interestSyncNotice}</div>}
       <div className="content-wrap">
-        <div className={`catalogue-notice notice-${catalogueMode}`} role="status" aria-live="polite">
-          {catalogueMode === 'live' ? (catalogue.opportunities.length ? 'Current opportunities · source evidence is available on each listing.' : 'Catalogue connected · no current opportunities are available yet.') :
-            catalogueMode === 'cached' ? `Saved public catalogue · last refreshed ${catalogueCachedAt ? formatSnapshotTime(catalogueCachedAt) : 'at an unknown time'}. This view may be out of date and is limited to the saved first page.` :
-            catalogueMode === 'illustrative' ? 'Illustrative preview only · these fictional examples are not current opportunities.' :
-            catalogueMode === 'loading' ? 'Connecting to the opportunity catalogue…' : 'The opportunity catalogue is unavailable right now. No example opportunities are shown.'}
-        </div>
+        {catalogueMode !== 'live' && catalogueMode !== 'loading' && <div className={`catalogue-notice notice-${catalogueMode}`} role="status" aria-live="polite">
+          {catalogueMode === 'cached' ? `Saved public catalogue · last refreshed ${catalogueCachedAt ? formatSnapshotTime(catalogueCachedAt) : 'at an unknown time'}. This view may be out of date and is limited to the saved first page.` :
+            catalogueMode === 'illustrative' ? 'Illustrative preview only · these fictional examples are not current opportunities.' : 'The opportunity catalogue is unavailable right now. No example opportunities are shown.'}
+        </div>}
         {screen === 'Explore' && catalogueMode === 'live' && discoveryFailed && <div className="discovery-feed-warning" role="status">The curated feed could not be refreshed. These sections use records already loaded in this view.</div>}
         {screen === 'Explore' && catalogueMode === 'cached' && <div className="discovery-feed-warning" role="status">{discoveryCachedAt ? `Saved discovery feed · last refreshed ${formatSnapshotTime(discoveryCachedAt)}.` : 'Showing discovery sections from the saved catalogue page.'}</div>}
         {screen === 'Explore' && <>
