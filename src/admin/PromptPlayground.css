@@ -15,6 +15,9 @@
 .staff-workflow-automation-controls p { flex: 1 1 100%; margin: 0; color: #59675d; font-size: 13px; line-height: 1.5; }
 .staff-workflow-refresh { justify-self: start; padding: 6px 9px; border: 1px solid #cad7c9; border-radius: 8px; background: #fffefa; color: #405b49; font: inherit; font-size: 12px; cursor: pointer; }
 .staff-workflow-refresh:disabled { opacity: .6; cursor: wait; }
+.staff-workflow-handoff-note { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 12px 14px; border: 1px solid #dce4d9; border-radius: 10px; background: #fffefa; color: #69786d; font-size: 12px; line-height: 1.5; }
+.staff-workflow-handoff-note p { margin: 0; }
+.staff-workflow-handoff-note a, .staff-workflow-review-items > div > a { flex: 0 0 auto; color: #405b49; font-weight: 700; text-underline-offset: 3px; }
 .staff-workflow-steps { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; margin: 0 0 14px; }
 .staff-workflow-steps button { min-width: 0; display: grid; gap: 5px; padding: 10px; border: 1px solid #d2ddd0; border-radius: 10px; background: #fffefa; color: #405b49; text-align: left; font: inherit; cursor: pointer; }
 .staff-workflow-steps button.active { border-color: #58745c; background: #eaf0e8; box-shadow: inset 0 0 0 1px #58745c; }
@@ -41,6 +44,7 @@
 .staff-workflow-review-items { display: grid; gap: 9px; padding: 14px; border: 1px solid #dce4d9; border-radius: 10px; background: #fffefa; }
 .staff-workflow-review-items h4 { margin: 0; color: #405b49; font-size: 14px; }
 .staff-workflow-review-items p { margin: 4px 0 0; color: #69786d; font-size: 12px; line-height: 1.5; }
+.staff-workflow-review-items > div > a { display: inline-block; margin-top: 8px; font-size: 12px; }
 .staff-workflow-review-items label { display: flex; align-items: flex-start; gap: 9px; padding: 9px 0; border-top: 1px solid #e5e9e2; color: #405b49; cursor: pointer; }
 .staff-workflow-review-items input { flex: 0 0 auto; width: 16px; height: 16px; margin: 2px 0 0; accent-color: #55765c; }
 .staff-workflow-review-items label span { display: grid; gap: 4px; min-width: 0; }

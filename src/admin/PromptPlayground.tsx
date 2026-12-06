@@ -604,7 +604,7 @@ export default function PromptPlayground({ apiCall }: { apiCall: ApiCall }) {
       <label htmlFor="staff-workflow-approved-items">Accepted items selected for follow-up</label>
       <textarea id="staff-workflow-approved-items" value={approvedItems} readOnly rows={4} placeholder="Accepted review items will appear here after you select them below…" />
       <button type="button" className="staff-workflow-refresh" disabled={busy || !runId} onClick={() => runId && void loadRun(runId)}>Refresh review status</button>
-      {selectedApprovedItems.length === 0 && <p className="staff-prompt-playground-cost-note">Accept items in the review queue, refresh their status, then select them in Stage 4 before running Stage 5.</p>}
+      {selectedApprovedItems.length === 0 && <div className="staff-workflow-handoff-note"><p>Stage 5 only investigates leads a staff member has accepted. Open Review queue, choose <strong>Investigate for publication</strong> for a lead, then return here and refresh its review status to select it.</p><a href="#staff-review">Open Review queue</a></div>}
     </>}
     <form onSubmit={event => void submit(event)}>
       <label htmlFor="staff-workflow-provider">Model for this run</label>
@@ -644,7 +644,7 @@ export default function PromptPlayground({ apiCall }: { apiCall: ApiCall }) {
       <pre>{results[activeStage]?.response}</pre>
       {activeResult?.provider === 'manual' && <p className="staff-prompt-no-citations">This response was pasted manually. Any citations in its text have not been separated or independently checked by Oppserve.</p>}
       {activeStage === 'format' && <div className="staff-workflow-review-items">
-      <div><h4>Editorial review status</h4><p>Stage 4 items are saved for staff review. Only items accepted in the review queue can be selected for Stage 5.</p></div>
+      <div><h4>Editorial review status</h4><p>Stage 4 saves candidate leads as <code>needs_review</code>; it does not accept them. Stage 5 choices stay disabled until staff accepts a lead in Review queue. After acceptance, refresh this status and the lead becomes selectable.</p><a href="#staff-review">Open Review queue</a></div>
         {reviewItems.length === 0 && <p>No review items are saved for this run yet. Temporary save failures are retried automatically; a validation problem is reported above.</p>}
         {reviewItems.map(reviewItem => {
           const item = formattedItems.find(candidate => candidate.title === reviewItem.title && candidate.sourceUrl === reviewItem.sourceUrl)
