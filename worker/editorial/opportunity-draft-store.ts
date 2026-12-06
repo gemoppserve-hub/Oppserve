@@ -40,7 +40,7 @@ export type EditorialDraftDetail = {
   candidateItemUrl: string | null
   editorialState: 'draft' | 'in_review' | 'published'
   sourceIds: string[]
-  sources: SourceRecord[]
+  sources: Array<SourceRecord & { allowedHosts: string[] }>
   data: Omit<OpportunityRecord, 'id' | 'sourceIds' | 'evidenceIds' | 'recordMode' | 'editorialState' | 'createdAt' | 'updatedAt' | 'checkedAt' | 'adminVerified' | 'interestCount'> & {
     evidence: Array<z.infer<typeof evidenceEditSchema> & { sourceId: string }>
   }
@@ -298,7 +298,7 @@ const manualDraftSchema = z.object({
 /** Creates an unpublished editorial draft from a trusted or explicitly suggested source. */
 export async function createManualEditorialDraft(
   env: OpportunityDraftEnv,
-  input: { editorId: string; payload: unknown },
+  input: { editorId: string; payload: unknown; allowEvidenceHostWarning?: boolean },
 ): Promise<ManualDraftCreationResult> {
   if (!env.CATALOGUE_DB) return { ok: false, reason: 'database_unavailable' }
   const parsed = manualDraftSchema.safeParse(input.payload)
@@ -322,7 +322,9 @@ export async function createManualEditorialDraft(
       fieldPath: row.trust_state === 'trusted' ? 'title' as const : 'other' as const,
       authorityRole: 'unknown' as const, pageUrl: parsed.data.pageUrl, excerpt: parsed.data.excerpt, confidence: 0.8,
     }]
-    if (preparedEvidence.some(item => item.sourceId !== source.id) || !await evidencePagesBelongToLinkedSources(db, [source], preparedEvidence)) {
+    const evidenceSourceMismatch = preparedEvidence.some(item => item.sourceId !== source.id)
+    const evidenceHostMismatch = !await evidencePagesBelongToLinkedSources(db, [source], preparedEvidence)
+    if (evidenceSourceMismatch || (evidenceHostMismatch && !input.allowEvidenceHostWarning)) {
       return { ok: false, reason: 'invalid_record' }
     }
 
@@ -707,6 +709,21 @@ export async function getEditorialDraft(env: OpportunityDraftEnv, opportunityId:
       WHERE promoted_opportunity_id = ? AND review_state = 'promoted'
       ORDER BY created_at DESC LIMIT 1
     `).bind(opportunityId).first<{ item_url: string | null }>()
+    const sourceIds = loaded.bundle.sources.map(source => source.id)
+    const allowedHostRows = sourceIds.length
+      ? await env.CATALOGUE_DB.prepare(`SELECT source_id, hostname FROM source_allowed_hosts WHERE source_id IN (${sourceIds.map(() => '?').join(', ')})`)
+        .bind(...sourceIds).all<{ source_id: string; hostname: string }>()
+      : { results: [] as Array<{ source_id: string; hostname: string }> }
+    const allowedHostsBySource = new Map(sourceIds.map(sourceId => [sourceId, new Set<string>()]))
+    for (const source of loaded.bundle.sources) {
+      if (source.homepageUrl) {
+        try {
+          const homepage = new URL(source.homepageUrl)
+          if (homepage.protocol === 'https:') allowedHostsBySource.get(source.id)?.add(homepage.hostname.toLowerCase())
+        } catch { /* Invalid source URLs are surfaced as evidence warnings in the editor. */ }
+      }
+    }
+    for (const row of allowedHostRows.results ?? []) allowedHostsBySource.get(row.source_id)?.add(row.hostname.toLowerCase())
     const record = loaded.bundle.opportunities[0]
     const data = {
       title: record.title, organizer: record.organizer, type: record.type, formats: record.formats,
@@ -722,7 +739,10 @@ export async function getEditorialDraft(env: OpportunityDraftEnv, opportunityId:
       opportunityId, updatedAt: loaded.row.updated_at, createdAt: loaded.row.created_at,
       candidateItemUrl: safeCandidateItemUrl(candidate?.item_url ?? null),
       editorialState: record.editorialState as 'draft' | 'in_review' | 'published', sourceIds: record.sourceIds,
-      sources: loaded.bundle.sources, data,
+      sources: loaded.bundle.sources.map(source => ({
+        ...source,
+        allowedHosts: [...(allowedHostsBySource.get(source.id) ?? new Set<string>())],
+      })), data,
     } }
   } catch { return { ok: false, reason: 'database_error' } }
 }
@@ -744,7 +764,7 @@ export async function saveEditorialDraft(
     const recordMode: OpportunityRecord['recordMode'] = isPublishedEdit ? 'verified' : 'illustrative'
     const sourceIds = loaded.bundle.opportunities[0].sourceIds
     if (parsed.data.evidence.some(item => !sourceIds.includes(item.sourceId))) return { ok: false, reason: 'invalid_record', details: [{ path: 'evidence.sourceId', message: 'Every evidence item must belong to a source attached to this card.' }] }
-    if (!await evidencePagesBelongToLinkedSources(db, loaded.bundle.sources, parsed.data.evidence)) return { ok: false, reason: 'invalid_record', details: [{ path: 'evidence.pageUrl', message: 'An evidence page must use the same official host as its attached source.' }] }
+    if (isPublishedEdit && !await evidencePagesBelongToLinkedSources(db, loaded.bundle.sources, parsed.data.evidence)) return { ok: false, reason: 'invalid_record', details: [{ path: 'evidence.pageUrl', message: 'An evidence page must use the same official host as its attached source.' }] }
     const updatedAt = nextTimestampAfter(loaded.row.updated_at)
     const previousEvidence = new Map(loaded.bundle.evidence.map(item => [item.id, item]))
     const evidence: EvidenceRecord[] = parsed.data.evidence.map(item => {

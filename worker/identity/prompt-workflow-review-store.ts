@@ -197,11 +197,13 @@ export async function acceptPromptWorkflowReviewItem(
       editorId: input.automated ? 'system:prompt-workflow' : input.editorId,
       payload: {
         sourceId: source.source_id, title: item.title, organizer: item.organizer, type: item.opportunityType,
-        summary: item.summary, locationMode: item.locationMode, locationLabel: item.locationLabel,
+        summary: item.summary, locationMode: item.locationMode ?? undefined, locationLabel: item.locationLabel ?? undefined,
         openState: item.openState, eventDate: item.eventDate, deadline: item.deadline,
         fields: item.fields, topics: item.topics, formats: item.formats,
         pageUrl: item.sourceUrl, excerpt: item.excerpt, evidence,
       },
+      // Preserve safely cited cross-host evidence in the private draft so the editor can see and resolve it.
+      allowEvidenceHostWarning: true,
     })
     if (!draft.ok) throw new Error(draft.reason)
     const finalizedAt = new Date().toISOString()

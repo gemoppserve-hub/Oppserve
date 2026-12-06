@@ -12,6 +12,10 @@
 .draft-publication-checklist li { display: flex; align-items: baseline; flex-wrap: wrap; gap: 8px; font-size: 14px; }
 .draft-publication-checklist li.complete > span:first-child { color: #386343; font-weight: 800; }
 .draft-publication-checklist li.incomplete > span:first-child { color: #9a6634; font-weight: 800; }
+.draft-publication-checklist li.warning > span:first-child { color: #9a6634; font-weight: 800; }
+.draft-publication-checklist li.warning a { color: #7d5f31; text-decoration: underline; text-underline-offset: 3px; }
+.draft-field-hint { display: block; margin-top: 2px; color: #68766b; font-size: 12px; font-weight: 450; line-height: 1.45; }
+.draft-field-warning { padding: 8px 10px; border-left: 2px solid #c58b50; border-radius: 0 8px 8px 0; background: #fbf5e9; color: #76572e; }
 .draft-checklist-action { color: #7d5f31; font-size: 13px; }
 .draft-review-group { border: 1px solid #dbe2d8; border-radius: 12px; background: #fffefa; }
 .draft-review-group > summary { min-height: 48px; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 0 14px; color: #365642; cursor: pointer; list-style: none; }
