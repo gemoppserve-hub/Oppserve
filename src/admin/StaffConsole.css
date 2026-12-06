@@ -758,14 +758,18 @@
 @media(max-width:700px){.staff-console .draft-editor-toolbar{top:66px;gap:7px;padding:8px}.staff-console .draft-editor-toolbar button{height:42px;min-height:42px;padding:0 11px}.staff-console .draft-editor-toolbar .draft-toolbar-collapse{width:42px;margin-left:auto;padding:0}}
 @media(max-width:420px){.staff-console .draft-editor-toolbar{gap:6px;padding:7px}.staff-console .draft-editor-toolbar button{padding:0 8px;font-size:12px}.staff-console .draft-editor-toolbar .draft-toolbar-fill{gap:6px}.staff-console .draft-editor-toolbar button:not(.draft-toolbar-fill):not(.draft-toolbar-collapse) span{display:none}.staff-console .draft-editor-toolbar .draft-toolbar-collapse{width:40px;margin-left:auto}}
 
-.staff-console .staff-draft-edit-prompt{display:flex;align-items:center;justify-content:space-between;gap:16px;margin-top:22px;padding:16px 18px;border-top:1px solid #e0e7dd;background:#f5f7f3}
+/* Keep card actions compact and aligned; see docs/product/UI_SPACING_RULES.md. */
+.staff-console .staff-draft-edit-prompt{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:12px;padding:8px 12px;border-top:1px solid #e0e7dd;background:#f5f7f3}
 .staff-console .staff-draft-edit-prompt>span{color:#65736a}
-.staff-console .staff-draft-card-actions{display:flex;align-items:center;justify-content:flex-end;gap:10px;flex-wrap:wrap}
-.staff-console .staff-draft-card-actions button{min-height:44px;padding:0 16px;border-radius:10px;font-weight:700;white-space:nowrap}
+.staff-console .staff-draft-card-actions{display:flex;align-items:center;justify-content:flex-end;gap:8px;flex:0 0 auto;flex-wrap:nowrap}
+.staff-console .staff-draft-card-actions button{box-sizing:border-box;width:auto;height:44px;min-height:44px;flex:0 0 auto;padding:0 14px;border-radius:10px;font-weight:700;white-space:nowrap}
 .staff-console .staff-draft-publish-quick{border:1px solid #365643;background:#365643;color:#fff}
 .staff-console .staff-draft-publish-quick:hover:not(:disabled){border-color:#294b38;background:#294b38}
 .staff-console .staff-draft-publish-quick:disabled{opacity:.58;cursor:wait}
-.staff-console .staff-draft-edit-toggle{border:1px solid #cbd9ca;background:#fffefa;color:#355442}
+.staff-console .staff-draft-edit-toggle{display:inline-flex;align-items:center;justify-content:center;gap:7px;border:1px solid #cbd9ca;background:#fffefa;color:#355442;text-decoration:none}
 .staff-console .staff-draft-edit-toggle:hover{border-color:#91aa92;background:#f8faf6}
-.staff-console .staff-draft-edit-prompt+ .staff-inline-error{margin-top:12px}
-@media(max-width:620px){.staff-console .staff-draft-edit-prompt{align-items:stretch;flex-direction:column;gap:12px;padding:14px}.staff-console .staff-draft-card-actions{justify-content:flex-start}.staff-console .staff-draft-card-actions button{flex:1 1 auto}}
+.staff-console .staff-draft-edit-label{font-size:13px;text-decoration:underline;text-decoration-color:#9db4a0;text-decoration-thickness:1px;text-underline-offset:4px}
+.staff-console .staff-draft-edit-arrow{font-size:16px;text-decoration:none}
+.staff-console .staff-draft-edit-toggle:hover .staff-draft-edit-label{ text-decoration-color:#355e45 }
+.staff-console .staff-draft-edit-prompt+ .staff-inline-error{margin-top:8px}
+@media(max-width:620px){.staff-console .staff-draft-edit-prompt{align-items:flex-start;flex-direction:column;gap:8px;padding:10px 12px}.staff-console .staff-draft-card-actions{justify-content:flex-start;width:auto}}

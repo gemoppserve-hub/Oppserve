@@ -1249,7 +1249,7 @@ export default function StaffConsole() {
                   <span>Ready to publish, or need to adjust details?</span>
                   <div className="staff-draft-card-actions">
                     <button type="button" className="staff-draft-publish-quick" onClick={() => void publishDraftFromCard(draft)} disabled={Boolean(busy)}>{busy === `publish-draft:${draft.opportunityId}` ? 'Publishing…' : 'Publish publicly'}</button>
-                    <button type="button" className="staff-draft-edit-toggle" aria-expanded="false" aria-controls={`draft-editor-${draft.opportunityId}`} onClick={() => { setDraftPublishError(null); setDraftSuggestions(null); setActiveDraftId(draft.opportunityId) }}>Open card editor <span aria-hidden="true">→</span></button>
+                    <button type="button" className="staff-draft-edit-toggle" aria-expanded="false" aria-controls={`draft-editor-${draft.opportunityId}`} onClick={() => { setDraftPublishError(null); setDraftSuggestions(null); setActiveDraftId(draft.opportunityId) }}><span className="staff-draft-edit-label">Edit</span><span className="staff-draft-edit-arrow" aria-hidden="true">→</span></button>
                   </div>
                 </div>
                 {draftPublishError?.opportunityId === draft.opportunityId && <div className="staff-inline-error" role="alert">{draftPublishError.message}</div>}
