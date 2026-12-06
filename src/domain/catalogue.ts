@@ -52,6 +52,7 @@ export function toOpportunityView(record: OpportunityRecord, bundle: CatalogueBu
   const linkedSources = sources.map(source => source.name)
   const funding = record.funding.state === 'confirmed' ? 'Confirmed' : record.funding.state === 'not_found' ? 'Not found' : 'Unclear'
   const summary = record.summary.split(/(?<=[.!?])\s+/).filter(sentence => !/\b(staff|editor|administrator|admin)\b/i.test(sentence)).join(' ').trim()
+    .replace(/^Potential lead\s*[—–-]\s*application status unconfirmed as of \d{4}-\d{2}-\d{2}\.\s*/i, 'Application status is not confirmed. ')
   const availableDate = (claim: OpportunityRecord['eventDate']) => {
     if (['confirmed', 'rolling'].includes(claim.state)) return claim.displayLabel
     if (claim.state === 'estimated') return /^AI proposed .+; verify source$/.test(claim.displayLabel)

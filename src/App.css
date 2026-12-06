@@ -159,7 +159,7 @@
 .opportunity-card { min-width: 0; border: 1px solid #e5e2d8; background: #fffefa; padding: 16px 16px 14px; display: flex; flex-direction: column; min-height: 246px; animation: rise .42s both; }
 @keyframes rise { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
 .card-top { display: flex; justify-content: space-between; align-items: center; }
-.card-labels { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }.availability-tag { color: #777e75; font: 600 7px 'DM Sans',sans-serif; letter-spacing: .06em; text-transform: uppercase; }.availability-open { color: #5d816a; }.availability-closed { color: #9b6c62; }.availability-unknown { color: #9a8456; }
+.card-labels { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }.availability-tag { color: #777e75; font: 600 7px 'DM Sans',sans-serif; letter-spacing: .06em; text-transform: uppercase; }.availability-open { color: #5d816a; }.availability-closed { color: #9b6c62; }.availability-opening-later { color: #168092; }.availability-unknown { color: #9a8456; }
 .source-trust-tag { border: 1px solid #d8e1d5; border-radius: 999px; padding: 3px 7px; color: #5d6e5e; font: 600 10px 'DM Sans',sans-serif; line-height: 1.2; }
 .source-trust-trusted { border-color: #bdcfbd; background: #edf3eb; color: #41654d; }
 .source-trust-community-shared { border-color: #e5d6ba; background: #f8f2e8; color: #80653a; }
