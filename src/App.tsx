@@ -810,6 +810,13 @@ function DiscoverySection({ eyebrow, title, description, items, actionLabel, onA
   </>
 }
 
+function formatOpportunityDate(value: string) {
+  const exactDate = value.match(/^(?:AI proposed )?(\d{4}-\d{2}-\d{2})(?:; verify source)?$/)?.[1]
+  if (!exactDate) return value
+  const parsed = new Date(`${exactDate}T00:00:00Z`)
+  return Number.isNaN(parsed.getTime()) ? value : new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' }).format(parsed)
+}
+
 function OpportunityCard({ item, index, saved, interestCount, onSave, onOpen, compact = false, reason }: { item: Opportunity; index: number; saved: boolean; interestCount: number; onSave: (id: string) => void; onOpen: (item: Opportunity) => void; compact?: boolean; reason?: string }) {
   const availabilityLabel = item.openState === 'open' ? 'Open' : item.openState === 'closed' ? 'Closed' : 'Potential lead'
   return <article className={`opportunity-card ${compact ? 'compact-card' : ''}`} style={{ animationDelay: `${index * 70}ms` }}>
@@ -817,7 +824,7 @@ function OpportunityCard({ item, index, saved, interestCount, onSave, onOpen, co
     <button className="card-main" onClick={() => onOpen(item)}><span className="card-host">{item.host}</span><h3>{item.title}{item.adminVerified && <AdminVerifiedBadge />}</h3><p>{item.summary}</p></button>
     {reason && <div className="card-match"><Glyph>✳</Glyph>{reason}</div>}
     <div className="card-tags">{item.tags.slice(0, compact ? 4 : 3).map(tag => <span key={tag}>{tag}</span>)}</div>
-    <div className="card-bottom"><div><span className="mini-label">NEXT DATE</span><b>{item.deadline}</b></div><div className="funding-mini"><span className={`funding-dot funding-${item.funding.toLowerCase().replace(' ', '-')}`} />Funding {item.funding === 'Confirmed' ? 'confirmed' : 'not available'}</div></div>
+    <div className="card-bottom"><div className="card-date"><span className="date-label">Mark the Date</span><b className="card-date-value">{item.deadline !== 'Not available' && (item.adminVerified ? <span className="date-provenance date-provenance-confirmed" role="img" aria-label="Confirmed" title="Confirmed"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m4.5 10.2 3.4 3.4 7.6-7.6" /></svg></span> : <span className="date-provenance date-provenance-ai" role="img" aria-label="AI" title="AI suggested">AI</span>)}{formatOpportunityDate(item.deadline)}</b></div><div className="funding-mini"><span className={`funding-dot funding-${item.funding.toLowerCase().replace(' ', '-')}`} />Funding {item.funding === 'Confirmed' ? 'confirmed' : 'not available'}</div></div>
   </article>
 }
 

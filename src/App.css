@@ -417,3 +417,23 @@
   font-size: 14px;
   line-height: 1.45;
 }
+
+/* Keep opportunity cards compact while giving dates a clear, scannable focus. */
+.opportunity-card { min-height: 0; padding: 18px; }
+.card-main { padding-top: 9px; }
+.card-main h3 { margin: 6px 0; line-height: 1.28; }
+.card-main p { line-height: 1.48; }
+.card-tags { gap: 6px; margin: 11px 0 12px; padding: 0; }
+.card-bottom { align-items: center; gap: 14px; padding-top: 11px; }
+.card-date { display: grid; gap: 5px; min-width: 0; }
+.date-label { color: #63766a; font: 600 12px/1.3 'DM Sans', sans-serif; }
+.card-date-value { display: flex; align-items: center; gap: 7px; color: #354c40; font: 600 15px/1.35 'DM Sans', sans-serif; white-space: nowrap; }
+.date-provenance { flex: 0 0 auto; display: inline-grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; }
+.date-provenance-ai { border: 1px solid #d6dfd2; background: #f2f5ef; color: #5c7665; font: 700 9px/1 'DM Sans', sans-serif; letter-spacing: -.04em; }
+.date-provenance-confirmed { background: #e7f2e8; color: #32834d; }
+.date-provenance-confirmed svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 2.5; stroke-linecap: round; stroke-linejoin: round; }
+@media (max-width: 780px) {
+  .opportunity-card { padding: 16px; }
+  .card-bottom { align-items: center; gap: 12px; }
+  .card-date-value { font-size: 14px; }
+}
