@@ -106,7 +106,7 @@ async function readJson(request: Request): Promise<unknown | null> {
 async function readPromptTestJson(request: Request): Promise<unknown | null> {
   if (!request.headers.get('content-type')?.toLowerCase().startsWith('application/json')) return null
   const contentLength = Number(request.headers.get('content-length'))
-  if (Number.isFinite(contentLength) && contentLength > 98_304) return null
+  if (Number.isFinite(contentLength) && contentLength > 4_500_000) return null
   if (!request.body) return null
   const reader = request.body.getReader()
   const chunks: Uint8Array[] = []
@@ -117,7 +117,7 @@ async function readPromptTestJson(request: Request): Promise<unknown | null> {
       if (done) break
       if (!value) continue
       size += value.byteLength
-      if (size > 98_304) { await reader.cancel(); return null }
+      if (size > 4_500_000) { await reader.cancel(); return null }
       chunks.push(value)
     }
     const bytes = new Uint8Array(size)
@@ -243,10 +243,10 @@ export async function handleAdminOperationsRequest(
       return json({ error: auth.reason === 'unauthenticated' ? 'authentication_required' : auth.reason }, status)
     }
     const payload = await readPromptTestJson(request)
-    if (typeof payload === 'object' && payload !== null && typeof (payload as Record<string, unknown>).prompt === 'string' && ((payload as Record<string, unknown>).prompt as string).length > 80_000) {
-      return json({ error: 'provider_prompt_too_large', diagnostics: { maximumCharacters: 80_000 } }, 413)
+    if (typeof payload === 'object' && payload !== null && typeof (payload as Record<string, unknown>).prompt === 'string' && ((payload as Record<string, unknown>).prompt as string).length > 1_000_000) {
+      return json({ error: 'provider_prompt_too_large', diagnostics: { maximumCharacters: 1_000_000 } }, 413)
     }
-    const parsed = z.object({ provider: z.enum(['openrouter', 'groq', 'gemini']).default('groq'), prompt: z.string().trim().min(1).max(80_000), webSearch: z.boolean() }).strict().safeParse(payload)
+    const parsed = z.object({ provider: z.enum(['openrouter', 'groq', 'gemini']).default('groq'), prompt: z.string().trim().min(1).max(1_000_000), webSearch: z.boolean() }).strict().safeParse(payload)
     if (!parsed.success) return json({ error: 'invalid_request' }, 400)
     const provider = parsed.data.provider
     const apiKey = provider === 'groq' ? env.GROQ_API_KEY : provider === 'gemini' ? env.GEMINI_API_KEY : env.OPENROUTER_API_KEY

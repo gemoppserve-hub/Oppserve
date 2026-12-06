@@ -12,6 +12,7 @@ export type PromptWorkflowReviewItemInput = {
   locationMode?: string
   locationLabel?: string | null
   openState?: string
+  leadStatus?: 'open_now' | 'opening_later' | 'status_unconfirmed'
   eventDate?: string | null
   deadline?: string | null
   fields?: string[]
@@ -111,7 +112,13 @@ export async function savePromptWorkflowReviewItems(
       }
     }
     return { ok: true as const, created, alreadyPresent, rejected }
-  } catch { return { ok: false as const, reason: 'database_error' } }
+  } catch (error) {
+    const message = error instanceof Error ? error.message : ''
+    if (/CHECK constraint failed|FOREIGN KEY constraint failed|NOT NULL constraint failed|datatype mismatch/i.test(message)) {
+      return { ok: false as const, reason: 'review_item_storage_rejected' }
+    }
+    return { ok: false as const, reason: 'database_error' }
+  }
 }
 
 export async function acceptPromptWorkflowReviewItem(

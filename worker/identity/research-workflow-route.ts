@@ -35,6 +35,14 @@ function currentDateCairo(): string {
   return new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Cairo', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date())
 }
 
+async function recordReviewQueueError(env: AdminResearchWorkflowEnv, runId: string, code: string | null): Promise<void> {
+  if (!env.CATALOGUE_DB) return
+  try {
+    await env.CATALOGUE_DB.prepare('UPDATE prompt_workflow_runs SET last_error_code = ?, updated_at = ? WHERE run_id = ?')
+      .bind(code, new Date().toISOString(), runId).run()
+  } catch { /* A later run-open retry can still repair transient failures. */ }
+}
+
 async function readJson(request: Request, maxBytes: number): Promise<unknown | null> {
   if (!request.headers.get('content-type')?.toLowerCase().startsWith('application/json')) return null
   const contentLength = Number(request.headers.get('content-length'))
@@ -253,7 +261,7 @@ export async function handleAdminResearchWorkflowRequest(
   const editorialDraftsMatch = url.pathname.match(/^\/api\/admin\/research-workflow\/runs\/([a-f0-9-]{36})\/review-items$/i)
   if (editorialDraftsMatch && method === 'POST') {
     const runId = editorialDraftsMatch[1]
-    const payload = await readJson(request, 80_000)
+    const payload = await readJson(request, 4_500_000)
     const parsed = z.object({
       items: z.array(z.object({
         title: z.string().trim().min(4).max(240),
@@ -263,6 +271,7 @@ export async function handleAdminResearchWorkflowRequest(
         locationMode: z.enum(['in_person', 'online', 'hybrid', 'unknown']).optional(),
         locationLabel: z.string().trim().min(1).max(160).nullable().optional(),
         openState: z.enum(['open', 'closed', 'unknown']).optional(),
+        leadStatus: z.enum(['open_now', 'opening_later', 'status_unconfirmed']).optional(),
         eventDate: dateOnly.nullable().optional(),
         deadline: dateOnly.nullable().optional(),
         fields: z.array(z.string().trim().min(2).max(70)).max(fields.length).optional(),
@@ -280,15 +289,23 @@ export async function handleAdminResearchWorkflowRequest(
         reviewReason: z.string().trim().min(1).max(1_200).optional(),
       }).strict()).min(1).max(30),
     }).strict().safeParse(payload)
-    if (!parsed.success) return json({
-      error: 'invalid_request',
-      issues: parsed.error.issues.slice(0, 5).map(issue => ({ path: issue.path.map(String).join('.'), code: issue.code })),
-    }, 400)
+    if (!parsed.success) {
+      await recordReviewQueueError(env, runId, 'invalid_request')
+      return json({
+        error: 'invalid_request',
+        issues: parsed.error.issues.slice(0, 5).map(issue => ({ path: issue.path.map(String).join('.'), code: issue.code })),
+      }, 400)
+    }
     for (const item of parsed.data.items) {
+      if (item.leadStatus && item.openState !== (item.leadStatus === 'open_now' ? 'open' : 'unknown')) {
+        await recordReviewQueueError(env, runId, 'invalid_lead_status')
+        return json({ error: 'invalid_lead_status' }, 400)
+      }
       const selectedFields = fields.filter(field => !item.fields?.length || item.fields.includes(field.id))
       const allowedTopics = new Set<string>(selectedFields.flatMap(field => field.interests))
       if (item.fields?.some(field => !fields.some(known => known.id === field)) || item.topics?.some(topic => !allowedTopics.has(topic)) || item.topics && new Set(item.topics).size !== item.topics.length ||
         item.formats?.some(format => !participationFormats.includes(format as typeof participationFormats[number])) || item.formats && new Set(item.formats).size !== item.formats.length) {
+        await recordReviewQueueError(env, runId, 'invalid_taxonomy')
         return json({ error: 'invalid_taxonomy' }, 400)
       }
     }
@@ -310,7 +327,10 @@ export async function handleAdminResearchWorkflowRequest(
     const savedItems = z.array(z.object({ title: z.string(), sourceUrl: z.string().url() }).passthrough()).safeParse(savedFormatValue)
     if (!savedItems.success) return json({ error: 'invalid_saved_format_output' }, 409)
     const allowedItems = new Set(savedItems.data.map(item => JSON.stringify([item.title, item.sourceUrl])))
-    if (parsed.data.items.some(item => !allowedItems.has(JSON.stringify([item.title, item.sourceUrl])))) return json({ error: 'item_not_in_saved_format_output' }, 400)
+    if (parsed.data.items.some(item => !allowedItems.has(JSON.stringify([item.title, item.sourceUrl])))) {
+      await recordReviewQueueError(env, runId, 'item_not_in_saved_format_output')
+      return json({ error: 'item_not_in_saved_format_output' }, 400)
+    }
 
     for (const item of parsed.data.items) {
       try {
@@ -322,10 +342,14 @@ export async function handleAdminResearchWorkflowRequest(
       const hasExactPageQuote = evidence.some(entry => typeof entry === 'object' && entry !== null &&
         (entry as Record<string, unknown>).url === item.sourceUrl && typeof (entry as Record<string, unknown>).quote === 'string' &&
         ((entry as Record<string, unknown>).quote as string).trim() === item.excerpt)
-      if (!hasExactPageQuote) return json({ error: 'source_evidence_required' }, 400)
+      if (!hasExactPageQuote) {
+        await recordReviewQueueError(env, runId, 'source_evidence_required')
+        return json({ error: 'source_evidence_required' }, 400)
+      }
     }
     const queued = await savePromptWorkflowReviewItems(env, { runId, items: parsed.data.items })
-    return queued.ok ? json(queued) : json({ error: queued.reason }, queued.reason === 'database_unavailable' ? 503 : 500)
+    await recordReviewQueueError(env, runId, queued.ok ? null : queued.reason)
+    return queued.ok ? json(queued) : json({ error: queued.reason }, queued.reason === 'database_unavailable' ? 503 : queued.reason === 'review_item_storage_rejected' ? 422 : 500)
 
 
   }
@@ -335,14 +359,14 @@ export async function handleAdminResearchWorkflowRequest(
     const runId = stageMatch[1]
     const stageId = stageMatch[2] as StageId
     if (!stageOrder.includes(stageId)) return json({ error: 'invalid_stage' }, 400)
-    const payload = await readJson(request, 80_000)
+    const payload = await readJson(request, 4_500_000)
     const parsed = z.object({
-      prompt: z.string().trim().min(1).max(240_000),
+      prompt: z.string().trim().min(1).max(1_000_000),
       provider: z.enum(['groq', 'openrouter', 'gemini', 'manual']),
       requestedModel: z.string().trim().min(1).max(160),
       servedModel: z.string().trim().max(160).nullable(),
       webSearchRequested: z.boolean(),
-      response: z.string().trim().min(1).max(240_000),
+      response: z.string().trim().min(1).max(1_000_000),
       citations: z.unknown(),
       usage: z.object({ promptTokens: z.number().int().nonnegative().nullable(), completionTokens: z.number().int().nonnegative().nullable(), totalTokens: z.number().int().nonnegative().nullable(), costUsd: z.number().nonnegative().nullable() }).strict().nullable(),
     }).strict().safeParse(payload)
@@ -383,7 +407,7 @@ export async function handleAdminResearchWorkflowRequest(
             usage_json = excluded.usage_json, completed_at = excluded.completed_at`)
           .bind(runId, stageId, data.prompt, data.provider, expectedModel, data.servedModel, data.webSearchRequested ? 1 : 0, data.response, JSON.stringify(citations), usageJson, now),
         ...stageOrder.slice(stageIndex + 1).map(later => db.prepare('DELETE FROM prompt_workflow_stage_results WHERE run_id = ? AND stage_id = ?').bind(runId, later)),
-        db.prepare(`UPDATE prompt_workflow_runs SET updated_at = ?, approved_items_json = CASE WHEN ? < 4 THEN '[]' ELSE approved_items_json END,
+        db.prepare(`UPDATE prompt_workflow_runs SET updated_at = ?, last_error_code = NULL, approved_items_json = CASE WHEN ? < 4 THEN '[]' ELSE approved_items_json END,
           approved_items_initialized = CASE WHEN ? < 4 THEN 0 ELSE approved_items_initialized END WHERE run_id = ?`)
           .bind(now, stageIndex, stageIndex, runId),
       ])
