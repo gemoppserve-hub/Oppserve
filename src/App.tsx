@@ -888,7 +888,7 @@ function OpportunityDetail({ item, saved, interestCount, onSave, onShare, shareM
         <div className="detail-tags">{item.tags.map(tag => <span key={tag}>{tag}</span>)}</div>
         <div className="detail-actions">
           <button className={`primary-button detail-save ${saved ? 'is-saved' : ''}`} type="button" onClick={onSave}>
-            {saved ? 'Saved to your shortlist' : 'Save this opportunity'} {item.recordMode === 'verified' && <span className="detail-interest-count">{interestCount} saved</span>} <Glyph className="glyph-compact">{saved ? '♥' : '♡'}</Glyph>
+            <span className="detail-save-label">{saved ? 'Saved to your shortlist' : 'Save this opportunity'}</span> {item.recordMode === 'verified' && <span className="detail-interest-count">{interestCount} saved</span>} <Glyph className="glyph-compact">{saved ? '♥' : '♡'}</Glyph>
           </button>
           <button className="share-opportunity-button" type="button" onClick={onShare}><Glyph>↗</Glyph> Copy share link</button>
           <span className="share-message" aria-live="polite">{shareMessage}</span>
