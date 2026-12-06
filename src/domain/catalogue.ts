@@ -51,6 +51,7 @@ export function toOpportunityView(record: OpportunityRecord, bundle: CatalogueBu
   const sources = record.sourceIds.map(id => bundle.sources.find(source => source.id === id)).filter((value): value is CatalogueBundle['sources'][number] => Boolean(value))
   const linkedSources = sources.map(source => source.name)
   const funding = record.funding.state === 'confirmed' ? 'Confirmed' : record.funding.state === 'not_found' ? 'Not found' : 'Unclear'
+  const summary = record.summary.split(/(?<=[.!?])\s+/).filter(sentence => !/\b(staff|editor|administrator|admin)\b/i.test(sentence)).join(' ').trim()
   const availableDate = (claim: OpportunityRecord['eventDate']) => ['confirmed', 'rolling'].includes(claim.state) ? claim.displayLabel : 'Not available'
   const availableEligibility = record.eligibility.state === 'stated' ? record.eligibility.displayLabel : 'Not available'
   const availableCost = ['confirmed', 'not_applicable'].includes(record.cost.state) ? record.cost.displayLabel : 'Not available'
@@ -70,7 +71,7 @@ export function toOpportunityView(record: OpportunityRecord, bundle: CatalogueBu
     location: record.location.mode === 'unknown' ? 'Not available' : record.location.label,
     tags: record.topics,
     fields: record.fields,
-    summary: record.summary,
+    summary: summary || 'Not available',
     eligibility: availableEligibility,
     costState: record.cost.state,
     costLabel: availableCost,

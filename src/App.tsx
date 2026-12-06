@@ -817,7 +817,7 @@ function OpportunityCard({ item, index, saved, interestCount, onSave, onOpen, co
     <button className="card-main" onClick={() => onOpen(item)}><span className="card-host">{item.host}</span><h3>{item.title}{item.adminVerified && <AdminVerifiedBadge />}</h3><p>{item.summary}</p></button>
     {reason && <div className="card-match"><Glyph>✳</Glyph>{reason}</div>}
     <div className="card-tags">{item.tags.slice(0, compact ? 4 : 3).map(tag => <span key={tag}>{tag}</span>)}</div>
-    <div className="card-bottom"><div><span className="mini-label">NEXT DATE</span><b>{item.deadline}</b></div><div className="funding-mini"><span className={`funding-dot funding-${item.funding.toLowerCase().replace(' ', '-')}`} />Funding {item.funding.toLowerCase()}</div></div>
+    <div className="card-bottom"><div><span className="mini-label">NEXT DATE</span><b>{item.deadline}</b></div><div className="funding-mini"><span className={`funding-dot funding-${item.funding.toLowerCase().replace(' ', '-')}`} />Funding {item.funding === 'Confirmed' ? 'confirmed' : 'not available'}</div></div>
   </article>
 }
 
