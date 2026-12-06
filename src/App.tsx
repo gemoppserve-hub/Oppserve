@@ -828,9 +828,10 @@ function OpportunityCard({ item, index, saved, interestCount, onSave, onOpen, co
   const markedDate = item.deadline !== 'Not available'
     ? { value: item.deadline, kind: 'Submission deadline' }
     : item.date !== 'Not available' ? { value: item.date, kind: 'Event date' } : null
+  const sourceLogoUrl = item.sources.find(source => source.logoUrl)?.logoUrl
   return <article className={`opportunity-card ${compact ? 'compact-card' : ''}`} style={{ animationDelay: `${index * 70}ms` }}>
     <div className="card-top"><div className="card-labels"><span className={`kind-tag kind-${item.kind.toLowerCase()}`}><i />{item.kind}</span>{availabilityLabel && <span className={`availability-tag availability-${availabilityClass}`}>{availabilityLabel}</span>}{item.recordMode === 'verified' && <span className={`source-trust-tag source-trust-${item.sourceTrust ?? 'community-shared'}`}>{item.sourceTrust === 'trusted' ? 'Trusted source' : 'Source not vetted'}</span>}</div><div className="save-control">{item.recordMode === 'verified' && <span className="interest-count" title={`${interestCount} shared saves`}>{interestCount} saved</span>}<button className={`save-button ${saved ? 'saved' : ''}`} aria-label={saved ? 'Remove from saved opportunities' : 'Save opportunity'} aria-pressed={saved} onClick={() => onSave(item.id)}><Glyph>{saved ? '♥' : '♡'}</Glyph></button></div></div>
-    <button className="card-main" onClick={() => onOpen(item)}><span className="card-host">{item.host}</span><h3>{item.title}{item.adminVerified && <AdminVerifiedBadge />}</h3><p>{item.summary}</p></button>
+    <button className="card-main" onClick={() => onOpen(item)}><span className="card-source-line"><span className="card-host">{item.host}</span>{sourceLogoUrl && <img className="card-source-logo" src={sourceLogoUrl} alt="" loading="lazy" referrerPolicy="no-referrer" onError={event => { event.currentTarget.hidden = true }} />}</span><h3>{item.title}{item.adminVerified && <AdminVerifiedBadge />}</h3><p>{item.summary}</p></button>
     {reason && <div className="card-match"><Glyph>✳</Glyph>{reason}</div>}
     <div className="card-tags">{item.tags.slice(0, compact ? 4 : 3).map(tag => <span key={tag}>{tag}</span>)}</div>
     <div className="card-bottom"><div className="card-date"><span className="date-label">Mark the Date</span><b className="card-date-value">{markedDate && (item.adminVerified ? <span className="date-provenance date-provenance-confirmed" role="img" aria-label="Confirmed" title="Confirmed"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m4.5 10.2 3.4 3.4 7.6-7.6" /></svg></span> : <span className="date-provenance date-provenance-ai" role="img" aria-label="AI" title="AI suggested">AI</span>)}{formatOpportunityDate(markedDate?.value ?? 'Not available')}</b>{markedDate && <small className="card-date-kind">{markedDate.kind}</small>}</div><div className="funding-mini"><span className={`funding-dot funding-${item.funding.toLowerCase().replace(' ', '-')}`} />Funding {item.funding === 'Confirmed' ? 'confirmed' : 'not available'}</div></div>
@@ -856,6 +857,7 @@ function OpportunityDetail({ item, saved, interestCount, onSave, onShare, shareM
   ].filter(([, value]) => value && value !== 'Not available')
   const hasEligibilityOrCost = item.eligibility !== 'Not available' || item.costLabel !== 'Not available' || item.costSummary !== 'Not available'
   const hasFundingDetails = item.support !== 'Not available'
+  const sourceLogoUrl = item.sources.find(source => source.logoUrl)?.logoUrl
 
   return <div className="detail-backdrop" role="presentation" onMouseDown={event => { if (event.target === event.currentTarget) onClose() }}>
     <aside ref={dialogRef} className="detail-panel" role="dialog" tabIndex={-1} aria-modal="true" aria-labelledby="detail-title">
@@ -868,7 +870,7 @@ function OpportunityDetail({ item, saved, interestCount, onSave, onShare, shareM
         <div className="eyebrow detail-eyebrow"><span className="eyebrow-line" /> OPPORTUNITY DETAILS</div>
         <h2 id="detail-title">{item.title}{item.adminVerified && <AdminVerifiedBadge />}</h2>
         {item.recordMode === 'verified' && <p className={`source-trust-note source-trust-note-${item.sourceTrust ?? 'community-shared'}`}>{item.sourceTrust === 'trusted' ? 'The linked source is on Oppserve’s trusted-source list.' : 'This source is not on Oppserve’s trusted-source list. Check the linked announcement before acting.'}</p>}
-        <p className="detail-host">{item.host}</p>
+        <p className="detail-host"><span>{item.host}</span>{sourceLogoUrl && <img className="detail-source-logo" src={sourceLogoUrl} alt="" loading="lazy" referrerPolicy="no-referrer" onError={event => { event.currentTarget.hidden = true }} />}</p>
         <p className="detail-summary">{item.summary}</p>
         {detailFacts.length > 0 && <div className="detail-facts">
           {detailFacts.map(([label, value]) => <div key={label}><span>{label}</span><b>{(label === 'WHEN' || label === 'DEADLINE') && value.startsWith('AI proposed ') && <span className="date-provenance date-provenance-ai" role="img" aria-label="AI" title="AI suggested">AI</span>}{formatOpportunityDate(value)}</b></div>)}

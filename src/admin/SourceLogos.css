@@ -1,0 +1,22 @@
+.staff-source-registry-main>.staff-source-registry-copy{min-width:0;flex:1 1 auto}
+.staff-source-registry-main>.staff-source-logo-control{display:block;flex:0 0 auto}
+.staff-source-logo-control{position:relative}
+.staff-source-logo-slot{width:64px;height:64px;display:grid;place-items:center;align-content:center;gap:2px;padding:5px;border:1px dashed #bdcbbd;border-radius:10px;background:#f5f7f2;color:#5d7865;cursor:pointer}
+.staff-source-logo-slot:hover,.staff-source-logo-slot:focus-visible{border-color:#718c78;background:#edf3eb;outline:2px solid #718c7833;outline-offset:2px}
+.staff-source-logo-slot>span{font-size:24px;line-height:1}
+.staff-source-logo-slot>small{font:600 9px 'DM Sans',sans-serif}
+.staff-source-logo-slot img{width:100%;height:100%;object-fit:contain}
+.staff-source-logo-slot.is-broken:after{content:'Edit logo';font:600 9px 'DM Sans',sans-serif}
+.staff-source-logo-editor{position:absolute;right:0;z-index:2;width:min(340px,calc(100vw - 56px));margin-top:7px;padding:12px;border:1px solid #d2ddd1;border-radius:11px;background:#fffefa;box-shadow:0 12px 28px #26352d24}
+.staff-source-logo-editor form{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:end;gap:8px}
+.staff-source-logo-editor label{display:grid;gap:5px;color:#53675a;font:600 11px 'DM Sans',sans-serif}
+.staff-source-logo-editor input[type=url]{width:100%;min-width:0;box-sizing:border-box;padding:8px;border:1px solid #d6dfd5;border-radius:7px;background:white;color:#344b3f;font:12px 'DM Sans',sans-serif}
+.staff-source-logo-editor button,.staff-source-logo-upload{min-height:34px;padding:7px 10px;border:1px solid #cad8c9;border-radius:7px;background:#edf3eb;color:#365742;font:600 11px 'DM Sans',sans-serif;cursor:pointer}
+.staff-source-logo-upload{display:flex;align-items:center;justify-content:center;margin-top:8px}
+.staff-source-logo-upload input{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0);clip-path:inset(50%);white-space:nowrap}
+.staff-source-logo-editor .staff-source-logo-remove{margin-top:8px;background:#fffefa;color:#85584a;border-color:#e0d4ca}
+.staff-source-logo-editor>small,.staff-source-logo-editor>[role=alert]{display:block;margin-top:8px;color:#798279;font:10px/1.4 'DM Sans',sans-serif}
+.staff-source-logo-editor>[role=alert]{color:#a15142}
+.staff-source-logo-editor button:disabled,.staff-source-logo-upload:has(input:disabled){opacity:.6;cursor:wait}
+@media(max-width:680px){.staff-source-registry-main{flex-direction:row;align-items:flex-start}.staff-source-logo-slot{width:56px;height:56px}}
+@media(max-width:520px){.staff-trusted-source-group .staff-source-group-toggle{top:72px}.staff-source-logo-editor{right:-4px}}

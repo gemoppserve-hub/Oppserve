@@ -10,7 +10,7 @@ import {
   type TelegramOptInEnv,
 } from './notifications/telegram-opt-in.js'
 import { handleEditorialCandidatesRequest } from './editorial/routes.js'
-import { handleSourceRegistryRequest } from './editorial/source-registry.js'
+import { handlePublicSourceLogoRequest, handleSourceRegistryRequest } from './editorial/source-registry.js'
 import { handleSourcePolicyRequest } from './editorial/source-policy-route.js'
 import { handleManualSourceCollectionRequest } from './editorial/manual-source-collection-route.js'
 import { handleManualDiscoveryRunRequest } from './editorial/manual-discovery-run-route.js'
@@ -51,6 +51,7 @@ export default {
       }, { headers: { 'Cache-Control': 'no-store', 'Content-Type': 'application/json; charset=utf-8' } }))
     }
     if (url.pathname === '/api/catalogue') return withWorkerSecurityHeaders(await handleCatalogueRequest(request, env))
+    if (url.pathname.startsWith('/api/source-logos/')) return withWorkerSecurityHeaders(await handlePublicSourceLogoRequest(request, env.CATALOGUE_DB))
     if (url.pathname === '/api/discovery') return withWorkerSecurityHeaders(await handleDiscoveryRequest(request, env))
     if (url.pathname === '/api/interests') return withWorkerSecurityHeaders(await handleInterestRequest(request, env))
     if (url.pathname.startsWith('/api/admin/opportunities/')) return withWorkerSecurityHeaders(await handleOpportunityVerificationRequest(request, env, ctx.access))

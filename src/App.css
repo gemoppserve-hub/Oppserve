@@ -173,9 +173,12 @@
 .save-button:hover, .save-button.saved { color: #b36d5f; }
 .card-main { border: 0; background: transparent; display: block; text-align: left; padding: 12px 0 0; cursor: pointer; color: inherit; }
 .card-host { display: block; color: #94968e; font: 9px 'DM Sans',sans-serif; }
+.card-source-line{display:flex;align-items:center;justify-content:space-between;gap:10px;min-height:22px}.card-source-line .card-host{min-width:0}.card-source-logo{width:32px;height:32px;flex:0 0 32px;object-fit:contain;border-radius:6px}
 .card-main h3 { min-height: 46px; margin: 7px 0 7px; color: #263b34; font: 600 15px/1.28 'Manrope',sans-serif; letter-spacing: -.025em; }
 .card-main:hover h3 { color: #50776b; }
 .card-main p { color: #74796f; font: 9px/1.6 'DM Sans',sans-serif; }
+.detail-host{display:flex;align-items:center;gap:12px}
+.detail-source-logo{width:42px;height:42px;flex:0 0 42px;object-fit:contain;margin-left:auto;border-radius:7px}
 .card-tags { display: flex; flex-wrap: wrap; gap: 5px; margin-top: auto; padding: 12px 0 11px; }
 .card-match { display: flex; align-items: center; gap: 5px; margin-top: 11px; color: #758273; font: 8px 'DM Sans',sans-serif; }.card-match .glyph { color: #ac905c; font-size: 12px; }
 .card-tags span, .detail-tags span { color: #758072; border: 1px solid #e9e7dd; padding: 4px 6px; font: 8px 'DM Sans',sans-serif; }

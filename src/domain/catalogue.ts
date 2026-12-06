@@ -25,7 +25,7 @@ export type Opportunity = {
   support: string
   evidence: string
   source: string
-  sources: Array<{ name: string; url: string | null }>
+  sources: Array<{ name: string; url: string | null; logoUrl: string | null }>
   evidenceLinks: Array<{ fieldPath: string; authorityRole: 'primary' | 'discovery' | 'unknown'; url: string; sourceName: string }>
   sourceTrust?: 'trusted' | 'community-shared'
   recordMode: OpportunityRecord['recordMode']
@@ -89,7 +89,7 @@ export function toOpportunityView(record: OpportunityRecord, bundle: CatalogueBu
       ? 'Illustrative record only. The source references are fictional and no live page has been reviewed.'
       : `Evidence is attached to ${record.evidenceIds.length} source observation(s).`,
     source: linkedSources.join(' · ') || 'Source not assigned',
-    sources: sources.map(source => ({ name: source.name, url: source.homepageUrl })),
+    sources: sources.map(source => ({ name: source.name, url: source.homepageUrl, logoUrl: source.logoUrl ?? null })),
     evidenceLinks: record.evidenceIds.map(id => bundle.evidence.find(item => item.id === id)).filter((item): item is CatalogueBundle['evidence'][number] => Boolean(item)).map(item => ({
       fieldPath: item.fieldPath,
       authorityRole: item.authorityRole,

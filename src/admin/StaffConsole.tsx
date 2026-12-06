@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import './StaffConsole.css'
+import './SourceLogos.css'
 import SourceProfileEditor from './SourceProfileEditor.js'
 import SourcePolicyEditor from './SourcePolicyEditor.js'
 import EditorialDraftEditor from './EditorialDraftEditor.js'
@@ -260,6 +261,7 @@ type SourceRecord = {
   sourceId: string
   name: string
   homepageUrl: string | null
+  logoUrl: string | null
   sourceCategory: SourceCategory
   sourceSpecialties: FieldId[]
   sourceProfileVersion: number
@@ -367,6 +369,70 @@ async function api<T>(path: string, init?: RequestInit): Promise<T> {
     throw Object.assign(new Error(code), { status: response.status, code, details: body })
   }
   return body as T
+}
+
+function SourceLogoControl({ sourceId, sourceName, logoUrl, onSaved }: { sourceId: string; sourceName: string; logoUrl: string | null; onSaved: () => void }) {
+  const [open, setOpen] = useState(false)
+  const [url, setUrl] = useState(logoUrl?.startsWith('/api/source-logos/') ? '' : logoUrl ?? '')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+
+  useEffect(() => setUrl(logoUrl?.startsWith('/api/source-logos/') ? '' : logoUrl ?? ''), [logoUrl])
+
+  async function upload(file: File) {
+    setBusy(true)
+    setError('')
+    try {
+      const headers = new Headers()
+      if (googleStaffIdToken) headers.set('Authorization', `Bearer ${googleStaffIdToken}`)
+      const response = await fetch(`/api/editorial/sources/${sourceId}/logo`, { method: 'POST', headers, body: (() => { const data = new FormData(); data.set('file', file); return data })(), cache: 'no-store' })
+      const body = await response.json() as { error?: string }
+      if (!response.ok) throw new Error(body.error ?? 'request_failed')
+      setOpen(false)
+      onSaved()
+    } catch (cause) {
+      setError(cause instanceof Error && cause.message === 'unsupported_logo_type' ? 'Use a PNG, JPEG, or WebP logo.' : cause instanceof Error && cause.message === 'logo_too_large' ? 'Choose an image that is 64 KB or smaller.' : 'The logo could not be saved. Try again.')
+    } finally { setBusy(false) }
+  }
+
+  async function saveUrl(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    setBusy(true)
+    setError('')
+    try {
+      await api(`/api/editorial/sources/${sourceId}/logo`, { method: 'PUT', body: JSON.stringify({ logoUrl: url.trim() }) })
+      setOpen(false)
+      onSaved()
+    } catch { setError('Enter a direct HTTPS link to the logo from the source’s official site.') }
+    finally { setBusy(false) }
+  }
+
+  async function remove() {
+    setBusy(true)
+    setError('')
+    try {
+      await api(`/api/editorial/sources/${sourceId}/logo`, { method: 'DELETE' })
+      setOpen(false)
+      onSaved()
+    } catch { setError('The logo could not be removed. Try again.') }
+    finally { setBusy(false) }
+  }
+
+  return <div className="staff-source-logo-control">
+    <button className={`staff-source-logo-slot ${logoUrl ? 'has-logo' : ''}`} type="button" aria-label={`${logoUrl ? 'Change' : 'Add'} logo for ${sourceName}`} aria-expanded={open} onClick={() => { setError(''); setOpen(value => !value) }}>
+      {logoUrl ? <img src={logoUrl} alt={`${sourceName} logo`} loading="lazy" referrerPolicy="no-referrer" onError={event => { event.currentTarget.hidden = true; event.currentTarget.closest('.staff-source-logo-slot')?.classList.add('is-broken') }} /> : <><span aria-hidden="true">＋</span><small>Add logo</small></>}
+    </button>
+    {open && <div className="staff-source-logo-editor">
+      <form onSubmit={saveUrl}>
+        <label>Logo image link<input type="url" inputMode="url" placeholder="https://…" value={url} onChange={event => setUrl(event.target.value)} /></label>
+        <button type="submit" disabled={busy || !url.trim()}>{busy ? 'Saving…' : 'Save link'}</button>
+      </form>
+      <label className="staff-source-logo-upload">Upload image<input type="file" accept="image/png,image/jpeg,image/webp" disabled={busy} onChange={event => { const file = event.currentTarget.files?.[0]; if (file) void upload(file); event.currentTarget.value = '' }} /></label>
+      {logoUrl && <button type="button" className="staff-source-logo-remove" onClick={() => void remove()} disabled={busy}>Remove logo</button>}
+      <small>PNG, JPEG, or WebP · up to 64 KB</small>
+      {error && <span role="alert">{error}</span>}
+    </div>}
+  </div>
 }
 
 function describeError(error: unknown): string {
@@ -1146,7 +1212,7 @@ export default function StaffConsole() {
     ? published.filter(opportunity => [opportunity.title, opportunity.organizer, opportunity.summary].some(value => value.toLowerCase().includes(publishedQuery)))
     : published
   const renderSourceCards = (items: SourceRecord[]) => <div className="staff-source-registry-list">{items.map(source => <article key={source.sourceId}>
-    <div className="staff-source-registry-main"><div><b>{source.name}</b><small>{sourceCategoryLabels[source.sourceCategory]} · {source.sourceSpecialties.length ? source.sourceSpecialties.map(id => fields.find(field => field.id === id)?.label ?? id).join(', ') : 'No field tags'} · trust rating {source.trustRating}/5 · {source.trustState} · suggested by {source.addedBy.replace('_', ' ')} · added {when(source.createdAt)}</small></div>{source.homepageUrl && <a href={source.homepageUrl} target="_blank" rel="noopener noreferrer">Official homepage <ExternalLinkIcon /></a>}</div>
+    <div className="staff-source-registry-main"><div className="staff-source-registry-copy"><b>{source.name}</b><small>{sourceCategoryLabels[source.sourceCategory]} · {source.sourceSpecialties.length ? source.sourceSpecialties.map(id => fields.find(field => field.id === id)?.label ?? id).join(', ') : 'No field tags'} · trust rating {source.trustRating}/5 · {source.trustState} · suggested by {source.addedBy.replace('_', ' ')} · added {when(source.createdAt)}</small>{source.homepageUrl && <a href={source.homepageUrl} target="_blank" rel="noopener noreferrer">Official homepage <ExternalLinkIcon /></a>}</div>{source.trustState === 'trusted' && session && <SourceLogoControl sourceId={source.sourceId} sourceName={source.name} logoUrl={source.logoUrl} onSaved={() => void load()} />}</div>
     <div className="staff-source-registry-state"><span>{source.trustState === 'paused' ? 'Paused' : source.collectionEnabled ? 'Monitored' : 'Not monitored'}</span><span>{source.latestRunState ? `Latest run: ${source.latestRunState}` : source.lastCheckedAt ? `Last checked ${when(source.lastCheckedAt)}` : 'Not collected'}</span></div>
     {session?.role === 'administrator' && <div className="staff-source-registry-actions">
       <div className="staff-source-rating"><span>Source trust rating</span><div className="staff-source-rating-stars" role="group" aria-label={`Source trust rating for ${source.name}`}>{[1, 2, 3, 4, 5].map(rating => <button key={rating} type="button" className={rating <= source.trustRating ? 'is-filled' : undefined} aria-label={`Set trust rating to ${rating} of 5 for ${source.name}`} aria-pressed={rating === source.trustRating} onClick={() => { if (rating !== source.trustRating) void changeSourceTrustRating(source, rating) }} disabled={Boolean(busy)}>{rating <= source.trustRating ? '★' : '☆'}</button>)}</div><span className="staff-source-rating-value">{source.trustRating}/5</span></div>

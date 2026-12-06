@@ -21,6 +21,7 @@ export const sourceRecordSchema = z.object({
   id: slugSchema,
   name: z.string().trim().min(2).max(180),
   homepageUrl: httpsUrlSchema.nullable(),
+  logoUrl: z.union([httpsUrlSchema, z.string().regex(/^\/api\/source-logos\/[a-z0-9]+(?:-[a-z0-9]+)*$/)]).nullable().optional(),
   trustState: z.enum(['suggested', 'pending', 'trusted', 'paused', 'rejected', 'illustrative']),
   addedBy: z.enum(['user_suggestion', 'editor', 'discovery_job', 'fixture']),
   enabled: z.boolean(),

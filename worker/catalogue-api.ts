@@ -29,6 +29,8 @@ type SourceRow = {
   source_id: string
   name: string
   homepage_url: string | null
+  logo_url: string | null
+  has_uploaded_logo: number
   trust_state: string
   added_by: string
   enabled: number
@@ -235,6 +237,7 @@ function buildBundle(
       id: row.source_id,
       name: row.name,
       homepageUrl: row.homepage_url,
+      logoUrl: row.trust_state === 'trusted' ? row.logo_url ?? (row.has_uploaded_logo === 1 ? `/api/source-logos/${row.source_id}` : null) : null,
       trustState: row.trust_state,
       addedBy: row.added_by,
       enabled: row.enabled === 1,
@@ -252,7 +255,7 @@ async function hydrateCatalogueBundle(db: D1Database, page: OpportunityRow[]): P
   const inClause = placeholders(ids.length)
   const [sources, evidence, claims, claimEvidence, variants, variantEvidence, specialties, formats, topics] = await Promise.all([
     selectRows<SourceRow>(db,
-      `SELECT so.opportunity_id, s.source_id, s.name, s.homepage_url, s.trust_state, s.added_by, s.enabled, s.created_at, s.last_checked_at
+      `SELECT so.opportunity_id, s.source_id, s.name, s.homepage_url, s.logo_url, s.logo_data IS NOT NULL AS has_uploaded_logo, s.trust_state, s.added_by, s.enabled, s.created_at, s.last_checked_at
        FROM source_opportunities so INNER JOIN sources s ON s.source_id = so.source_id
        WHERE so.opportunity_id IN (${inClause}) AND s.trust_state IN ('trusted', 'suggested', 'pending')`, ids),
     selectRows<EvidenceRow>(db,

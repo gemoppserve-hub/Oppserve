@@ -30,6 +30,9 @@ export interface SourceRegistryEnv {
   STAFF_IDENTITY_HMAC_KEY?: string
 }
 
+const sourceLogoMaxBytes = 64 * 1024
+const sourceLogoTypes = new Set(['image/png', 'image/jpeg', 'image/webp'])
+
 function json(body: unknown, status = 200): Response {
   return Response.json(body, { status, headers: responseHeaders })
 }
@@ -86,7 +89,7 @@ export async function handleSourceRegistryRequest(
   if (request.method === 'GET' && url.pathname === '/api/editorial/sources') {
     try {
       const result = await env.CATALOGUE_DB.prepare(`
-        SELECT s.source_id, s.name, s.homepage_url, s.source_category, s.source_profile_version, s.trust_state, s.trust_rating, s.added_by, s.created_at,
+        SELECT s.source_id, s.name, s.homepage_url, s.logo_url, s.logo_data IS NOT NULL AS has_uploaded_logo, s.source_category, s.source_profile_version, s.trust_state, s.trust_rating, s.added_by, s.created_at,
           s.last_checked_at, s.enabled AS source_enabled, p.enabled AS policy_enabled, p.collection_url,
           (SELECT r.state FROM source_fetch_runs r WHERE r.source_id = s.source_id ORDER BY r.started_at DESC LIMIT 1) AS latest_run_state,
           (SELECT r.failure_code FROM source_fetch_runs r WHERE r.source_id = s.source_id ORDER BY r.started_at DESC LIMIT 1) AS latest_failure_code,
@@ -96,7 +99,7 @@ export async function handleSourceRegistryRequest(
           s.created_at DESC, s.source_id ASC
         LIMIT 100
       `).all<{
-        source_id: string; name: string; homepage_url: string | null; source_category: typeof sourceCategories[number]; source_profile_version: number; trust_state: string; added_by: string
+        source_id: string; name: string; homepage_url: string | null; logo_url: string | null; has_uploaded_logo: number; source_category: typeof sourceCategories[number]; source_profile_version: number; trust_state: string; added_by: string
         trust_rating: number; created_at: string; last_checked_at: string | null; source_enabled: number; policy_enabled: number | null; collection_url: string | null
         latest_run_state: string | null; latest_failure_code: string | null; latest_run_at: string | null
       }>()
@@ -113,6 +116,7 @@ export async function handleSourceRegistryRequest(
         sourceId: row.source_id,
         name: row.name,
         homepageUrl: row.homepage_url,
+        logoUrl: row.trust_state === 'trusted' ? row.logo_url ?? (row.has_uploaded_logo === 1 ? `/api/source-logos/${row.source_id}` : null) : null,
         sourceCategory: row.source_category,
         sourceProfileVersion: row.source_profile_version,
         sourceSpecialties: specialtiesBySource.get(row.source_id) ?? [],
@@ -129,6 +133,71 @@ export async function handleSourceRegistryRequest(
         latestFailureCode: row.latest_failure_code,
         latestRunAt: row.latest_run_at,
       })) })
+    } catch { return json({ error: 'database_error' }, 500) }
+  }
+
+  const logoMatch = url.pathname.match(/^\/api\/editorial\/sources\/([a-z0-9]+(?:-[a-z0-9]+)*)\/logo$/)
+  if (logoMatch && ['PUT', 'POST', 'DELETE'].includes(request.method)) {
+    if (!originMatches(request)) return json({ error: 'invalid_request' }, 400)
+    const sourceId = logoMatch[1]
+    const eventId = crypto.randomUUID()
+    const now = new Date().toISOString()
+    try {
+      if (request.method === 'PUT') {
+        const parsed = z.object({ logoUrl: z.string().trim().url().max(2_048) }).strict().safeParse(await readJson(request))
+        if (!parsed.success) return json({ error: 'invalid_request' }, 400)
+        const logoUrl = validHomepage(parsed.data.logoUrl)
+        if (!logoUrl) return json({ error: 'invalid_logo_url' }, 400)
+        const result = await env.CATALOGUE_DB.prepare(`
+          UPDATE sources SET logo_url = ?, logo_data = NULL, logo_media_type = NULL
+          WHERE source_id = ? AND trust_state = 'trusted'
+            AND EXISTS (SELECT 1 FROM staff_access a WHERE a.staff_principal_id = ? AND a.active = 1)
+        `).bind(logoUrl, sourceId, auth.principalId).run()
+        if (result.meta.changes !== 1) return json({ error: 'source_not_trusted' }, 409)
+        await env.CATALOGUE_DB.prepare(`
+          INSERT INTO administrative_audit (event_id, actor_staff_principal_id, action, target_type, target_id, details_json, occurred_at)
+          VALUES (?, ?, 'source_logo_updated', 'source', ?, json_object('kind', 'url'), ?)
+        `).bind(eventId, auth.principalId, sourceId, now).run()
+        return json({ ok: true, sourceId, logoUrl })
+      }
+
+      if (request.method === 'POST') {
+        const contentLength = Number(request.headers.get('content-length') ?? 0)
+        if (contentLength > sourceLogoMaxBytes + 8_192) return json({ error: 'logo_too_large' }, 413)
+        const form = await request.formData()
+        const file = form.get('file')
+        if (!(file instanceof File) || !sourceLogoTypes.has(file.type)) return json({ error: 'unsupported_logo_type' }, 415)
+        if (file.size < 12 || file.size > sourceLogoMaxBytes) return json({ error: 'logo_too_large' }, 413)
+        const buffer = await file.arrayBuffer()
+        const bytes = new Uint8Array(buffer)
+        const isPng = file.type === 'image/png' && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47 && bytes[4] === 0x0d && bytes[5] === 0x0a && bytes[6] === 0x1a && bytes[7] === 0x0a
+        const isJpeg = file.type === 'image/jpeg' && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff
+        const isWebp = file.type === 'image/webp' && String.fromCharCode(...bytes.slice(0, 4)) === 'RIFF' && String.fromCharCode(...bytes.slice(8, 12)) === 'WEBP'
+        if (!isPng && !isJpeg && !isWebp) return json({ error: 'invalid_logo_file' }, 415)
+        const result = await env.CATALOGUE_DB.prepare(`
+          UPDATE sources SET logo_url = NULL, logo_data = ?, logo_media_type = ?
+          WHERE source_id = ? AND trust_state = 'trusted'
+            AND EXISTS (SELECT 1 FROM staff_access a WHERE a.staff_principal_id = ? AND a.active = 1)
+        `).bind(buffer, file.type, sourceId, auth.principalId).run()
+        if (result.meta.changes !== 1) return json({ error: 'source_not_trusted' }, 409)
+        await env.CATALOGUE_DB.prepare(`
+          INSERT INTO administrative_audit (event_id, actor_staff_principal_id, action, target_type, target_id, details_json, occurred_at)
+          VALUES (?, ?, 'source_logo_updated', 'source', ?, json_object('kind', 'upload', 'media_type', ?), ?)
+        `).bind(eventId, auth.principalId, sourceId, file.type, now).run()
+        return json({ ok: true, sourceId, logoUrl: `/api/source-logos/${sourceId}` })
+      }
+
+      const result = await env.CATALOGUE_DB.prepare(`
+        UPDATE sources SET logo_url = NULL, logo_data = NULL, logo_media_type = NULL
+        WHERE source_id = ? AND trust_state = 'trusted'
+          AND EXISTS (SELECT 1 FROM staff_access a WHERE a.staff_principal_id = ? AND a.active = 1)
+      `).bind(sourceId, auth.principalId).run()
+      if (result.meta.changes !== 1) return json({ error: 'source_not_trusted' }, 409)
+      await env.CATALOGUE_DB.prepare(`
+        INSERT INTO administrative_audit (event_id, actor_staff_principal_id, action, target_type, target_id, details_json, occurred_at)
+        VALUES (?, ?, 'source_logo_removed', 'source', ?, json_object(), ?)
+      `).bind(eventId, auth.principalId, sourceId, now).run()
+      return json({ ok: true, sourceId, logoUrl: null })
     } catch { return json({ error: 'database_error' }, 500) }
   }
 
@@ -278,4 +347,24 @@ export async function handleSourceRegistryRequest(
   }
 
   return json({ error: request.method === 'GET' || request.method === 'POST' || request.method === 'PUT' ? 'not_found' : 'method_not_allowed' }, 404)
+}
+
+export async function handlePublicSourceLogoRequest(request: Request, db: D1Database | undefined): Promise<Response> {
+  if (request.method !== 'GET' || !db) return new Response(null, { status: db ? 405 : 503 })
+  const match = new URL(request.url).pathname.match(/^\/api\/source-logos\/([a-z0-9]+(?:-[a-z0-9]+)*)$/)
+  if (!match) return new Response(null, { status: 404 })
+  try {
+    const logo = await db.prepare(`
+      SELECT logo_data, logo_media_type FROM sources
+      WHERE source_id = ? AND trust_state = 'trusted' AND logo_data IS NOT NULL
+      LIMIT 1
+    `).bind(match[1]).first<{ logo_data: ArrayBuffer; logo_media_type: string }>()
+    if (!logo) return new Response(null, { status: 404 })
+    return new Response(logo.logo_data, { headers: {
+      'Content-Type': logo.logo_media_type,
+      'Cache-Control': 'public, max-age=3600',
+      'X-Content-Type-Options': 'nosniff',
+      'Cross-Origin-Resource-Policy': 'same-site',
+    } })
+  } catch { return new Response(null, { status: 500 }) }
 }
