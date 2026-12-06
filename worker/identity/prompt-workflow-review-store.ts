@@ -123,7 +123,7 @@ export async function savePromptWorkflowReviewItems(
 
 export async function acceptPromptWorkflowReviewItem(
   env: PromptWorkflowReviewEnv,
-  input: { itemId: string; editorId: string },
+  input: { itemId: string; editorId: string; automated?: boolean },
 ) {
   if (!env.CATALOGUE_DB) return { ok: false as const, reason: 'database_unavailable' }
   const db = env.CATALOGUE_DB
@@ -162,7 +162,7 @@ export async function acceptPromptWorkflowReviewItem(
         await db.prepare(`INSERT INTO administrative_audit (event_id, actor_staff_principal_id, action, target_type, target_id, details_json, occurred_at)
           SELECT ?, ?, 'source_suggested', 'source', ?, json_object('trust_state', 'suggested', 'reason', 'prompt_research'), ?
           WHERE EXISTS (SELECT 1 FROM sources WHERE source_id = ? AND trust_state = 'suggested')`)
-          .bind(crypto.randomUUID(), input.editorId, sourceId, now, sourceId).run()
+          .bind(crypto.randomUUID(), input.automated ? null : input.editorId, sourceId, now, sourceId).run()
       } else {
         source = await db.prepare(`SELECT source_id, trust_state, enabled FROM sources WHERE lower(homepage_url) = lower(?) LIMIT 1`)
           .bind(homepageUrl).first<{ source_id: string; trust_state: string; enabled: number }>()
@@ -194,7 +194,7 @@ export async function acceptPromptWorkflowReviewItem(
     const evidence = [leadEvidence, ...savedEvidence.filter(entry => !(entry.pageUrl === leadEvidence.pageUrl && entry.excerpt === leadEvidence.excerpt))]
 
     const draft = await createManualEditorialDraft(env, {
-      editorId: input.editorId,
+      editorId: input.automated ? 'system:prompt-workflow' : input.editorId,
       payload: {
         sourceId: source.source_id, title: item.title, organizer: item.organizer, type: item.opportunityType,
         summary: item.summary, locationMode: item.locationMode, locationLabel: item.locationLabel,
@@ -207,11 +207,11 @@ export async function acceptPromptWorkflowReviewItem(
     const finalizedAt = new Date().toISOString()
     const finalized = await db.batch([
       db.prepare(`UPDATE prompt_workflow_review_items SET status = 'accepted', opportunity_id = ?, reviewed_by = ?, reviewed_at = ?, updated_at = ?
-        WHERE item_id = ? AND status = 'accepting'`).bind(draft.opportunityId, input.editorId, finalizedAt, finalizedAt, input.itemId),
+        WHERE item_id = ? AND status = 'accepting'`).bind(draft.opportunityId, input.automated ? null : input.editorId, finalizedAt, finalizedAt, input.itemId),
       db.prepare(`INSERT INTO administrative_audit (event_id, actor_staff_principal_id, action, target_type, target_id, details_json, occurred_at)
-        SELECT ?, ?, 'prompt_workflow_item_accepted', 'opportunity', ?, json_object('review_item_id', ?, 'run_id', ?), ?
+        SELECT ?, ?, ?, 'opportunity', ?, json_object('review_item_id', ?, 'run_id', ?), ?
         WHERE EXISTS (SELECT 1 FROM prompt_workflow_review_items WHERE item_id = ? AND status = 'accepted' AND opportunity_id = ?)`)
-        .bind(crypto.randomUUID(), input.editorId, draft.opportunityId, input.itemId, row.run_id, finalizedAt, input.itemId, draft.opportunityId),
+        .bind(crypto.randomUUID(), input.automated ? null : input.editorId, input.automated ? 'prompt_workflow_item_drafted' : 'prompt_workflow_item_accepted', draft.opportunityId, input.itemId, row.run_id, finalizedAt, input.itemId, draft.opportunityId),
     ])
     if (finalized[0].meta.changes !== 1 || finalized[1].meta.changes !== 1) throw new Error('review_finalize_failed')
     return { ok: true as const, opportunityId: draft.opportunityId, alreadyAccepted: false }
@@ -220,6 +220,44 @@ export async function acceptPromptWorkflowReviewItem(
       .bind(new Date().toISOString(), input.itemId).run()
     return { ok: false as const, reason: error instanceof Error && /^[a-z_]+$/.test(error.message) ? error.message : 'database_error' }
   }
+}
+
+/** Save formatted leads and place each one directly into private Drafts. */
+export async function draftPromptWorkflowItems(
+  env: PromptWorkflowReviewEnv,
+  input: { runId: string; items: PromptWorkflowReviewItemInput[] },
+) {
+  const saved = await savePromptWorkflowReviewItems(env, input)
+  if (!saved.ok) return saved
+  const drafts: Array<{ itemId: string; title: string; sourceUrl: string; opportunityId: string }> = []
+  const failed: Array<{ itemId: string; title: string; reason: string }> = []
+  const toDraft = [...saved.created, ...saved.alreadyPresent]
+  for (const item of toDraft) {
+    const result = await acceptPromptWorkflowReviewItem(env, { itemId: item.itemId, editorId: 'system:prompt-workflow', automated: true })
+    if (!result.ok || !result.opportunityId) {
+      failed.push({ itemId: item.itemId, title: item.title, reason: result.ok ? 'draft_not_created' : result.reason })
+      continue
+    }
+    drafts.push({ itemId: item.itemId, title: item.title, sourceUrl: item.sourceUrl, opportunityId: result.opportunityId })
+  }
+  return { ok: true as const, drafts, rejected: saved.rejected, failed }
+}
+
+/** Move legacy waiting items into private Drafts during the review-queue retirement. */
+export async function draftPendingPromptWorkflowItems(env: PromptWorkflowReviewEnv) {
+  if (!env.CATALOGUE_DB) return { ok: false as const, reason: 'database_unavailable' }
+  try {
+    const rows = await env.CATALOGUE_DB.prepare(`SELECT item_id, title, source_url FROM prompt_workflow_review_items
+      WHERE status = 'needs_review' ORDER BY created_at, item_id LIMIT 100`).all<{ item_id: string; title: string; source_url: string }>()
+    const drafts: Array<{ itemId: string; title: string; sourceUrl: string; opportunityId: string }> = []
+    const failed: Array<{ itemId: string; title: string; reason: string }> = []
+    for (const row of rows.results ?? []) {
+      const result = await acceptPromptWorkflowReviewItem(env, { itemId: row.item_id, editorId: 'system:prompt-workflow', automated: true })
+      if (!result.ok || !result.opportunityId) failed.push({ itemId: row.item_id, title: row.title, reason: result.ok ? 'draft_not_created' : result.reason })
+      else drafts.push({ itemId: row.item_id, title: row.title, sourceUrl: row.source_url, opportunityId: result.opportunityId })
+    }
+    return { ok: true as const, drafts, failed }
+  } catch { return { ok: false as const, reason: 'database_error' } }
 }
 
 export async function dismissPromptWorkflowReviewItem(

@@ -302,7 +302,8 @@ export async function createManualEditorialDraft(
 ): Promise<ManualDraftCreationResult> {
   if (!env.CATALOGUE_DB) return { ok: false, reason: 'database_unavailable' }
   const parsed = manualDraftSchema.safeParse(input.payload)
-  if (!parsed.success || !/^[\w:-]{1,128}$/.test(input.editorId)) return { ok: false, reason: 'invalid_record' }
+  const automatedWorkflow = input.editorId === 'system:prompt-workflow'
+  if (!parsed.success || (!automatedWorkflow && !/^[\w:-]{1,128}$/.test(input.editorId))) return { ok: false, reason: 'invalid_record' }
 
   try {
     const db = env.CATALOGUE_DB
@@ -330,7 +331,7 @@ export async function createManualEditorialDraft(
     const eventId = crypto.randomUUID()
     const now = nowSeconds()
     const summary = parsed.data.summary ?? 'Draft summary requires editorial completion. Verify the opportunity details against the cited source before publication.'
-    const staffGuard = `EXISTS (SELECT 1 FROM staff_access a WHERE a.staff_principal_id = ? AND a.active = 1 AND a.role IN ('editor', 'administrator'))`
+    const staffGuard = `(? = 'system:prompt-workflow' OR EXISTS (SELECT 1 FROM staff_access a WHERE a.staff_principal_id = ? AND a.active = 1 AND a.role IN ('editor', 'administrator')))`
     const opportunityGuard = `EXISTS (SELECT 1 FROM opportunities WHERE opportunity_id = ? AND editorial_state = 'draft' AND record_mode = 'illustrative')`
     const sourceGuard = `EXISTS (SELECT 1 FROM sources WHERE source_id = ? AND trust_state IN ('trusted', 'suggested', 'pending'))`
     const evidenceMethod = parsed.data.evidence?.length ? 'ai' : 'editor'
@@ -349,16 +350,16 @@ export async function createManualEditorialDraft(
       ) SELECT ?, ?, ?, ?, ?, ?, ?, ?, 'draft', 'illustrative', 0, ?, ?, NULL, NULL
         WHERE ${sourceGuard} AND ${staffGuard}`)
         .bind(opportunityId, parsed.data.title, parsed.data.organizer ?? source.name, parsed.data.type ?? 'other', summary,
-          parsed.data.locationMode ?? 'unknown', parsed.data.locationLabel ?? 'Needs editor review', parsed.data.openState ?? 'unknown', now, now, source.id, input.editorId),
+          parsed.data.locationMode ?? 'unknown', parsed.data.locationLabel ?? 'Needs editor review', parsed.data.openState ?? 'unknown', now, now, source.id, input.editorId, input.editorId),
       db.prepare(`INSERT INTO source_opportunities (source_id, opportunity_id)
         SELECT ?, ? WHERE ${opportunityGuard} AND ${sourceGuard} AND ${staffGuard}`)
-        .bind(source.id, opportunityId, opportunityId, source.id, input.editorId),
+        .bind(source.id, opportunityId, opportunityId, source.id, input.editorId, input.editorId),
       ...preparedEvidence.map(item => db.prepare(`INSERT INTO evidence_observations (
         evidence_id, opportunity_id, source_id, field_path, authority_role, page_url, excerpt, observed_at,
         extraction_method, confidence, review_state
       ) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'unreviewed'
         WHERE ${opportunityGuard} AND ${sourceGuard} AND ${staffGuard}`)
-        .bind(item.id, opportunityId, source.id, item.fieldPath, item.authorityRole, item.pageUrl, item.excerpt, now, evidenceMethod, item.confidence, opportunityId, source.id, input.editorId)),
+        .bind(item.id, opportunityId, source.id, item.fieldPath, item.authorityRole, item.pageUrl, item.excerpt, now, evidenceMethod, item.confidence, opportunityId, source.id, input.editorId, input.editorId)),
       ...(['event_date', 'deadline'] as const).map((kind, index) => {
         const date = index === 0 ? parsed.data.eventDate : parsed.data.deadline
         const state = date ? 'estimated' : 'unclear'
@@ -367,33 +368,33 @@ export async function createManualEditorialDraft(
         return db.prepare(`INSERT INTO opportunity_claims (
           claim_id, opportunity_id, claim_kind, state, display_label, summary, starts_on
         ) SELECT ?, ?, ?, ?, ?, ?, ? WHERE ${opportunityGuard} AND ${staffGuard}`)
-          .bind(`${claimPrefix}-${kind}`, opportunityId, kind, state, label, claimSummary, date ?? null, opportunityId, input.editorId)
+          .bind(`${claimPrefix}-${kind}`, opportunityId, kind, state, label, claimSummary, date ?? null, opportunityId, input.editorId, input.editorId)
       }),
       ...([
         ['eligibility', 'not_stated'], ['fee', 'unclear'], ['funding', 'unclear'],
       ] as const).map(([kind, state]) => db.prepare(`INSERT INTO opportunity_claims (
         claim_id, opportunity_id, claim_kind, state, display_label, summary
       ) SELECT ?, ?, ?, ?, 'Needs editor review', 'Not reviewed yet.' WHERE ${opportunityGuard} AND ${staffGuard}`)
-        .bind(`${claimPrefix}-${kind}`, opportunityId, kind, state, opportunityId, input.editorId)),
+        .bind(`${claimPrefix}-${kind}`, opportunityId, kind, state, opportunityId, input.editorId, input.editorId)),
       ...claimEvidenceRows.map(([claimId, evidenceOpportunityId, evidenceId]) => db.prepare(`INSERT OR IGNORE INTO claim_evidence (claim_id, opportunity_id, evidence_id)
         SELECT claim_id, ?, ? FROM opportunity_claims WHERE claim_id = ? AND opportunity_id = ? AND ${opportunityGuard} AND ${staffGuard}`)
-        .bind(evidenceOpportunityId, evidenceId, claimId, evidenceOpportunityId, opportunityId, input.editorId)),
+        .bind(evidenceOpportunityId, evidenceId, claimId, evidenceOpportunityId, opportunityId, input.editorId, input.editorId)),
       ...(parsed.data.fields ?? []).map(fieldId => {
         const field = fields.find(item => item.id === fieldId)!
         return db.prepare(`INSERT INTO specialties (specialty_id, label, active) VALUES (?, ?, 1)
           ON CONFLICT(specialty_id) DO UPDATE SET label = excluded.label, active = excluded.active`).bind(field.id, field.label)
       }),
       ...(parsed.data.fields ?? []).map(fieldId => db.prepare(`INSERT INTO opportunity_specialties (opportunity_id, specialty_id)
-        SELECT ?, ? WHERE ${opportunityGuard} AND ${staffGuard}`).bind(opportunityId, fieldId, opportunityId, input.editorId)),
+        SELECT ?, ? WHERE ${opportunityGuard} AND ${staffGuard}`).bind(opportunityId, fieldId, opportunityId, input.editorId, input.editorId)),
       ...(parsed.data.formats ?? []).map(formatId => db.prepare(`INSERT INTO opportunity_formats (opportunity_id, format_id)
-        SELECT ?, ? WHERE ${opportunityGuard} AND ${staffGuard}`).bind(opportunityId, formatId, opportunityId, input.editorId)),
+        SELECT ?, ? WHERE ${opportunityGuard} AND ${staffGuard}`).bind(opportunityId, formatId, opportunityId, input.editorId, input.editorId)),
       ...(parsed.data.topics ?? []).map(topic => db.prepare(`INSERT INTO opportunity_topics (opportunity_id, topic)
-        SELECT ?, ? WHERE ${opportunityGuard} AND ${staffGuard}`).bind(opportunityId, topic, opportunityId, input.editorId)),
+        SELECT ?, ? WHERE ${opportunityGuard} AND ${staffGuard}`).bind(opportunityId, topic, opportunityId, input.editorId, input.editorId)),
       db.prepare(`INSERT INTO administrative_audit (
         event_id, actor_staff_principal_id, action, target_type, target_id, details_json, occurred_at
       ) SELECT ?, ?, 'manual_opportunity_draft_created', 'opportunity', ?, json_object('source_id', ?), ?
         WHERE ${opportunityGuard} AND ${staffGuard}`)
-        .bind(eventId, input.editorId, opportunityId, source.id, now, opportunityId, input.editorId),
+        .bind(eventId, automatedWorkflow ? null : input.editorId, opportunityId, source.id, now, opportunityId, input.editorId, input.editorId),
     ]
     const results = await db.batch(statements)
     if (results[0].meta.changes !== 1) return { ok: false, reason: 'source_not_trusted' }

@@ -2,7 +2,7 @@ import { z } from 'zod'
 import { configuredStaffIdentityVerifier, type AccessIdentityContext } from './cloudflare-access.js'
 import { authorizeStaffRequest } from './staff-access.js'
 import { applyResearchFollowUpUpdates } from '../editorial/opportunity-draft-store.js'
-import { acceptPromptWorkflowReviewItem, dismissPromptWorkflowReviewItem, listPromptWorkflowReviewItems, savePromptWorkflowReviewItems } from './prompt-workflow-review-store.js'
+import { acceptPromptWorkflowReviewItem, dismissPromptWorkflowReviewItem, draftPendingPromptWorkflowItems, draftPromptWorkflowItems, listPromptWorkflowReviewItems } from './prompt-workflow-review-store.js'
 import { fields, opportunityTypes, participationFormats } from '../../src/domain/taxonomy.js'
 
 export interface AdminResearchWorkflowEnv {
@@ -112,6 +112,13 @@ export async function handleAdminResearchWorkflowRequest(
   if (url.pathname === `${basePath}/review-items` && method === 'GET') {
     const result = await listPromptWorkflowReviewItems(env)
     return result.ok ? json({ items: result.items }) : json({ error: result.reason }, result.reason === 'database_unavailable' ? 503 : 500)
+  }
+
+  if (url.pathname === `${basePath}/review-items/draft-pending` && method === 'POST') {
+    const payload = await readJson(request, 1_024)
+    if (payload !== null && (typeof payload !== 'object' || Array.isArray(payload) || Object.keys(payload).length !== 0)) return json({ error: 'invalid_request' }, 400)
+    const result = await draftPendingPromptWorkflowItems(env)
+    return result.ok ? json(result) : json({ error: result.reason }, result.reason === 'database_unavailable' ? 503 : 500)
   }
 
   const reviewDecisionMatch = url.pathname.match(/^\/api\/admin\/research-workflow\/review-items\/(workflow-review-[a-f0-9-]{36})\/(accept|dismiss)$/i)
@@ -242,6 +249,12 @@ export async function handleAdminResearchWorkflowRequest(
     }
     const approvedKeys = new Set(approved.map(item => JSON.stringify([item.title, item.sourceUrl])))
     if (output.some(item => !approvedKeys.has(JSON.stringify([item.title, item.sourceUrl])))) return json({ error: 'unapproved_item_in_enrichment' }, 400)
+    // The accepted lead's exact source URL is already attached to its private draft and
+    // was checked when the lead entered the review queue. Groq's browser-search chat
+    // response can return source references inline without a structured annotations
+    // array, so allow same-page follow-up evidence while still requiring provider
+    // citations for every newly introduced URL.
+    for (const item of approved) citedUrls.add(item.sourceUrl)
     if (stage.provider_id !== 'manual' && output.some(item => item.updates.some(update => !citedUrls.has(update.evidenceUrl)))) return json({ error: 'enrichment_evidence_not_cited' }, 422)
     const updates = output.flatMap(item => item.updates.map(update => ({ ...item, ...update })))
     if (updates.some(update => {
@@ -347,9 +360,9 @@ export async function handleAdminResearchWorkflowRequest(
         return json({ error: 'source_evidence_required' }, 400)
       }
     }
-    const queued = await savePromptWorkflowReviewItems(env, { runId, items: parsed.data.items })
-    await recordReviewQueueError(env, runId, queued.ok ? null : queued.reason)
-    return queued.ok ? json(queued) : json({ error: queued.reason }, queued.reason === 'database_unavailable' ? 503 : queued.reason === 'review_item_storage_rejected' ? 422 : 500)
+    const drafted = await draftPromptWorkflowItems(env, { runId, items: parsed.data.items })
+    await recordReviewQueueError(env, runId, drafted.ok ? drafted.failed.length ? 'draft_creation_incomplete' : null : drafted.reason)
+    return drafted.ok ? json(drafted) : json({ error: drafted.reason }, drafted.reason === 'database_unavailable' ? 503 : drafted.reason === 'review_item_storage_rejected' ? 422 : 500)
 
 
   }

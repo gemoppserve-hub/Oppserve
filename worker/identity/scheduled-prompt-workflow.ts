@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import { fields, opportunityTypes, participationFormats } from '../../src/domain/taxonomy.js'
 import { researchWorkflowPrompt } from '../../src/domain/research-workflow-prompts.js'
-import { savePromptWorkflowReviewItems } from './prompt-workflow-review-store.js'
+import { draftPromptWorkflowItems } from './prompt-workflow-review-store.js'
 
 type ScheduledStage = 'discover' | 'qualify' | 'classify' | 'format'
 type WorkflowEnv = {
@@ -159,7 +159,7 @@ async function saveStage(db: D1Database, runId: string, stage: ScheduledStage, p
       Number(result.webSearchRequested), result.response, JSON.stringify(result.citations), result.usage ? JSON.stringify(result.usage) : null, completedAt).run()
 }
 
-async function queueFormattedReviewItems(env: WorkflowEnv, runId: string, response: string): Promise<void> {
+async function createFormattedDrafts(env: WorkflowEnv, runId: string, response: string): Promise<void> {
   const cleaned = response.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '')
   let raw: unknown
   try { raw = JSON.parse(cleaned) } catch { throw new Error('invalid_review_items_output') }
@@ -175,8 +175,12 @@ async function queueFormattedReviewItems(env: WorkflowEnv, runId: string, respon
     if (item.leadStatus && item.openState !== (item.leadStatus === 'open_now' ? 'open' : 'unknown')) throw new Error('invalid_review_items_output')
     if (!item.evidence.some(entry => entry.url === item.sourceUrl && entry.quote.trim() === item.excerpt)) throw new Error('invalid_review_items_output')
   }
-  const result = await savePromptWorkflowReviewItems(env, { runId, items: parsed.data })
+  const result = await draftPromptWorkflowItems(env, { runId, items: parsed.data })
   if (!result.ok) throw new Error(result.reason)
+  if (result.failed.length) {
+    const retryable = result.failed.some(item => ['acceptance_in_progress', 'database_error', 'database_unavailable'].includes(item.reason))
+    throw new Error(retryable ? 'draft_creation_incomplete' : 'draft_creation_rejected')
+  }
 }
 
 export async function createScheduledPromptWorkflowRun(env: WorkflowEnv): Promise<void> {
@@ -214,7 +218,7 @@ export async function advanceScheduledPromptWorkflow(env: WorkflowEnv): Promise<
     const formattedResponse = savedByStage.get('format')
     if (formattedResponse) {
       savedFormatResponse = formattedResponse
-      await queueFormattedReviewItems(env, runId, formattedResponse)
+      await createFormattedDrafts(env, runId, formattedResponse)
     }
     const nextStage = stageOrder.find(stage => !savedByStage.has(stage))
     if (!nextStage) {
@@ -233,7 +237,7 @@ export async function advanceScheduledPromptWorkflow(env: WorkflowEnv): Promise<
     await saveStage(db, runId, nextStage, prompt, result)
     if (nextStage === 'format') {
       savedFormatResponse = result.response
-      await queueFormattedReviewItems(env, runId, result.response)
+      await createFormattedDrafts(env, runId, result.response)
     }
     const nextSaved = new Set([...savedByStage.keys(), nextStage])
     const complete = stageOrder.every(stage => nextSaved.has(stage))
@@ -241,7 +245,7 @@ export async function advanceScheduledPromptWorkflow(env: WorkflowEnv): Promise<
       .bind(complete ? 'complete' : 'queued', new Date().toISOString(), runId).run()
   } catch (error) {
     const code = error instanceof Error && /^[a-z0-9_]{1,64}$/.test(error.message) ? error.message : 'scheduled_stage_failed'
-    const retrySavedHandoff = Boolean(savedFormatResponse) && ['database_error', 'database_unavailable'].includes(code)
+    const retrySavedHandoff = Boolean(savedFormatResponse) && ['database_error', 'database_unavailable', 'draft_creation_incomplete'].includes(code)
     await db.prepare('UPDATE prompt_workflow_runs SET workflow_status = ?, lease_until = NULL, last_error_code = ?, updated_at = ? WHERE run_id = ?')
       .bind(retrySavedHandoff ? 'queued' : 'failed', code, new Date().toISOString(), runId).run()
   }

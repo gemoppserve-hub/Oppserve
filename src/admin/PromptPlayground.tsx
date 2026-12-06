@@ -23,8 +23,7 @@ const stages: Stage[] = [
   { id: 'discover', title: '1. Find leads', description: 'Search current and upcoming opportunities. Trusted sources guide the search but never limit it.', searches: true },
   { id: 'qualify', title: '2. Verify opportunities', description: 'Separate open now, opening later, and status unconfirmed. Remove only expired, closed, completed, or unverifiable leads.', searches: true },
   { id: 'classify', title: '3. Classify', description: 'Classify retained leads from evidence and preserve their application status.', searches: false },
-  { id: 'format', title: '4. Prepare for review', description: 'Keep status clear in each item so a potential lead is never presented as open. Nothing is published automatically.', searches: false },
-  { id: 'enrich', title: '5. Investigate approved items', description: 'Search accepted leads for missing details and add only evidence-backed findings.', searches: true },
+  { id: 'format', title: '4. Create private drafts', description: 'Prepare each retained lead as a private draft. Nothing is published automatically.', searches: false },
 ]
 const stageOrder = stages.map(stage => stage.id)
 
@@ -198,7 +197,6 @@ export default function PromptPlayground({ apiCall }: { apiCall: ApiCall }) {
   const [manualSourceLabel, setManualSourceLabel] = useState(savedSession?.manualSourceLabel ?? '')
   const [copyStatus, setCopyStatus] = useState('')
   const [enrichmentStatus, setEnrichmentStatus] = useState('')
-  const [approvalSaving, setApprovalSaving] = useState(false)
   const [approvalPersisted, setApprovalPersisted] = useState(false)
   const [busy, setBusy] = useState(false)
   const [autoRunning, setAutoRunning] = useState(false)
@@ -264,10 +262,8 @@ export default function PromptPlayground({ apiCall }: { apiCall: ApiCall }) {
   const priorStage: Partial<Record<StageId, StageId>> = { qualify: 'discover', classify: 'qualify', format: 'classify' }
   const needed = priorStage[activeStage]
   const priorReady = !needed || Boolean(results[needed])
-  const formattedItems = parseReviewItems(results.format?.response)
   const selectedApprovedItems = parseApprovedItems(approvedItems)
-  const acceptedReviewItems = reviewItems.filter(item => item.status === 'accepted')
-  const enrichmentReady = activeStage !== 'enrich' || selectedApprovedItems.length > 0 && approvalPersisted && !approvalSaving
+  const enrichmentReady = activeStage !== 'enrich' || selectedApprovedItems.length > 0 && approvalPersisted
   const activeResult = results[activeStage]
   const activeResultProviderLabel = activeResult?.provider === 'manual' ? 'Entered manually' : activeResult?.provider === 'groq' ? 'Completed by Groq' : activeResult?.provider === 'gemini' ? 'Completed by Gemini' : 'Completed by OpenRouter'
   const activeResultModelLabel = activeResult?.servedModel ?? (activeResult?.provider === 'manual' ? 'External AI' : 'model not reported')
@@ -345,33 +341,6 @@ export default function PromptPlayground({ apiCall }: { apiCall: ApiCall }) {
     } finally { setBusy(false) }
   }
 
-  async function persistApprovedSelection(items: ReviewItem[], selectedRunId = runId, asOf = runAsOfDate) {
-    setApprovalPersisted(false)
-    const acceptedItems = items.filter(item => acceptedReviewItems.some(accepted => accepted.status === 'accepted' && accepted.title === item.title && accepted.sourceUrl === item.sourceUrl))
-    if (acceptedItems.length !== items.length) {
-      setError('Only items accepted in Editorial review can be selected for Stage 5.')
-      return false
-    }
-    const compact = compactApprovedItems(acceptedItems)
-    const serialized = JSON.stringify(compact, null, 2)
-    const enrichmentPrompt = initialPrompt('enrich', '', serialized, asOf)
-    setApprovedItems(serialized)
-    setPrompts(current => ({ ...current, enrich: enrichmentPrompt }))
-    setError('')
-    if (!selectedRunId) return false
-    setApprovalSaving(true)
-    try {
-      await apiCall(`/api/admin/research-workflow/runs/${selectedRunId}/approved-items`, {
-        method: 'POST', body: JSON.stringify({ items: compact.map(item => ({ title: item.title, sourceUrl: item.sourceUrl })) }),
-      })
-      setApprovalPersisted(true)
-      return true
-    } catch {
-      setError('Oppserve could not save the follow-up selection. Keep this run open and try selecting the item again.')
-      return false
-    } finally { setApprovalSaving(false) }
-  }
-
   async function applySavedEnrichment(selectedRunId: string, approvals = selectedApprovedItems) {
     setEnrichmentStatus('')
     try {
@@ -405,15 +374,18 @@ export default function PromptPlayground({ apiCall }: { apiCall: ApiCall }) {
     let reviewItems: SavedReviewItem[] | undefined
     for (let attempt = 0; attempt < 3; attempt += 1) {
       try {
-        const result = await apiCall<{ reviewItems?: SavedReviewItem[] }>(
+        const result = await apiCall<{ drafts?: Array<{ itemId: string; title: string; sourceUrl: string; opportunityId: string }>; failed?: Array<{ itemId: string; title: string; reason: string }>; rejected?: Array<{ title: string; reason: string }> }>(
           `/api/admin/research-workflow/runs/${selectedRunId}/review-items`,
           { method: 'POST', body: JSON.stringify({ items }) },
         )
-        if (result.reviewItems) reviewItems = result.reviewItems
-        else {
-          const run = await apiCall<{ reviewItems: SavedReviewItem[] }>(`/api/admin/research-workflow/runs/${selectedRunId}`)
-          reviewItems = run.reviewItems
-        }
+        reviewItems = (result.drafts ?? []).map(item => ({ ...item, status: 'drafted' }))
+        const messages = [
+          result.failed?.length ? `${result.failed.length} lead${result.failed.length === 1 ? '' : 's'} could not be added to Drafts (${result.failed.map(item => item.reason).join(', ')}).` : '',
+          result.rejected?.length ? `${result.rejected.length} lead${result.rejected.length === 1 ? '' : 's'} already exist and were not duplicated (${result.rejected.map(item => item.reason).join(', ')}).` : '',
+        ].filter(Boolean)
+        setEnrichmentStatus(messages.length
+          ? `${result.drafts?.length ?? 0} private draft${result.drafts?.length === 1 ? '' : 's'} created. ${messages.join(' ')}`
+          : `${result.drafts?.length ?? 0} private draft${result.drafts?.length === 1 ? '' : 's'} created. Open Drafts to investigate missing details with AI or publish when ready.`)
         break
       } catch (reason) {
         const status = typeof reason === 'object' && reason !== null && 'status' in reason ? Number(reason.status) : 0
@@ -644,28 +616,16 @@ export default function PromptPlayground({ apiCall }: { apiCall: ApiCall }) {
       <pre>{results[activeStage]?.response}</pre>
       {activeResult?.provider === 'manual' && <p className="staff-prompt-no-citations">This response was pasted manually. Any citations in its text have not been separated or independently checked by Oppserve.</p>}
       {activeStage === 'format' && <div className="staff-workflow-review-items">
-      <div><h4>Editorial review status</h4><p>Stage 4 saves candidate leads as <code>needs_review</code>; it does not accept them. Stage 5 choices stay disabled until staff accepts a lead in Review queue. After acceptance, refresh this status and the lead becomes selectable.</p><a href="#staff-review">Open Review queue</a></div>
-        {reviewItems.length === 0 && <p>No review items are saved for this run yet. Temporary save failures are retried automatically; a validation problem is reported above.</p>}
-        {reviewItems.map(reviewItem => {
-          const item = formattedItems.find(candidate => candidate.title === reviewItem.title && candidate.sourceUrl === reviewItem.sourceUrl)
-          const accepted = reviewItem.status === 'accepted'
-          const selected = selectedApprovedItems.some(saved => saved.title === reviewItem.title && saved.sourceUrl === reviewItem.sourceUrl)
-          return <label key={reviewItem.itemId}>
-            <input type="checkbox" checked={selected} disabled={!accepted || busy || approvalSaving || !item} onChange={() => {
-              if (!item) return
-              const next = selected ? selectedApprovedItems.filter(saved => saved.title !== item.title || saved.sourceUrl !== item.sourceUrl) : [...selectedApprovedItems, item]
-              void persistApprovedSelection(next)
-            }} />
-            <span><strong>{reviewItem.title}</strong><small>{reviewItem.sourceUrl} · {reviewItem.status}{reviewItem.opportunityId ? ` · draft ${reviewItem.opportunityId.slice(0, 8)}` : ''}</small></span>
-          </label>
-        })}
+        <div><h4>Private drafts</h4><p>Every prepared lead is sent directly to Drafts. Open a card there to use its focused “Fill with AI” search for missing information. Drafts stay private until staff publishes them.</p><a href="#staff-drafts">Open Drafts</a></div>
+        {reviewItems.length === 0 && <p>No drafts have been created from this stage yet. Save the stage again to retry any incomplete handoff.</p>}
+        {reviewItems.map(item => <div key={item.itemId}><strong>{item.title}</strong><small>{item.sourceUrl} · private draft</small></div>)}
+        {enrichmentStatus && <p role="status">{enrichmentStatus}</p>}
       </div>}
       {results[activeStage]?.webSearchRequested && results[activeStage]?.citations.length === 0 && <p className="staff-prompt-no-citations">No structured source citations were returned with this response. Treat its claims as unverified.</p>}
       {!!results[activeStage]?.citations.length && <div className="staff-prompt-citations"><h4>Sources returned by the provider</h4>
         <ol>{results[activeStage]?.citations.map(citation => <li key={citation.url}><a href={citation.url} target="_blank" rel="noreferrer">{citation.title || citation.url}</a>{citation.excerpt && <p>{citation.excerpt}</p>}</li>)}</ol>
       </div>}
-      {activeStage === 'format' && <p className="staff-prompt-playground-cost-note">These are prepared review items, not drafts. Staff acceptance in Editorial review is required before Stage 5 can investigate them.</p>}
-      {activeStage === 'enrich' && <div className="staff-workflow-submit-review"><button type="button" onClick={() => runId && void applySavedEnrichment(runId)} disabled={busy || !runId || !results.enrich || !enrichmentReady}>{busy ? 'Applying…' : 'Apply saved follow-up updates again'}</button>{enrichmentStatus && <p role="status">{enrichmentStatus} <a href="#staff-drafts">Open Drafts</a></p>}</div>}
+      {activeStage === 'format' && <p className="staff-prompt-playground-cost-note">The AI research action is available inside each draft, where its search can focus on one opportunity and its missing details.</p>}
     </div>}
   </section>
 }

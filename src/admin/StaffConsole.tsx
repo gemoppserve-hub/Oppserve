@@ -3,7 +3,6 @@ import './StaffConsole.css'
 import SourceProfileEditor from './SourceProfileEditor.js'
 import SourcePolicyEditor from './SourcePolicyEditor.js'
 import EditorialDraftEditor from './EditorialDraftEditor.js'
-import PromptWorkflowReviewQueue from './PromptWorkflowReviewQueue.js'
 import PromptPlayground from './PromptPlayground.js'
 import { fields, type FieldId } from '../domain/taxonomy.js'
 import { sourceCategories, sourceCategoryLabels, type SourceCategory } from '../domain/source.js'
@@ -482,12 +481,17 @@ export default function StaffConsole() {
       const identity = await api<StaffSession>('/api/editorial/session')
       if (!identity.staffPrincipalId || (identity.role !== 'editor' && identity.role !== 'administrator')) throw new Error('invalid_staff_session')
       setSession(identity)
+      let legacyWorkflowError = ''
+      try {
+        const migrated = await api<{ failed: Array<{ title: string; reason: string }> }>('/api/admin/research-workflow/review-items/draft-pending', { method: 'POST', body: '{}' })
+        if (migrated.failed.length) legacyWorkflowError = `${migrated.failed.length} earlier research lead${migrated.failed.length === 1 ? '' : 's'} could not yet be moved to Drafts.`
+      } catch { legacyWorkflowError = 'Earlier research leads could not be moved to Drafts. Refresh to retry.' }
       await refreshCandidateQueue()
       try {
         const draftQueue = await api<{ items: EditorialDraft[] }>('/api/editorial/drafts')
         if (!Array.isArray(draftQueue.items)) throw new Error('invalid_editorial_drafts')
         setDrafts(draftQueue.items)
-        setDraftsError('')
+        setDraftsError(legacyWorkflowError)
       } catch (reason) {
         setDrafts([])
         setDraftsError(describeError(reason))
@@ -1193,7 +1197,6 @@ export default function StaffConsole() {
         {activeSection === 'staff-review' && <section id="staff-review" className="staff-section" aria-labelledby="review-title">
           <div className="staff-section-head"><div><div className="staff-eyebrow">RESEARCH LEADS</div><h2 id="review-title" tabIndex={-1}>Research leads</h2></div><span className="staff-count">{loading ? 'Loading…' : `${candidates.length}${nextCursor ? '+' : ''} shown`}</span></div>
           <p className="staff-section-intro">Explore discovered leads here. Prepared opportunities move to Review &amp; publish for one final staff decision.</p>
-          <PromptWorkflowReviewQueue apiCall={api} onOpenDraft={(opportunityId, message) => { navigateToSection('staff-drafts'); setActiveDraftId(opportunityId); if (message) setNotice(message) }} />
           <div className="staff-url-batch-actions"><span>{selectedGeminiCandidates.length} of 10 selected</span><button type="button" className="staff-secondary-action" onClick={() => void extractSelectedUrlsWithGemini()} disabled={Boolean(busy) || selectedGeminiCandidates.length === 0}>{busy === 'gemini-url-batch' ? 'Reading approved URLs…' : 'Review selected URLs with AI'}</button><button type="button" className="staff-text-action" onClick={() => setSelectedGeminiCandidates([])} disabled={Boolean(busy) || !selectedGeminiCandidates.length}>Clear selection</button></div>
           {renderGeminiBatch()}
           {olderCandidateCount > 0 && <button className="staff-load-more" type="button" onClick={() => void toggleOlderCandidates()} disabled={Boolean(busy)}>{showOlderCandidates ? 'Hide older announcements' : `Show ${olderCandidateCount} older announcements`}</button>}
