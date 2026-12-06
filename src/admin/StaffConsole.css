@@ -766,6 +766,8 @@
 .staff-console .staff-draft-publish-quick{border:1px solid #365643;background:#365643;color:#fff}
 .staff-console .staff-draft-publish-quick:hover:not(:disabled){border-color:#294b38;background:#294b38}
 .staff-console .staff-draft-publish-quick:disabled{opacity:.58;cursor:wait}
+.staff-console .staff-draft-archive-button{border:1px solid #d5ddd3;background:#fffefa;color:#58665d}
+.staff-console .staff-draft-archive-button:hover:not(:disabled){border-color:#a9b7a8;background:#f7f8f4}
 .staff-console .staff-draft-edit-toggle{display:inline-flex;align-items:center;justify-content:center;gap:7px;border:1px solid #cbd9ca;background:#fffefa;color:#355442;text-decoration:none}
 .staff-console .staff-draft-card-actions .staff-draft-edit-toggle{margin-top:0}
 .staff-console .staff-draft-edit-toggle:hover{border-color:#91aa92;background:#f8faf6}

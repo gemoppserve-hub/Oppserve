@@ -63,7 +63,7 @@ export type PublishedOpportunitySummary = {
   title: string
   organizer: string
   summary: string
-  publishedAt: string
+  publishedAt: string | null
   updatedAt: string
   adminVerified: boolean
   adminVerifiedAt: string | null
@@ -890,11 +890,11 @@ export async function listArchivedOpportunities(env: OpportunityDraftEnv, limit 
     const result = await env.CATALOGUE_DB.prepare(`
       SELECT opportunity_id, title, organizer, summary, published_at, updated_at
       FROM opportunities
-      WHERE editorial_state = 'archived' AND record_mode = 'illustrative' AND published_at IS NOT NULL
+      WHERE editorial_state = 'archived' AND record_mode = 'illustrative'
       ORDER BY updated_at DESC, opportunity_id ASC
       LIMIT ?
     `).bind(Math.max(1, Math.min(100, Math.trunc(limit)))).all<{
-      opportunity_id: string; title: string; organizer: string; summary: string; published_at: string; updated_at: string
+      opportunity_id: string; title: string; organizer: string; summary: string; published_at: string | null; updated_at: string
     }>()
     return { ok: true, items: (result.results ?? []).map(row => ({
       opportunityId: row.opportunity_id,
@@ -906,6 +906,38 @@ export async function listArchivedOpportunities(env: OpportunityDraftEnv, limit 
       adminVerified: false,
       adminVerifiedAt: null,
     })) }
+  } catch { return { ok: false, reason: 'database_error' } }
+}
+
+/** Moves a private draft out of the active editing list while retaining it in the staff archive. */
+export async function archiveEditorialDraft(
+  env: OpportunityDraftEnv,
+  input: { opportunityId: string; editorId: string; expectedUpdatedAt: string },
+): Promise<DraftStoreResult<{ opportunityId: string; archivedAt: string }>> {
+  if (!env.CATALOGUE_DB) return { ok: false, reason: 'database_unavailable' }
+  if (!/^opp-[a-f0-9]{32}$/.test(input.opportunityId) || !/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(input.editorId) ||
+    !opportunityRecordSchema.shape.updatedAt.safeParse(input.expectedUpdatedAt).success) return { ok: false, reason: 'invalid_record' }
+  const archivedAt = nextTimestampAfter(input.expectedUpdatedAt)
+  try {
+    const results = await env.CATALOGUE_DB.batch([
+      env.CATALOGUE_DB.prepare(`UPDATE opportunities
+        SET editorial_state = 'archived', featured = 0, checked_at = NULL, updated_at = ?
+        WHERE opportunity_id = ? AND editorial_state IN ('draft', 'in_review') AND record_mode = 'illustrative' AND updated_at = ?
+          AND EXISTS (SELECT 1 FROM staff_access a WHERE a.staff_principal_id = ? AND a.active = 1 AND a.role IN ('editor', 'administrator'))`)
+        .bind(archivedAt, input.opportunityId, input.expectedUpdatedAt, input.editorId),
+      env.CATALOGUE_DB.prepare(`INSERT INTO administrative_audit (event_id, actor_staff_principal_id, action, target_type, target_id, details_json, occurred_at)
+        SELECT ?, ?, 'opportunity_archived', 'opportunity', ?, json_object('archive_kind', 'private_draft'), ?
+        FROM opportunities WHERE opportunity_id = ? AND editorial_state = 'archived' AND published_at IS NULL AND updated_at = ?`)
+        .bind(crypto.randomUUID(), input.editorId, input.opportunityId, archivedAt, input.opportunityId, archivedAt),
+    ])
+    if (results[0].meta.changes !== 1) {
+      const existing = await env.CATALOGUE_DB.prepare(`SELECT editorial_state FROM opportunities WHERE opportunity_id = ? LIMIT 1`)
+        .bind(input.opportunityId).first<{ editorial_state: string }>()
+      if (!existing || !['draft', 'in_review'].includes(existing.editorial_state)) return { ok: false, reason: 'not_found' }
+      return { ok: false, reason: 'stale_draft' }
+    }
+    if (results[1].meta.changes !== 1) return { ok: false, reason: 'database_error' }
+    return { ok: true, value: { opportunityId: input.opportunityId, archivedAt } }
   } catch { return { ok: false, reason: 'database_error' } }
 }
 
@@ -953,16 +985,16 @@ export async function reopenArchivedOpportunity(
   try {
     const results = await env.CATALOGUE_DB.batch([
       env.CATALOGUE_DB.prepare(`UPDATE opportunities
-        SET editorial_state = 'in_review', record_mode = 'illustrative', featured = 0, checked_at = NULL, updated_at = ?
-        WHERE opportunity_id = ? AND editorial_state = 'archived' AND record_mode = 'illustrative' AND published_at IS NOT NULL AND updated_at = ?
+        SET editorial_state = CASE WHEN published_at IS NULL THEN 'draft' ELSE 'in_review' END, record_mode = 'illustrative', featured = 0, checked_at = NULL, updated_at = ?
+        WHERE opportunity_id = ? AND editorial_state = 'archived' AND record_mode = 'illustrative' AND updated_at = ?
           AND EXISTS (SELECT 1 FROM staff_access a WHERE a.staff_principal_id = ? AND a.active = 1 AND a.role IN ('editor', 'administrator'))`)
         .bind(reopenedAt, input.opportunityId, input.expectedUpdatedAt, input.editorId),
       env.CATALOGUE_DB.prepare(`UPDATE evidence_observations SET review_state = 'unreviewed' WHERE opportunity_id = ?
-        AND EXISTS (SELECT 1 FROM opportunities WHERE opportunity_id = ? AND editorial_state = 'in_review' AND updated_at = ?)`)
+        AND EXISTS (SELECT 1 FROM opportunities WHERE opportunity_id = ? AND editorial_state IN ('draft', 'in_review') AND updated_at = ?)`)
         .bind(input.opportunityId, input.opportunityId, reopenedAt),
       env.CATALOGUE_DB.prepare(`INSERT INTO administrative_audit (event_id, actor_staff_principal_id, action, target_type, target_id, details_json, occurred_at)
-        SELECT ?, ?, 'opportunity_reopened_for_review', 'opportunity', ?, json_object('previous_published_at', published_at), ?
-        FROM opportunities WHERE opportunity_id = ? AND editorial_state = 'in_review' AND updated_at = ?`)
+        SELECT ?, ?, CASE WHEN published_at IS NULL THEN 'opportunity_reopened_as_draft' ELSE 'opportunity_reopened_for_review' END, 'opportunity', ?, json_object('previous_published_at', published_at), ?
+        FROM opportunities WHERE opportunity_id = ? AND editorial_state IN ('draft', 'in_review') AND updated_at = ?`)
         .bind(crypto.randomUUID(), input.editorId, input.opportunityId, reopenedAt, input.opportunityId, reopenedAt),
     ])
     if (results[0].meta.changes !== 1) {

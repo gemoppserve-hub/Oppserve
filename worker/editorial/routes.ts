@@ -1,7 +1,7 @@
 import { configuredStaffIdentityVerifier, type AccessIdentityContext } from '../identity/cloudflare-access.js'
 import { authorizeStaffRequest } from '../identity/staff-access.js'
 import { listEditorialDrafts, listSourceCandidatesForReview, promoteSourceCandidateToDraft, reviewSourceCandidate } from './candidate-review-store.js'
-import { archivePublishedOpportunity, createManualEditorialDraft, getEditorialDraft, linkTrustedSourceToEditorialDraft, listArchivedOpportunities, listPublishedOpportunities, publishEditorialDraft, reopenArchivedOpportunity, saveEditorialDraft, unlinkSourceFromEditorialDraft } from './opportunity-draft-store.js'
+import { archiveEditorialDraft, archivePublishedOpportunity, createManualEditorialDraft, getEditorialDraft, linkTrustedSourceToEditorialDraft, listArchivedOpportunities, listPublishedOpportunities, publishEditorialDraft, reopenArchivedOpportunity, saveEditorialDraft, unlinkSourceFromEditorialDraft } from './opportunity-draft-store.js'
 import type { Ai } from '@cloudflare/workers-types'
 import { WorkersAiExtractionAdapter, type WorkersAiExtractionCandidate } from '../ingestion/workers-ai-adapter.js'
 import { runReviewExtraction } from '../ingestion/run-extraction.js'
@@ -261,6 +261,21 @@ export async function handleEditorialCandidatesRequest(
     if (typeof body !== 'object' || body === null || Array.isArray(body) || typeof (body as Record<string, unknown>).expectedUpdatedAt !== 'string' || Object.keys(body).some(key => key !== 'expectedUpdatedAt')) return json({ error: 'invalid_request' }, 400)
     const result = await publishEditorialDraft(env, { opportunityId: publishMatch[1], editorId: auth.principalId, expectedUpdatedAt: (body as { expectedUpdatedAt: string }).expectedUpdatedAt })
     if (!result.ok) return json({ error: result.reason, details: result.details }, result.reason === 'invalid_record' ? 422 : result.reason === 'not_found' ? 404 : result.reason === 'database_unavailable' ? 503 : result.reason === 'stale_draft' ? 409 : 500)
+    return json(result.value)
+  }
+
+  const archiveDraftMatch = url.pathname.match(/^\/api\/editorial\/drafts\/(opp-[a-f0-9]{32})\/archive$/)
+  if (archiveDraftMatch && request.method === 'POST') {
+    if (request.headers.get('origin') !== url.origin) return json({ error: 'invalid_request' }, 400)
+    const body = await readEditorialBody(request)
+    if (!body || typeof body !== 'object' || Array.isArray(body) || typeof (body as Record<string, unknown>).expectedUpdatedAt !== 'string' ||
+      Object.keys(body).length !== 1 || Object.keys(body)[0] !== 'expectedUpdatedAt') return json({ error: 'invalid_request' }, 400)
+    const result = await archiveEditorialDraft(env, {
+      opportunityId: archiveDraftMatch[1],
+      editorId: auth.principalId,
+      expectedUpdatedAt: (body as { expectedUpdatedAt: string }).expectedUpdatedAt,
+    })
+    if (!result.ok) return json({ error: result.reason }, result.reason === 'invalid_record' ? 400 : result.reason === 'not_found' ? 404 : result.reason === 'database_unavailable' ? 503 : result.reason === 'stale_draft' ? 409 : 500)
     return json(result.value)
   }
 

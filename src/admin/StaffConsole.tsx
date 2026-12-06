@@ -255,6 +255,7 @@ type PublishedOpportunity = {
   adminVerified: boolean
   adminVerifiedAt: string | null
 }
+type ArchivedOpportunity = Omit<PublishedOpportunity, 'publishedAt'> & { publishedAt: string | null }
 type SourceTrustState = 'suggested' | 'pending' | 'trusted' | 'paused' | 'rejected'
 type SourceRecord = {
   sourceId: string
@@ -421,7 +422,7 @@ export default function StaffConsole() {
   const [drafts, setDrafts] = useState<EditorialDraft[]>([])
   const [published, setPublished] = useState<PublishedOpportunity[]>([])
   const [publishedError, setPublishedError] = useState('')
-  const [archived, setArchived] = useState<PublishedOpportunity[]>([])
+  const [archived, setArchived] = useState<ArchivedOpportunity[]>([])
   const [archivedError, setArchivedError] = useState('')
   const [activeDraftId, setActiveDraftId] = useState('')
   const [activePublishedId, setActivePublishedId] = useState('')
@@ -506,7 +507,7 @@ export default function StaffConsole() {
         setPublishedError(describeError(reason))
       }
       try {
-        const archiveQueue = await api<{ items: PublishedOpportunity[] }>('/api/editorial/archived')
+        const archiveQueue = await api<{ items: ArchivedOpportunity[] }>('/api/editorial/archived')
         if (!Array.isArray(archiveQueue.items)) throw new Error('invalid_archived_catalogue')
         setArchived(archiveQueue.items)
         setArchivedError('')
@@ -672,7 +673,7 @@ export default function StaffConsole() {
     finally { setBusy('') }
   }
 
-  async function reopenOpportunity(opportunity: PublishedOpportunity) {
+  async function reopenOpportunity(opportunity: ArchivedOpportunity) {
     const confirmed = window.confirm(`Reopen “${opportunity.title}” for editorial review? It will remain private. Previous evidence approvals will be reset, and publication will require the usual source and evidence checks again.`)
     if (!confirmed) return
     setBusy(`reopen:${opportunity.opportunityId}`)
@@ -1009,6 +1010,30 @@ export default function StaffConsole() {
     }
   }
 
+  async function archiveDraftFromCard(draft: EditorialDraft) {
+    setBusy(`archive-draft:${draft.opportunityId}`)
+    setDraftPublishError(null)
+    try {
+      const current = await api<{ updatedAt: string }>(`/api/editorial/drafts/${draft.opportunityId}`)
+      await api(`/api/editorial/drafts/${draft.opportunityId}/archive`, {
+        method: 'POST',
+        body: JSON.stringify({ expectedUpdatedAt: current.updatedAt }),
+      })
+      await load()
+      setNotice(`${draft.title} was moved to the private archive. You can restore it from Archived.`)
+    } catch (reason) {
+      const code = reason instanceof Error ? reason.message : ''
+      const message = code === 'stale_draft'
+        ? 'This draft changed while the list was open. Refresh the list and try again.'
+        : code === 'not_found'
+          ? 'This draft is no longer available. Refresh the list.'
+          : describeError(reason)
+      setDraftPublishError({ opportunityId: draft.opportunityId, message })
+    } finally {
+      setBusy('')
+    }
+  }
+
   async function changeSourceTrust(source: SourceRecord, trustState: SourceTrustState) {
     setBusy(`source:${source.sourceId}`)
     setSourceError('')
@@ -1253,6 +1278,7 @@ export default function StaffConsole() {
                   <div className="staff-draft-card-actions">
                     <button type="button" className="staff-draft-publish-quick" onClick={() => void publishDraftFromCard(draft)} disabled={Boolean(busy)}>{busy === `publish-draft:${draft.opportunityId}` ? 'Publishing…' : 'Publish publicly'}</button>
                     <button type="button" className="staff-draft-edit-toggle" aria-expanded="false" aria-controls={`draft-editor-${draft.opportunityId}`} onClick={() => { setDraftPublishError(null); setDraftSuggestions(null); setActiveDraftId(draft.opportunityId) }}><span className="staff-draft-edit-label">Edit</span><span className="staff-draft-edit-arrow" aria-hidden="true">→</span></button>
+                    <button type="button" className="staff-draft-archive-button" onClick={() => void archiveDraftFromCard(draft)} disabled={Boolean(busy)}>{busy === `archive-draft:${draft.opportunityId}` ? 'Archiving…' : 'Archive draft'}</button>
                   </div>
                 </div>
                 {draftPublishError?.opportunityId === draft.opportunityId && <div className="staff-inline-error" role="alert">{draftPublishError.message}</div>}
@@ -1311,7 +1337,7 @@ export default function StaffConsole() {
           <p className="staff-section-intro">Archived records stay private. Reopening returns them to drafts and clears prior evidence approvals.</p>
           {archivedError && <div className="staff-inline-error" role="status">{archivedError}</div>}
           {archived.length ? <div className="staff-published-list">{archived.map(opportunity => <article key={opportunity.opportunityId}>
-            <div className="staff-draft-title"><div><span className="staff-tag">ARCHIVED · PRIVATE</span><h3>{opportunity.title}</h3></div><time>Previously published {when(opportunity.publishedAt)}</time></div>
+            <div className="staff-draft-title"><div><span className="staff-tag">ARCHIVED · PRIVATE</span><h3>{opportunity.title}</h3></div><time>{opportunity.publishedAt ? `Previously published ${when(opportunity.publishedAt)}` : `Draft archived ${when(opportunity.updatedAt)}`}</time></div>
             <div className="staff-source-name">{opportunity.organizer}</div>
             <p>{opportunity.summary}</p>
             <div className="staff-published-actions"><small>Last changed {when(opportunity.updatedAt)}</small><button type="button" onClick={() => void reopenOpportunity(opportunity)} disabled={Boolean(busy)}>{busy === `reopen:${opportunity.opportunityId}` ? 'Reopening…' : 'Reopen for review'}</button></div>
