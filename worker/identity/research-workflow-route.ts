@@ -274,8 +274,9 @@ export async function handleAdminResearchWorkflowRequest(
           field: z.string().trim().min(1).max(80),
           quote: z.string().trim().min(1).max(2_000),
           url: z.string().url().max(2_048),
+          authorityRole: z.enum(['primary', 'discovery', 'unknown']).optional(),
         }).strict()).max(20).optional(),
-        sourceAuthority: z.enum(['official', 'aggregator']).optional(),
+        sourceAuthority: z.enum(['official', 'aggregator', 'unknown']).optional(),
         reviewReason: z.string().trim().min(1).max(1_200).optional(),
       }).strict()).min(1).max(30),
     }).strict().safeParse(payload)

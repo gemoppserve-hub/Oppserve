@@ -167,7 +167,17 @@ async function loadDraftBundle(db: D1Database, opportunityId: string): Promise<{
   const variantsByClaim = new Map<string, VariantRow[]>()
   for (const variant of variantRows) variantsByClaim.set(variant.claim_id, [...(variantsByClaim.get(variant.claim_id) ?? []), variant])
   const claim = (kind: ClaimRow['claim_kind']) => claimRows.find(item => item.claim_kind === kind)
-  const refs = (item: ClaimRow | undefined) => item ? claimEvidence.get(item.claim_id) ?? [] : []
+  const evidenceFieldsByClaim: Record<ClaimRow['claim_kind'], string[]> = {
+    event_date: ['eventDate', 'event_date'], deadline: ['deadline'], eligibility: ['eligibility'],
+    fee: ['fee'], funding: ['funding'],
+  }
+  const refs = (item: ClaimRow | undefined) => {
+    if (!item) return []
+    const linked = claimEvidence.get(item.claim_id) ?? []
+    if (linked.length) return linked
+    const matchingFields = evidenceFieldsByClaim[item.claim_kind]
+    return evidenceRows.filter(evidence => matchingFields.includes(evidence.field_path)).map(evidence => evidence.evidence_id)
+  }
   const competitors = (item: ClaimRow | undefined) => item ? (variantsByClaim.get(item.claim_id) ?? []).map(variant => ({
     displayLabel: variant.display_label,
     evidenceIds: variantEvidence.get(variant.variant_id) ?? [],
@@ -324,6 +334,14 @@ export async function createManualEditorialDraft(
     const opportunityGuard = `EXISTS (SELECT 1 FROM opportunities WHERE opportunity_id = ? AND editorial_state = 'draft' AND record_mode = 'illustrative')`
     const sourceGuard = `EXISTS (SELECT 1 FROM sources WHERE source_id = ? AND trust_state IN ('trusted', 'suggested', 'pending'))`
     const evidenceMethod = parsed.data.evidence?.length ? 'ai' : 'editor'
+    const claimKindByFieldPath: Record<string, string> = {
+      eventDate: 'event_date', event_date: 'event_date', deadline: 'deadline',
+      eligibility: 'eligibility', fee: 'fee', funding: 'funding',
+    }
+    const claimEvidenceRows = preparedEvidence.flatMap(item => {
+      const claimKind = claimKindByFieldPath[item.fieldPath]
+      return claimKind ? [[`${claimPrefix}-${claimKind}`, opportunityId, item.id]] : []
+    })
     const statements: D1PreparedStatement[] = [
       db.prepare(`INSERT INTO opportunities (
         opportunity_id, title, organizer, opportunity_type, summary, location_mode, location_label,
@@ -340,7 +358,7 @@ export async function createManualEditorialDraft(
         extraction_method, confidence, review_state
       ) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'unreviewed'
         WHERE ${opportunityGuard} AND ${sourceGuard} AND ${staffGuard}`)
-        .bind(item.id, opportunityId, source.id, item.fieldPath, 'unknown', item.pageUrl, item.excerpt, now, evidenceMethod, item.confidence, opportunityId, source.id, input.editorId)),
+        .bind(item.id, opportunityId, source.id, item.fieldPath, item.authorityRole, item.pageUrl, item.excerpt, now, evidenceMethod, item.confidence, opportunityId, source.id, input.editorId)),
       ...(['event_date', 'deadline'] as const).map((kind, index) => {
         const date = index === 0 ? parsed.data.eventDate : parsed.data.deadline
         const state = date ? 'estimated' : 'unclear'
@@ -357,6 +375,9 @@ export async function createManualEditorialDraft(
         claim_id, opportunity_id, claim_kind, state, display_label, summary
       ) SELECT ?, ?, ?, ?, 'Needs editor review', 'Not reviewed yet.' WHERE ${opportunityGuard} AND ${staffGuard}`)
         .bind(`${claimPrefix}-${kind}`, opportunityId, kind, state, opportunityId, input.editorId)),
+      ...claimEvidenceRows.map(([claimId, evidenceOpportunityId, evidenceId]) => db.prepare(`INSERT OR IGNORE INTO claim_evidence (claim_id, opportunity_id, evidence_id)
+        SELECT claim_id, ?, ? FROM opportunity_claims WHERE claim_id = ? AND opportunity_id = ? AND ${opportunityGuard} AND ${staffGuard}`)
+        .bind(evidenceOpportunityId, evidenceId, claimId, evidenceOpportunityId, opportunityId, input.editorId)),
       ...(parsed.data.fields ?? []).map(fieldId => {
         const field = fields.find(item => item.id === fieldId)!
         return db.prepare(`INSERT INTO specialties (specialty_id, label, active) VALUES (?, ?, 1)

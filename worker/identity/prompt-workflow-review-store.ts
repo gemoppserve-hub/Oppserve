@@ -19,8 +19,8 @@ export type PromptWorkflowReviewItemInput = {
   formats?: string[]
   sourceUrl: string
   excerpt: string
-  evidence?: Array<{ field: string; quote: string; url: string }>
-  sourceAuthority?: 'official' | 'aggregator'
+  evidence?: Array<{ field: string; quote: string; url: string; authorityRole?: 'primary' | 'discovery' | 'unknown' }>
+  sourceAuthority?: 'official' | 'aggregator' | 'unknown'
   reviewReason?: string
 }
 
@@ -171,16 +171,17 @@ export async function acceptPromptWorkflowReviewItem(
       applicationStatus: 'other', openStatus: 'other', submissionRoute: 'other',
       participationFormat: 'format', participation_format: 'format', opportunityType: 'format', location: 'location', summary: 'other',
     }
+    const sourceAuthorityRole = item.sourceAuthority === 'official' ? 'primary' : item.sourceAuthority === 'aggregator' ? 'discovery' : 'unknown'
     const savedEvidence = (item.evidence ?? [])
       .filter(entry => typeof entry.quote === 'string' && entry.quote.trim() && entry.quote.length <= 2_000 && typeof entry.url === 'string' && evidenceFieldPath[entry.field])
       .map(entry => ({
         id: `evidence-${crypto.randomUUID().replaceAll('-', '')}`, sourceId: source!.source_id,
-        fieldPath: evidenceFieldPath[entry.field], authorityRole: 'unknown' as const,
+        fieldPath: evidenceFieldPath[entry.field], authorityRole: entry.authorityRole ?? (entry.url === item.sourceUrl ? sourceAuthorityRole : 'unknown'),
         pageUrl: entry.url, excerpt: entry.quote.trim(), confidence: 0.7,
       }))
     const leadEvidence = {
       id: `evidence-${crypto.randomUUID().replaceAll('-', '')}`, sourceId: source.source_id,
-      fieldPath: 'title' as const, authorityRole: 'unknown' as const,
+      fieldPath: 'title' as const, authorityRole: sourceAuthorityRole,
       pageUrl: item.sourceUrl, excerpt: item.excerpt.slice(0, 2_000), confidence: 0.7,
     }
     const evidence = [leadEvidence, ...savedEvidence.filter(entry => !(entry.pageUrl === leadEvidence.pageUrl && entry.excerpt === leadEvidence.excerpt))]
