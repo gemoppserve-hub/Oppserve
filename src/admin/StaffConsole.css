@@ -742,3 +742,15 @@
 .staff-console .staff-draft-card.is-editing .draft-editor-head{top:0;margin:0;padding:12px 2px;background:#f4f7f3;border-bottom:1px solid #cbd9ca}
 .staff-console .staff-draft-card.is-editing .draft-editor-head h2{font-size:clamp(22px,2.5vw,28px)}
 @media(max-width:700px){.staff-console .staff-draft-list article.staff-draft-card.is-editing{padding:15px}.staff-console .staff-draft-card.is-editing>.draft-editor{padding-top:16px}}
+
+.staff-console .staff-draft-card.is-editing .draft-editor-head{position:static;top:auto;margin:0;padding:10px 2px 8px;border:0;background:transparent}
+.staff-console .draft-editor-toolbar{position:sticky;top:72px;z-index:9;display:flex;align-items:center;justify-content:flex-end;gap:6px;margin:0 -2px;padding:8px 10px;border:1px solid #d5dfd3;border-radius:12px;background:#f4f7f3f2;box-shadow:0 4px 12px #26352d0c}
+.staff-console .draft-editor-toolbar button{min-height:36px;display:inline-flex;align-items:center;justify-content:center;gap:6px;padding:6px 10px;border:1px solid #c8d5c7;border-radius:9px;background:#fffefa;color:#355442;font-size:12px;font-weight:700;white-space:nowrap}
+.staff-console .draft-editor-toolbar button:hover{border-color:#91aa92;background:#f8faf6}
+.staff-console .draft-editor-toolbar svg{width:16px;height:16px;flex:0 0 16px}
+.staff-console .draft-editor-toolbar .draft-toolbar-publish{border-color:#365643;background:#365643;color:#fff}
+.staff-console .draft-editor-toolbar .draft-toolbar-publish:hover{border-color:#294b38;background:#294b38}
+.staff-console .draft-editor-toolbar .draft-toolbar-collapse{width:36px;padding:0;font-size:22px;line-height:1}
+.staff-console .draft-editor-footer-note{margin:18px 0 0;color:#758078;font-size:12px;line-height:1.5}
+@media(max-width:700px){.staff-console .draft-editor-toolbar{top:66px;justify-content:flex-start;gap:5px;padding:7px}.staff-console .draft-editor-toolbar button{min-width:36px;padding:6px 8px}.staff-console .draft-editor-toolbar .draft-toolbar-collapse{margin-left:auto}}
+@media(max-width:420px){.staff-console .draft-editor-toolbar button:not(.draft-toolbar-collapse){width:38px;padding:6px}.staff-console .draft-editor-toolbar button span{display:none}}

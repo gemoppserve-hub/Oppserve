@@ -23,6 +23,15 @@ const dateStates = ['confirmed', 'estimated', 'unclear', 'conflicting', 'not_ann
 
 type ApiCall = <T>(path: string, init?: RequestInit) => Promise<T>
 
+function ToolbarIcon({ kind }: { kind: 'fill' | 'save' | 'publish' }) {
+  const paths = {
+    fill: <><path d="m10 2 1.4 4.6L16 8l-4.6 1.4L10 14l-1.4-4.6L4 8l4.6-1.4L10 2Z"/><path d="m16.5 12 .8 2.7L20 15.5l-2.7.8-.8 2.7-.8-2.7-2.7-.8 2.7-.8.8-2.7Z"/></>,
+    save: <><path d="M4 3h13l3 3v14H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1Z"/><path d="M7 3v6h9V3M7 20v-7h10v7"/></>,
+    publish: <><path d="M12 15V3m0 0L7 8m5-5 5 5"/><path d="M4 13v6h16v-6"/></>,
+  }
+  return <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">{paths[kind]}</svg>
+}
+
 function editorialErrorMessage(reason: unknown): string | null {
   if (typeof reason !== 'object' || reason === null || !('details' in reason)) return null
   const body = (reason as { details?: unknown }).details
@@ -327,7 +336,15 @@ export default function EditorialDraftEditor({ opportunityId, suggestions, avail
    }
 
   return <section id={`draft-editor-${opportunityId}`} className="draft-editor" aria-labelledby="draft-editor-title">
-     <header className="draft-editor-head"><div><span className="staff-eyebrow">{draft.editorialState === 'published' ? 'PUBLIC · PUBLISHED' : `PRIVATE · ${draft.editorialState === 'in_review' ? 'IN REVIEW' : 'DRAFT'}`}</span><h2 id="draft-editor-title">Edit opportunity</h2><p>AI checks saved evidence first, then searches for missing support. Evidence stays available for optional spot-checks.</p></div><div className="draft-editor-head-actions"><button type="button" className="draft-ai-fill-button" disabled={busy} onClick={() => void fillSupportedDetails()}>{busy ? 'Searching and filling…' : 'Find and fill missing details'}</button><button type="button" className="draft-editor-close" onClick={onClose}>Collapse editor</button></div></header>
+     <header className="draft-editor-head"><div><span className="staff-eyebrow">{draft.editorialState === 'published' ? 'PUBLIC · PUBLISHED' : `PRIVATE · ${draft.editorialState === 'in_review' ? 'IN REVIEW' : 'DRAFT'}`}</span><h2 id="draft-editor-title">Edit opportunity</h2><p>AI checks saved evidence first, then searches for missing support. Evidence stays available for optional spot-checks.</p></div></header>
+    <div className="draft-editor-toolbar" role="toolbar" aria-label="Opportunity actions">
+      <button type="button" className="draft-toolbar-button draft-toolbar-fill" aria-label="Find and fill missing details" title="Find and fill missing details" disabled={busy} onClick={() => void fillSupportedDetails()}><ToolbarIcon kind="fill"/><span>{busy ? 'Working…' : 'Fill'}</span></button>
+      {draft.editorialState === 'published' ? <button type="button" className="draft-toolbar-button" aria-label="Save public card changes" title="Save public card changes" disabled={busy} onClick={() => void save('published')}><ToolbarIcon kind="save"/><span>Save</span></button> : <>
+        <button type="button" className="draft-toolbar-button" aria-label="Save private draft" title="Save private draft" disabled={busy} onClick={() => void save('draft')}><ToolbarIcon kind="save"/><span>Save</span></button>
+        <button type="button" className="draft-toolbar-button draft-toolbar-publish" aria-label="Publish publicly" title="Publish publicly" disabled={busy} onClick={() => void publish()}><ToolbarIcon kind="publish"/><span>{busy ? 'Publishing…' : 'Publish'}</span></button>
+      </>}
+      <button type="button" className="draft-toolbar-collapse" aria-label="Collapse editor" title="Collapse editor" onClick={onClose}><span aria-hidden="true">⌃</span></button>
+    </div>
     <section className="draft-publication-checklist" aria-labelledby="draft-publication-checklist-title">
       <div><span className="staff-eyebrow">BEFORE PUBLISHING</span><h3 id="draft-publication-checklist-title">Publication checklist</h3><p>Source quotes stay available for optional spot-checks. Missing detail quotes do not block publication.</p></div>
       <ul>{publicationChecklist.map(item => <li key={item.label} className={item.complete ? 'complete' : 'incomplete'}><span aria-hidden="true">{item.complete ? '✓' : '○'}</span>{item.label}</li>)}</ul>
@@ -368,6 +385,6 @@ export default function EditorialDraftEditor({ opportunityId, suggestions, avail
        <section><div className="draft-editor-section-head"><div><p>Short excerpts and exact page URLs are retained for edge cases. AI evidence remains distinct from staff verification.</p></div><button type="button" onClick={addEvidence}>Add evidence</button></div>{data.evidence.map(item => <article className="draft-evidence-card" key={item.id}><div className="draft-form-grid"><label>Source<select value={item.sourceId} onChange={event => updateEvidence(item.id, { sourceId: event.target.value })}>{draft.sources.map(source => <option key={source.id} value={source.id}>{source.name}</option>)}</select></label><label>Supports<select value={item.fieldPath} onChange={event => updateEvidence(item.id, { fieldPath: event.target.value })}>{evidencePaths.map(path => <option key={path}>{path}</option>)}</select></label><label>Evidence role<select value={item.authorityRole} onChange={event => updateEvidence(item.id, { authorityRole: event.target.value as Evidence['authorityRole'] })}><option value="unknown">Not assessed</option><option value="primary">Original organizer, publisher or funder</option><option value="discovery">Aggregator, newsletter or secondary reference</option></select></label><label className="draft-form-wide">Evidence page URL<input type="url" value={item.pageUrl} onChange={event => updateEvidence(item.id, { pageUrl: event.target.value })} /></label><label className="draft-form-wide">Short excerpt<textarea rows={2} maxLength={2000} value={item.excerpt} onChange={event => updateEvidence(item.id, { excerpt: event.target.value })} /></label></div>{data.evidence.length > 1 && <button type="button" className="draft-remove-evidence" onClick={() => { update('evidence', data.evidence.filter(value => value.id !== item.id)); for (const key of ['eventDate', 'deadline', 'eligibility', 'cost', 'funding'] as const) { const claim = data[key]; const competingClaims = 'competingClaims' in claim ? (claim.competingClaims ?? []).map(alternative => ({ ...alternative, evidenceIds: alternative.evidenceIds.filter(value => value !== item.id) })) : []; patchClaim(key, { evidenceIds: claim.evidenceIds.filter(value => value !== item.id), competingClaims }) } }}>Remove evidence</button>}</article>)}</section>
       </details>
     </div>
-     <footer className="draft-editor-actions"><span>{draft.editorialState === 'published' ? 'The card stays public while your changes are saved.' : 'Review the key details, then publish in one step. Evidence remains available for spot-checks.'}</span>{draft.editorialState === 'published' ? <button type="button" className="draft-primary-action" disabled={busy} onClick={() => void save('published')}>Save public card changes</button> : <><button type="button" disabled={busy} onClick={() => void save('draft')}>Save private draft</button><button type="button" className="draft-publish-action" disabled={busy} onClick={() => void publish()}>{busy ? 'Publishing…' : 'Publish publicly'}</button></>}</footer>
+     <p className="draft-editor-footer-note">{draft.editorialState === 'published' ? 'The card stays public while your changes are saved.' : 'Review the key details, then publish in one step. Evidence remains available for spot-checks.'}</p>
   </section>
 }
