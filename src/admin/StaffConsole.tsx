@@ -421,6 +421,7 @@ export default function StaffConsole() {
   const [candidates, setCandidates] = useState<Candidate[]>([])
   const [drafts, setDrafts] = useState<EditorialDraft[]>([])
   const [published, setPublished] = useState<PublishedOpportunity[]>([])
+  const [publishedSearch, setPublishedSearch] = useState('')
   const [publishedError, setPublishedError] = useState('')
   const [archived, setArchived] = useState<ArchivedOpportunity[]>([])
   const [archivedError, setArchivedError] = useState('')
@@ -1137,6 +1138,10 @@ export default function StaffConsole() {
   }, [openOrganizer, session?.role])
 
   const trustedManualSources = sources.filter(source => source.trustState === 'trusted' && source.sourceEnabled)
+  const publishedQuery = publishedSearch.trim().toLowerCase()
+  const filteredPublished = publishedQuery
+    ? published.filter(opportunity => [opportunity.title, opportunity.organizer, opportunity.summary].some(value => value.toLowerCase().includes(publishedQuery)))
+    : published
   const currentSectionHeading = staffSectionHeadings[session ? activeSection : 'staff-signin'] ?? staffSectionHeadings['staff-signin']
   const editorialDestinations = [
     { id: 'staff-review', label: 'Review queue' },
@@ -1328,15 +1333,15 @@ export default function StaffConsole() {
         </section>}
 
         {activeSection === 'staff-published' && <section id="staff-published" className="staff-section staff-published-section" aria-labelledby="published-title">
-          <div className="staff-section-head"><div><div className="staff-eyebrow">PUBLIC CATALOGUE</div><h2 id="published-title" tabIndex={-1}>Current public listings</h2></div><span className="staff-count">{published.length}{published.length >= 100 ? '+' : ''} shown · up to 100</span></div>
+          <div className="staff-section-head staff-published-head"><div><div className="staff-eyebrow">PUBLIC CATALOGUE</div><h2 id="published-title" tabIndex={-1}>Current public listings</h2></div><div className="staff-published-tools"><label className="staff-published-search"><Glyph>⌕</Glyph><input type="search" aria-label="Search published cards" placeholder="Search title, organizer, or details" value={publishedSearch} onChange={event => setPublishedSearch(event.target.value)} /></label><span className="staff-count">{publishedQuery ? `${filteredPublished.length} matches` : `${published.length}${published.length >= 100 ? '+' : ''} shown · up to 100`}</span></div></div>
           <p className="staff-section-intro">These listings are public. Archiving removes them from browsing while retaining the record and evidence.</p>
           {publishedError && <div className="staff-inline-error" role="status">{publishedError}</div>}
-          {published.length ? <div className="staff-published-list">{published.map(opportunity => <article key={opportunity.opportunityId}>
+          {published.length > 0 ? filteredPublished.length > 0 ? <div className="staff-published-list">{filteredPublished.map(opportunity => <article key={opportunity.opportunityId}>
             <div className="staff-draft-title"><div><span className="staff-tag">PUBLISHED · PUBLIC</span><h3>{opportunity.title}</h3></div><time>Published {when(opportunity.publishedAt)}</time></div>
             <div className="staff-source-name">{opportunity.organizer}</div>
             <p>{opportunity.summary}</p>
-             <div className="staff-published-actions"><small>{opportunity.adminVerified ? `Admin verified${opportunity.adminVerifiedAt ? ` · ${when(opportunity.adminVerifiedAt)}` : ''}` : 'Not admin verified'}</small><div className="staff-opportunity-actions"><button type="button" onClick={() => setActivePublishedId(opportunity.opportunityId)}>Edit public card</button>{session?.role === 'administrator' && <button type="button" className={opportunity.adminVerified ? 'staff-verify-button is-verified' : 'staff-verify-button'} onClick={() => void setOpportunityVerification(opportunity, !opportunity.adminVerified)} disabled={Boolean(busy)}>{busy === `verification:${opportunity.opportunityId}` ? 'Saving…' : opportunity.adminVerified ? 'Remove verification' : 'Mark admin verified'}</button>}<button type="button" onClick={() => void archiveOpportunity(opportunity)} disabled={Boolean(busy)}>{busy === `archive:${opportunity.opportunityId}` ? 'Archiving…' : 'Archive from public catalogue'}</button></div></div>
-          </article>)}</div> : !publishedError && <div className="staff-empty staff-draft-empty">No published opportunities are currently listed.</div>}
+             <div className="staff-published-actions"><small>{opportunity.adminVerified ? `Admin verified${opportunity.adminVerifiedAt ? ` · ${when(opportunity.adminVerifiedAt)}` : ''}` : 'Not admin verified'}</small><div className="staff-opportunity-actions"><button type="button" onClick={() => setActivePublishedId(opportunity.opportunityId)}>Edit public card</button>{session?.role === 'administrator' && <button type="button" className={opportunity.adminVerified ? 'staff-verify-button is-verified' : 'staff-verify-button'} onClick={() => void setOpportunityVerification(opportunity, !opportunity.adminVerified)} disabled={Boolean(busy)}>{busy === `verification:${opportunity.opportunityId}` ? 'Saving…' : opportunity.adminVerified ? 'Remove verification' : 'Mark admin verified'}</button>}<button type="button" className="staff-archive-button" onClick={() => void archiveOpportunity(opportunity)} disabled={Boolean(busy)}><Glyph>trash</Glyph>{busy === `archive:${opportunity.opportunityId}` ? 'Archiving…' : 'Archive'}</button></div></div>
+          </article>)}</div> : !publishedError && <div className="staff-empty staff-draft-empty">No published cards match “{publishedSearch.trim()}”.</div> : !publishedError && <div className="staff-empty staff-draft-empty">No published opportunities are currently listed.</div>}
            {activePublishedId && <EditorialDraftEditor opportunityId={activePublishedId} availableSources={sources.filter(source => source.trustState === 'trusted' && source.sourceEnabled).map(({ sourceId, name, homepageUrl, sourceCategory }) => ({ sourceId, name, homepageUrl, sourceCategory }))} apiCall={api} onClose={() => setActivePublishedId('')} onChanged={() => void load()} />}
         </section>}
 

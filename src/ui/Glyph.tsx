@@ -19,6 +19,7 @@ const iconPaths: Record<string, string> = {
   '⌗': 'M5 5v14M12 5v14M19 5v14M3 9h18M3 15h18',
   '◈': 'm12 3 9 9-9 9-9-9 9-9Zm0 5-4 4 4 4 4-4-4-4Z',
   '▤': 'M5 4h14v16H5zM8 8h8M8 12h8M8 16h8',
+  trash: 'M3 6h18M8 6V4h8v2m-9 0 1 14h8l1-14M10 10v6m4-6v6',
 }
 
 export function Glyph({ children, className = '' }: { children: string; className?: string }) {
