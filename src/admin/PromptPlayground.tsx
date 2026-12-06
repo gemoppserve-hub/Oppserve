@@ -122,17 +122,17 @@ function describePromptError(error: unknown): string {
       : undefined
     const issue = details?.issues?.[0]
     return issue?.path
-      ? `Stage 4 could not be added to staff review because “${issue.path}” does not match the review format (${issue.code ?? 'invalid value'}). The saved result is unchanged.`
-      : 'Stage 4 could not be added to staff review because its data does not match the review format. The saved result is unchanged.'
+      ? `Stage 4 could not be added to Drafts because “${issue.path}” does not match the review format (${issue.code ?? 'invalid value'}). The saved result is unchanged.`
+      : 'Stage 4 could not be added to Drafts because its data does not match the saved format. The saved result is unchanged.'
   }
   if (code === 'invalid_taxonomy') return 'Stage 4 used a field, interest, or participation format that Oppserve does not recognize. The saved result is unchanged.'
-  if (code === 'invalid_lead_status') return 'Stage 4 paired an application status with a conflicting public availability value. Correct the saved item and then hand it to staff review.'
-  if (code === 'source_evidence_required') return 'Stage 4 needs an exact source quote matching each item’s excerpt before it can enter staff review. The saved result is unchanged.'
+  if (code === 'invalid_lead_status') return 'Stage 4 paired an application status with a conflicting availability value. Correct the saved item and save it to Drafts again.'
+  if (code === 'source_evidence_required') return 'Stage 4 needs an exact source quote matching each item’s excerpt before it can be saved to Drafts. The saved result is unchanged.'
   if (code === 'invalid_source_url') return 'Stage 4 included a source address that cannot be used safely. The saved result is unchanged.'
-  if (code === 'item_not_in_saved_format_output') return 'A review item did not match the saved Stage 4 result. The saved result is unchanged.'
+  if (code === 'item_not_in_saved_format_output') return 'A draft item did not match the saved Stage 4 result. The saved result is unchanged.'
   if (code === 'workflow_stage_too_large') return 'This stage prompt or response is over Oppserve’s 1,000,000-character saved-text limit. Nothing was shortened; reduce the material deliberately or split it across stages before saving.'
-  if (code === 'review_item_storage_rejected') return 'The review queue rejected an item because it exceeded a saved-data rule. The full Stage 4 response remains saved, and the error will not be retried automatically until the item is corrected.'
-  if (code === 'database_unavailable' || code === 'database_error' || code === 'review_items_unavailable') return 'The review queue could not be reached after automatic retries. The Stage 4 result remains saved and Oppserve will retry the handoff when this run is opened again.'
+  if (code === 'review_item_storage_rejected') return 'Oppserve could not create one of the Drafts because it exceeded a saved-data rule. The full Stage 4 response remains saved; correct the item before saving again.'
+  if (code === 'database_unavailable' || code === 'database_error' || code === 'review_items_unavailable') return 'Drafts could not be reached after automatic retries. The Stage 4 result remains saved and Oppserve will retry the handoff when this run is opened again.'
   if (code === 'provider_request_failure' && details?.provider === 'groq') {
     const status = typeof details.httpStatus === 'number' ? `HTTP ${details.httpStatus}` : 'request error'
     const providerCode = typeof details.providerErrorCode === 'string' && /^[a-zA-Z0-9_.-]{1,80}$/.test(details.providerErrorCode) ? details.providerErrorCode : ''
@@ -453,11 +453,11 @@ export default function PromptPlayground({ apiCall }: { apiCall: ApiCall }) {
         completed = index + 1
       }
       if (stopWorkflowRef.current) setWorkflowProgress(completed ? `Stopped after stage ${completed} of 4. Completed stages are saved.` : 'Stopped before the first stage.')
-      else setWorkflowProgress('All four prompt stages are saved. Items are waiting for staff review.')
+      else setWorkflowProgress('All four prompt stages are saved. Prepared items are in Drafts.')
     } catch (reason) {
       const code = reason instanceof Error ? reason.message : ''
       setError(code === 'invalid_review_items_output'
-        ? 'Stage 4 returned invalid review-item JSON. The Stage 4 response is saved; correct it manually before continuing.'
+        ? 'Stage 4 returned invalid JSON for Drafts. The response is saved; correct it manually before continuing.'
         : code ? `${describePromptError(reason)} (${code})` : describePromptError(reason))
       setWorkflowProgress(`Stopped during stage ${runningStage} of 4. Stages saved before the failure remain saved.`)
     } finally {
@@ -481,7 +481,7 @@ export default function PromptPlayground({ apiCall }: { apiCall: ApiCall }) {
     } catch (reason) {
       const code = reason instanceof Error ? reason.message : ''
       setError(code === 'invalid_review_items_output'
-        ? 'Stage 4 must return a valid JSON array of review items. Its response is saved above; correct it manually before continuing.'
+        ? 'Stage 4 must return a valid JSON array of draft items. Its response is saved above; correct it manually before continuing.'
         : code ? `${describePromptError(reason)} (${code})` : describePromptError(reason))
     } finally { setBusy(false) }
   }
@@ -550,7 +550,7 @@ export default function PromptPlayground({ apiCall }: { apiCall: ApiCall }) {
       <div><span className="staff-eyebrow">PROMPT-LED RESEARCH</span><h3 id="prompt-playground-title">Opportunity research workflow</h3></div>
       <div className="staff-workflow-title-actions"><span>Scheduled runs use Groq · openai/gpt-oss-120b</span><button type="button" onClick={clearWorkflow} disabled={busy}>Close current run</button></div>
     </div>
-    <p className="staff-prompt-playground-intro">Run all four preparation stages with one click, or run a stage separately. Each completed stage is saved before the next begins. Stage 4 sends items to staff review; it does not create drafts or publish anything.</p>
+    <p className="staff-prompt-playground-intro">Run all four preparation stages with one click, or run a stage separately. Each completed stage is saved before the next begins. Stage 4 sends prepared items directly to Drafts; nothing is published automatically.</p>
     <div className="staff-workflow-run-controls">
       <div><label htmlFor="staff-workflow-run">Saved research run</label>
         <select id="staff-workflow-run" value={runId ?? ''} onChange={event => void loadRun(event.target.value)} disabled={busy}>
@@ -565,7 +565,7 @@ export default function PromptPlayground({ apiCall }: { apiCall: ApiCall }) {
       {autoRunning && <button type="button" className="staff-workflow-stop" onClick={stopAfterCurrentStage} disabled={stopWorkflowRef.current}>Stop after this stage</button>}
       {workflowProgress && <p role="status" aria-live="polite">{workflowProgress}</p>}
     </div>
-    {!runId && <p className="staff-prompt-playground-cost-note">Start a saved run before sending the first prompt. Responses are kept for staff review and can be resumed later.</p>}
+    {!runId && <p className="staff-prompt-playground-cost-note">Start a saved run before sending the first prompt. Responses are saved with the run and can be resumed later.</p>}
     <nav className="staff-workflow-steps" aria-label="Research workflow stages">
       {stages.map(item => <button type="button" key={item.id} className={item.id === activeStage ? 'active' : ''} onClick={() => selectStage(item.id)} disabled={busy}>
         <span>{item.title}</span><small>{results[item.id] ? results[item.id]?.provider === 'manual' ? 'Manual result' : 'Complete' : item.searches ? 'Live search' : 'Text inference'}</small>
@@ -573,10 +573,10 @@ export default function PromptPlayground({ apiCall }: { apiCall: ApiCall }) {
     </nav>
     <div className="staff-workflow-stage-summary"><strong>{stage.title}</strong><p>{stage.description}</p></div>
     {activeStage === 'enrich' && <>
-      <label htmlFor="staff-workflow-approved-items">Accepted items selected for follow-up</label>
-      <textarea id="staff-workflow-approved-items" value={approvedItems} readOnly rows={4} placeholder="Accepted review items will appear here after you select them below…" />
+      <label htmlFor="staff-workflow-approved-items">Drafts selected for follow-up</label>
+      <textarea id="staff-workflow-approved-items" value={approvedItems} readOnly rows={4} placeholder="Draft items will appear here after a staff decision…" />
       <button type="button" className="staff-workflow-refresh" disabled={busy || !runId} onClick={() => runId && void loadRun(runId)}>Refresh review status</button>
-      {selectedApprovedItems.length === 0 && <div className="staff-workflow-handoff-note"><p>Stage 5 only investigates leads a staff member has accepted. Open Review queue, choose <strong>Investigate for publication</strong> for a lead, then return here and refresh its review status to select it.</p><a href="#staff-review">Open Review queue</a></div>}
+      {selectedApprovedItems.length === 0 && <div className="staff-workflow-handoff-note"><p>Stage 4 saves each prepared item directly to Drafts. Open a draft and use <strong>Fill with AI</strong> for focused research on missing details. There is no separate review-queue step.</p><a href="#staff-drafts">Open Drafts</a></div>}
     </>}
     <form onSubmit={event => void submit(event)}>
       <label htmlFor="staff-workflow-provider">Model for this run</label>

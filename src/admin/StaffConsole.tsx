@@ -67,7 +67,6 @@ type CandidateCursor = { trustRating: number; observedAt: string; candidateId: s
 type StaffSectionHeading = { title: string; description: string }
 const staffSectionHeadings: Record<string, StaffSectionHeading> = {
   'staff-signin': { title: 'Staff workspace', description: 'Restricted tools for source review, publication, and administration.' },
-  'staff-review': { title: 'Research leads', description: 'Check discovered leads and prepare relevant ones for publication review.' },
   'staff-drafts': { title: 'Review & publish', description: 'Review each prepared opportunity once, then publish it when it is ready.' },
   'staff-sources': { title: 'Sources', description: 'Review source authority and choose which trusted sources to monitor.' },
   'staff-published': { title: 'Published opportunities', description: 'Review public records and correct details when needed.' },
@@ -387,8 +386,8 @@ function describeError(error: unknown): string {
   if (error instanceof Error && error.message === 'source_setup_invalid') return 'The source details could not be checked safely. Monitoring remains off.'
   if (error instanceof Error && error.message === 'source_setup_failed') return 'The source could not be added to monitoring. No collection was enabled.'
   if (error instanceof Error && error.message === 'source_not_reviewable') return 'The source could not be changed. Refresh the registry and try again.'
-  if (error instanceof Error && error.message === 'candidate_not_promotable') return 'This candidate has already been reviewed or its source is no longer trusted. Refresh the queue.'
-  if (error instanceof Error && error.message === 'candidate_not_reviewable_or_unauthorized') return 'This candidate was already reviewed or is no longer available. Refresh the review queue.'
+  if (error instanceof Error && error.message === 'candidate_not_promotable') return 'This source lead is no longer available. Refresh Drafts.'
+  if (error instanceof Error && error.message === 'candidate_not_reviewable_or_unauthorized') return 'This source lead is no longer available. Refresh Drafts.'
   if (error instanceof Error && error.message === 'last_active_administrator_required') return 'Keep at least one active administrator. Add another administrator before changing this role.'
   return 'The request could not be completed. Please try again later.'
 }
@@ -408,9 +407,9 @@ export default function StaffConsole() {
   const [, setAuthRevision] = useState(0)
   const [activeSection, setActiveSection] = useState(() => {
     const requested = window.location.hash.slice(1)
-    return ['staff-review', 'staff-drafts', 'staff-sources', 'staff-published', 'staff-archived', 'staff-operations', 'staff-playground', 'staff-access'].includes(requested)
+    return ['staff-drafts', 'staff-sources', 'staff-published', 'staff-archived', 'staff-operations', 'staff-playground', 'staff-access'].includes(requested)
       ? requested
-      : 'staff-review'
+      : 'staff-drafts'
   })
   const [openOrganizer, setOpenOrganizer] = useState<'edit' | 'admin' | null>(() =>
     ['staff-operations', 'staff-playground', 'staff-access'].includes(activeSection) ? 'admin' : 'edit')
@@ -1085,12 +1084,13 @@ export default function StaffConsole() {
 
   useEffect(() => {
     const allowedSections = new Set([
-      'staff-review', 'staff-drafts', 'staff-sources', 'staff-published', 'staff-archived',
+      'staff-drafts', 'staff-sources', 'staff-published', 'staff-archived',
       ...(role === 'administrator' ? ['staff-operations', 'staff-playground', 'staff-access'] : []),
     ])
     const syncFromLocation = () => {
       const requested = window.location.hash.slice(1)
-      const destination = allowedSections.has(requested) ? requested : 'staff-review'
+      const destination = requested === 'staff-review' ? 'staff-drafts' : allowedSections.has(requested) ? requested : 'staff-drafts'
+      if (requested === 'staff-review' || !requested) window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}#${destination}`)
       if (destination !== activeSection) {
         focusSectionHeading.current = true
         window.scrollTo({ top: 0, behavior: 'auto' })
@@ -1161,7 +1161,6 @@ export default function StaffConsole() {
   </article>)}</div>
   const currentSectionHeading = staffSectionHeadings[session ? activeSection : 'staff-signin'] ?? staffSectionHeadings['staff-signin']
   const editorialDestinations = [
-    { id: 'staff-review', label: 'Review queue' },
     { id: 'staff-drafts', label: 'Drafts' },
     { id: 'staff-sources', label: 'Sources' },
     { id: 'staff-published', label: 'Published' },
@@ -1249,7 +1248,7 @@ export default function StaffConsole() {
             </>}
           </div>
         </nav>
-        {activeSection === 'staff-review' && <section id="staff-review" className="staff-section" aria-labelledby="review-title">
+        {activeSection === 'staff-review-legacy' && <section id="staff-review-legacy" className="staff-section" aria-labelledby="review-title">
           <div className="staff-section-head"><div><div className="staff-eyebrow">RESEARCH LEADS</div><h2 id="review-title" tabIndex={-1}>Research leads</h2></div><span className="staff-count">{loading ? 'Loading…' : `${candidates.length}${nextCursor ? '+' : ''} shown`}</span></div>
           <p className="staff-section-intro">Explore discovered leads here. Prepared opportunities move to Review &amp; publish for one final staff decision.</p>
           <div className="staff-url-batch-actions"><span>{selectedGeminiCandidates.length} of 10 selected</span><button type="button" className="staff-secondary-action" onClick={() => void extractSelectedUrlsWithGemini()} disabled={Boolean(busy) || selectedGeminiCandidates.length === 0}>{busy === 'gemini-url-batch' ? 'Reading approved URLs…' : 'Review selected URLs with AI'}</button><button type="button" className="staff-text-action" onClick={() => setSelectedGeminiCandidates([])} disabled={Boolean(busy) || !selectedGeminiCandidates.length}>Clear selection</button></div>
@@ -1314,7 +1313,7 @@ export default function StaffConsole() {
                 {draftPublishError?.opportunityId === draft.opportunityId && <div className="staff-inline-error" role="alert">{draftPublishError.message}</div>}
               </>}
             {activeDraftId === draft.opportunityId && <EditorialDraftEditor opportunityId={draft.opportunityId} suggestions={draftSuggestions ?? undefined} availableSources={sources.filter(source => source.trustState === 'trusted' && source.sourceEnabled).map(({ sourceId, name, homepageUrl, sourceCategory }) => ({ sourceId, name, homepageUrl, sourceCategory }))} apiCall={api} onClose={() => { setActiveDraftId(''); setDraftSuggestions(null) }} onChanged={() => void load()} />}
-          </article>)}</div> : !draftsError && <div className="staff-empty staff-draft-empty">No editorial drafts yet. Create one from a reviewed source candidate below.</div>}
+          </article>)}</div> : !draftsError && <div className="staff-empty staff-draft-empty">No editorial drafts yet. Create one from the research workflow or add an opportunity from a trusted source.</div>}
         </section>}
 
         {activeSection === 'staff-sources' && <section id="staff-sources" className="staff-section staff-source-registry" aria-labelledby="source-registry-title">
@@ -1370,13 +1369,13 @@ export default function StaffConsole() {
 
         {session.role === 'administrator' && activeSection === 'staff-operations' && <section id="staff-operations" className="staff-section staff-operations-section" aria-labelledby="operations-title">
           <div className="staff-section-head"><div><div className="staff-eyebrow">ADMINISTRATION</div><h2 id="operations-title" tabIndex={-1}>Operational overview</h2></div><span className="staff-count">{operations ? `Updated ${when(operations.asOf)}` : loading ? 'Loading…' : 'Unavailable'}</span></div>
-          <p className="staff-section-intro">Start with the queues and services that may need action. Detailed service status, activity, and source checks are grouped below.</p>
+          <p className="staff-section-intro">Start with the areas that may need attention. Detailed service status, activity, and source checks are grouped below.</p>
           {operationsError && <div className="staff-inline-error" role="status">{operationsError}</div>}
           {operations && <>
             <div className="staff-ops-overview" role="group" aria-label="Operational areas that may need attention">
               <article className="staff-ops-overview-card">
-                <div><span className="staff-eyebrow">EDITORIAL QUEUE</span><strong>{operations.catalogue.pendingCandidates}</strong><p>{operations.catalogue.unpublishedOpportunities} unpublished {operations.catalogue.unpublishedOpportunities === 1 ? 'draft' : 'drafts'}</p></div>
-                <button className="staff-ops-link" type="button" onClick={() => navigateToSection('staff-review')}>Review candidates</button>
+                <div><span className="staff-eyebrow">DRAFTS</span><strong>{operations.catalogue.unpublishedOpportunities}</strong><p>private {operations.catalogue.unpublishedOpportunities === 1 ? 'draft' : 'drafts'} to review and publish</p></div>
+                <button className="staff-ops-link" type="button" onClick={() => navigateToSection('staff-drafts')}>Open Drafts</button>
               </article>
               <article className={`staff-ops-overview-card${operations.catalogue.overdueSources ? ' needs-attention' : ''}`}>
                 <div><span className="staff-eyebrow">SOURCE CHECKS</span><strong>{operations.catalogue.overdueSources}</strong><p>overdue of {operations.catalogue.trustedEnabledSources} active trusted sources</p></div>
