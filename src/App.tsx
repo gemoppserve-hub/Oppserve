@@ -223,7 +223,7 @@ function App() {
   })
   const [interestSharing, setInterestSharing] = useState<boolean | null>(() => {
     const value = readLocalValue(interestConsentKey)
-    return value === 'yes' ? true : value === 'no' ? false : null
+    return value === 'no' ? false : true
   })
   const [pendingInterestSave, setPendingInterestSave] = useState<string | null>(null)
   const [showInterestConsent, setShowInterestConsent] = useState(false)
@@ -587,11 +587,6 @@ function App() {
   }
   const toggleSaved = (id: string) => {
     const willSave = !saved.includes(id)
-    if (willSave && interestSharing === null) {
-      setPendingInterestSave(id)
-      setShowInterestConsent(true)
-      return
-    }
     setSaved(current => toggleItem(current, id))
     if (interestSharing && catalogueMode === 'live') void sendInterestMark(id, willSave)
   }
@@ -836,7 +831,7 @@ function OpportunityDetail({ item, saved, interestCount, onSave, onShare, shareM
   }, [])
 
   const checkedDate = item.checkedAt ? new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' }).format(new Date(item.checkedAt)) : null
-  const fundingLabel = item.funding === 'Confirmed' ? 'Support reported' : item.funding === 'Not found' ? 'No support located' : 'Needs confirmation'
+  const fundingLabel = item.funding === 'Confirmed' ? 'Support reported' : 'Not available'
 
   return <div className="detail-backdrop" role="presentation" onMouseDown={event => { if (event.target === event.currentTarget) onClose() }}>
     <aside ref={dialogRef} className="detail-panel" role="dialog" tabIndex={-1} aria-modal="true" aria-labelledby="detail-title">
@@ -848,8 +843,7 @@ function OpportunityDetail({ item, saved, interestCount, onSave, onShare, shareM
         <span className={`kind-tag kind-${item.kind.toLowerCase()}`}><i />{item.kind}</span>
         <div className="eyebrow detail-eyebrow"><span className="eyebrow-line" /> OPPORTUNITY DETAILS</div>
         <h2 id="detail-title">{item.title}{item.adminVerified && <AdminVerifiedBadge />}</h2>
-        {item.adminVerified && <p className="admin-verified-note">Marked as a notable opportunity checked by an Oppserve administrator against the linked source.</p>}
-        {item.recordMode === 'verified' && <p className={`source-trust-note source-trust-note-${item.sourceTrust ?? 'community-shared'}`}>{item.sourceTrust === 'trusted' ? 'The linked source is on Oppserve’s trusted-source list.' : 'Shared by Oppserve staff from a source that is not on the trusted-source list. Check the linked announcement before acting.'}</p>}
+        {item.recordMode === 'verified' && <p className={`source-trust-note source-trust-note-${item.sourceTrust ?? 'community-shared'}`}>{item.sourceTrust === 'trusted' ? 'The linked source is on Oppserve’s trusted-source list.' : 'This source is not on Oppserve’s trusted-source list. Check the linked announcement before acting.'}</p>}
         <p className="detail-host">{item.host}</p>
         <p className="detail-summary">{item.summary}</p>
         <div className="detail-facts">
@@ -898,7 +892,7 @@ function OpportunityDetail({ item, saved, interestCount, onSave, onShare, shareM
 }
 
 function AdminVerifiedBadge() {
-  return <span className="admin-verified-badge" aria-label="Admin verified" title="Checked by an Oppserve administrator and marked as a notable opportunity"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="9" /><path d="m5.7 10.2 2.8 2.7 5.8-6" /></svg></span>
+  return <span className="admin-verified-badge" aria-label="Notable opportunity" title="Highlighted for its research relevance"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="9" /><path d="m5.7 10.2 2.8 2.7 5.8-6" /></svg></span>
 }
 
 function InterestSharingConsent({ sharing, hasPendingSave, onChoose, onClose }: { sharing: boolean | null; hasPendingSave: boolean; onChoose: (share: boolean) => void; onClose: () => void }) {

@@ -51,28 +51,32 @@ export function toOpportunityView(record: OpportunityRecord, bundle: CatalogueBu
   const sources = record.sourceIds.map(id => bundle.sources.find(source => source.id === id)).filter((value): value is CatalogueBundle['sources'][number] => Boolean(value))
   const linkedSources = sources.map(source => source.name)
   const funding = record.funding.state === 'confirmed' ? 'Confirmed' : record.funding.state === 'not_found' ? 'Not found' : 'Unclear'
+  const availableDate = (claim: OpportunityRecord['eventDate']) => ['confirmed', 'rolling'].includes(claim.state) ? claim.displayLabel : 'Not available'
+  const availableEligibility = record.eligibility.state === 'stated' ? record.eligibility.displayLabel : 'Not available'
+  const availableCost = ['confirmed', 'not_applicable'].includes(record.cost.state) ? record.cost.displayLabel : 'Not available'
+  const availableFundingSummary = record.funding.state === 'confirmed' ? record.funding.summary : 'Not available'
   return {
     id: record.id,
     title: record.title,
     host: record.organizer,
     kind: displayKind(record.type),
     format: record.formats.map(format => formatLabels[format]).join(' · '),
-    date: record.eventDate.displayLabel,
-    deadline: record.deadline.displayLabel,
+    date: availableDate(record.eventDate),
+    deadline: availableDate(record.deadline),
     deadlineSort: record.deadline.startsOn,
     deadlineState: record.deadline.state,
     openState: record.openState,
     checkedAt: record.checkedAt,
-    location: record.location.label,
+    location: record.location.mode === 'unknown' ? 'Not available' : record.location.label,
     tags: record.topics,
     fields: record.fields,
     summary: record.summary,
-    eligibility: record.eligibility.displayLabel,
+    eligibility: availableEligibility,
     costState: record.cost.state,
-    costLabel: record.cost.displayLabel,
-    costSummary: record.cost.summary,
+    costLabel: availableCost,
+    costSummary: record.cost.state === 'confirmed' ? record.cost.summary : 'Not available',
     funding,
-    support: record.funding.summary,
+    support: availableFundingSummary,
     evidence: record.recordMode === 'illustrative'
       ? 'Illustrative record only. The source references are fictional and no live page has been reviewed.'
       : `Evidence is attached to ${record.evidenceIds.length} source observation(s).`,
