@@ -28,7 +28,7 @@ function ToolbarIcon({ kind }: { kind: 'fill' | 'save' | 'publish' | 'collapse' 
     fill: <><path d="m10 2 1.4 4.6L16 8l-4.6 1.4L10 14l-1.4-4.6L4 8l4.6-1.4L10 2Z"/><path d="m16.5 12 .8 2.7L20 15.5l-2.7.8-.8 2.7-.8-2.7-2.7-.8 2.7-.8.8-2.7Z"/></>,
     save: <><path d="M4 3h13l3 3v14H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1Z"/><path d="M7 3v6h9V3M7 20v-7h10v7"/></>,
     publish: <><path d="M12 15V3m0 0L7 8m5-5 5 5"/><path d="M4 13v6h16v-6"/></>,
-    collapse: <><rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M4 9h16m-10 6 2-2 2 2"/></>,
+    collapse: <path d="m6 14 6-6 6 6"/>,
   }
   return <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">{paths[kind]}</svg>
 }
