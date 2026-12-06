@@ -63,9 +63,6 @@ const fundingClaimSchema = z.object({
   evidenceIds: z.array(slugSchema),
   competingClaims: z.array(z.object({ displayLabel: z.string().trim().min(1).max(160), evidenceIds: z.array(slugSchema).min(1) }).strict()).optional(),
 }).strict().superRefine((claim, context) => {
-  if ((claim.state === 'confirmed' || claim.state === 'not_found') && claim.evidenceIds.length === 0) {
-    context.addIssue({ code: 'custom', path: ['evidenceIds'], message: `${claim.state} needs supporting evidence` })
-  }
   if (claim.amount !== null && claim.state !== 'confirmed') context.addIssue({ code: 'custom', path: ['amount'], message: 'An amount is only valid for confirmed funding' })
   if ((claim.amount === null) !== (claim.currency === null)) context.addIssue({ code: 'custom', path: ['currency'], message: 'Amount and currency must be supplied together' })
   if (claim.state === 'conflicting' && (claim.competingClaims?.length ?? 0) < 2) context.addIssue({ code: 'custom', path: ['competingClaims'], message: 'Conflicting funding needs at least two source claims' })
@@ -91,7 +88,6 @@ const costClaimSchema = z.object({
   evidenceIds: z.array(slugSchema),
   competingClaims: z.array(z.object({ displayLabel: z.string().trim().min(1).max(160), evidenceIds: z.array(slugSchema).min(1) }).strict()).optional(),
 }).strict().superRefine((claim, context) => {
-  if ((claim.state === 'confirmed' || claim.state === 'not_found') && claim.evidenceIds.length === 0) context.addIssue({ code: 'custom', path: ['evidenceIds'], message: `${claim.state} cost needs supporting evidence` })
   if (claim.amount !== null && claim.state !== 'confirmed') context.addIssue({ code: 'custom', path: ['amount'], message: 'An amount is only valid for a confirmed cost' })
   if ((claim.amount === null) !== (claim.currency === null)) context.addIssue({ code: 'custom', path: ['currency'], message: 'Amount and currency must be supplied together' })
   if (claim.state === 'conflicting' && (claim.competingClaims?.length ?? 0) < 2) context.addIssue({ code: 'custom', path: ['competingClaims'], message: 'Conflicting costs need at least two source claims' })
@@ -185,12 +181,6 @@ export function validateCatalogueBundle(input: unknown): CatalogueBundle {
     for (const evidenceId of [...opportunity.eventDate.evidenceIds, ...opportunity.eventDate.competingClaims.flatMap(claim => claim.evidenceIds), ...opportunity.deadline.evidenceIds, ...opportunity.deadline.competingClaims.flatMap(claim => claim.evidenceIds), ...opportunity.eligibility.evidenceIds, ...opportunity.eligibility.competingClaims.flatMap(claim => claim.evidenceIds), ...opportunity.cost.evidenceIds, ...(opportunity.cost.competingClaims ?? []).flatMap(claim => claim.evidenceIds), ...opportunity.funding.evidenceIds, ...(opportunity.funding.competingClaims ?? []).flatMap(claim => claim.evidenceIds)]) {
       if (!opportunity.evidenceIds.includes(evidenceId)) throw new Error(`Claim in ${opportunity.id} references unattached evidence ${evidenceId}`)
     }
-    if (['confirmed', 'not_found'].includes(opportunity.funding.state) && !opportunity.funding.evidenceIds.some(id => evidenceById.get(id)?.fieldPath === 'funding')) {
-      throw new Error(`${opportunity.funding.state} funding for ${opportunity.id} needs funding-specific evidence`)
-    }
-    if (['confirmed', 'not_found'].includes(opportunity.cost.state) && !opportunity.cost.evidenceIds.some(id => evidenceById.get(id)?.fieldPath === 'fee')) {
-      throw new Error(`${opportunity.cost.state} cost for ${opportunity.id} needs fee-specific evidence`)
-    }
     if (opportunity.recordMode === 'verified') {
       if (opportunity.sourceIds.some(id => {
         const source = bundle.sources.find(item => item.id === id)
@@ -198,17 +188,6 @@ export function validateCatalogueBundle(input: unknown): CatalogueBundle {
       })) throw new Error(`Verified opportunity ${opportunity.id} uses a paused or rejected source`)
       if (opportunity.evidenceIds.some(id => evidenceById.get(id)?.reviewState !== 'accepted')) throw new Error(`Verified opportunity ${opportunity.id} contains unreviewed evidence`)
       if (!opportunity.checkedAt) throw new Error(`Verified opportunity ${opportunity.id} needs a source check timestamp`)
-      const requiredEvidence: Array<[string, EvidenceRecord['fieldPath']]> = [
-        ['title', 'title'], ['organizer', 'organizer'],
-      ]
-      if (['confirmed', 'estimated'].includes(opportunity.eventDate.state)) requiredEvidence.push(['eventDate', 'eventDate'])
-      if (['confirmed', 'estimated'].includes(opportunity.deadline.state)) requiredEvidence.push(['deadline', 'deadline'])
-      if (opportunity.eligibility.state === 'stated') requiredEvidence.push(['eligibility', 'eligibility'])
-      for (const [label, fieldPath] of requiredEvidence) {
-        if (!opportunity.evidenceIds.some(id => evidenceById.get(id)?.fieldPath === fieldPath)) throw new Error(`Verified opportunity ${opportunity.id} needs evidence for ${label}`)
-      }
-      if (opportunity.funding.state !== 'unclear' && opportunity.funding.state !== 'not_applicable' && opportunity.funding.evidenceIds.length === 0) throw new Error(`Verified opportunity ${opportunity.id} needs evidence for its funding status`)
-      if (opportunity.cost.state !== 'unclear' && opportunity.cost.state !== 'not_applicable' && opportunity.cost.evidenceIds.length === 0) throw new Error(`Verified opportunity ${opportunity.id} needs evidence for its cost status`)
     }
   }
   return bundle

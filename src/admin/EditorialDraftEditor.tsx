@@ -273,7 +273,7 @@ export default function EditorialDraftEditor({ opportunityId, suggestions, avail
       onChanged(); onClose()
     } catch (reason) {
       const code = reason instanceof Error ? reason.message : ''
-      setError(code === 'invalid_record' ? 'The title and organizer are present, but publication also needs source quotes linked to them and to every stated date or eligibility. “Fill supported details with AI” searches for those quotes and attaches their cited pages.' : code === 'stale_draft' ? 'This draft changed elsewhere. Reload it before publishing.' : 'The opportunity could not be published.')
+      setError(code === 'invalid_record' ? 'The card could not be published. Check its essential details and attached source, then refresh if the problem continues.' : code === 'stale_draft' ? 'This draft changed elsewhere. Reload it before publishing.' : 'The opportunity could not be published.')
     } finally { setBusy(false) }
   }
 
@@ -282,8 +282,7 @@ export default function EditorialDraftEditor({ opportunityId, suggestions, avail
    const publicationChecklist = [
      { label: 'Title, organizer and summary are complete', complete: Boolean(data.title.trim() && data.organizer.trim() && data.summary.trim()) },
      { label: 'At least one relevant field and participation format are selected', complete: data.fields.length > 0 && data.formats.length > 0 },
-     { label: 'A source and supporting evidence are attached', complete: draft.sources.length > 0 && data.evidence.some(item => item.pageUrl.trim() && item.excerpt.trim()) },
-     { label: 'Quotes support the title, organizer and any stated dates or eligibility', complete: ['title', 'organizer', ...(['confirmed', 'estimated'].includes(data.eventDate.state) ? ['eventDate'] : []), ...(['confirmed', 'estimated'].includes(data.deadline.state) ? ['deadline'] : []), ...(data.eligibility.state === 'stated' ? ['eligibility'] : [])].every(path => data.evidence.some(item => item.fieldPath === path && item.pageUrl.trim() && item.excerpt.trim())) },
+     { label: 'A source is attached', complete: draft.sources.length > 0 },
    ]
 
   const authorityNote = (evidenceIds: string[]) => {
@@ -320,7 +319,7 @@ export default function EditorialDraftEditor({ opportunityId, suggestions, avail
   return <section id={`draft-editor-${opportunityId}`} className="draft-editor" aria-labelledby="draft-editor-title">
      <header className="draft-editor-head"><div><span className="staff-eyebrow">{draft.editorialState === 'published' ? 'PUBLIC · PUBLISHED' : `PRIVATE · ${draft.editorialState === 'in_review' ? 'IN REVIEW' : 'DRAFT'}`}</span><h2 id="draft-editor-title">Edit opportunity</h2><p>AI checks saved evidence first, then searches for missing support. Evidence stays available for optional spot-checks.</p></div><div className="draft-editor-head-actions"><button type="button" className="draft-ai-fill-button" disabled={busy} onClick={() => void fillSupportedDetails()}>{busy ? 'Searching and filling…' : 'Find and fill missing details'}</button><button type="button" className="draft-editor-close" onClick={onClose}>Collapse editor</button></div></header>
     <section className="draft-publication-checklist" aria-labelledby="draft-publication-checklist-title">
-      <div><span className="staff-eyebrow">BEFORE PUBLISHING</span><h3 id="draft-publication-checklist-title">Publication checklist</h3><p>This is the short publication readiness summary. Supporting research details and source quotes are kept below for optional spot-checks.</p></div>
+      <div><span className="staff-eyebrow">BEFORE PUBLISHING</span><h3 id="draft-publication-checklist-title">Publication checklist</h3><p>Source quotes stay available for optional spot-checks. Missing detail quotes do not block publication.</p></div>
       <ul>{publicationChecklist.map(item => <li key={item.label} className={item.complete ? 'complete' : 'incomplete'}><span aria-hidden="true">{item.complete ? '✓' : '○'}</span>{item.label}</li>)}</ul>
     </section>
     <details className="draft-review-group">
