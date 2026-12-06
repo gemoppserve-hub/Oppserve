@@ -23,11 +23,12 @@ const dateStates = ['confirmed', 'estimated', 'unclear', 'conflicting', 'not_ann
 
 type ApiCall = <T>(path: string, init?: RequestInit) => Promise<T>
 
-function ToolbarIcon({ kind }: { kind: 'fill' | 'save' | 'publish' }) {
+function ToolbarIcon({ kind }: { kind: 'fill' | 'save' | 'publish' | 'collapse' }) {
   const paths = {
     fill: <><path d="m10 2 1.4 4.6L16 8l-4.6 1.4L10 14l-1.4-4.6L4 8l4.6-1.4L10 2Z"/><path d="m16.5 12 .8 2.7L20 15.5l-2.7.8-.8 2.7-.8-2.7-2.7-.8 2.7-.8.8-2.7Z"/></>,
     save: <><path d="M4 3h13l3 3v14H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1Z"/><path d="M7 3v6h9V3M7 20v-7h10v7"/></>,
     publish: <><path d="M12 15V3m0 0L7 8m5-5 5 5"/><path d="M4 13v6h16v-6"/></>,
+    collapse: <><rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M4 9h16m-10 6 2-2 2 2"/></>,
   }
   return <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">{paths[kind]}</svg>
 }
@@ -338,12 +339,12 @@ export default function EditorialDraftEditor({ opportunityId, suggestions, avail
   return <section id={`draft-editor-${opportunityId}`} className="draft-editor" aria-labelledby="draft-editor-title">
      <header className="draft-editor-head"><div><span className="staff-eyebrow">{draft.editorialState === 'published' ? 'PUBLIC · PUBLISHED' : `PRIVATE · ${draft.editorialState === 'in_review' ? 'IN REVIEW' : 'DRAFT'}`}</span><h2 id="draft-editor-title">Edit opportunity</h2><p>AI checks saved evidence first, then searches for missing support. Evidence stays available for optional spot-checks.</p></div></header>
     <div className="draft-editor-toolbar" role="toolbar" aria-label="Opportunity actions">
-      <button type="button" className="draft-toolbar-button draft-toolbar-fill" aria-label="Find and fill missing details" title="Find and fill missing details" disabled={busy} onClick={() => void fillSupportedDetails()}><ToolbarIcon kind="fill"/><span>{busy ? 'Working…' : 'Fill'}</span></button>
-      {draft.editorialState === 'published' ? <button type="button" className="draft-toolbar-button" aria-label="Save public card changes" title="Save public card changes" disabled={busy} onClick={() => void save('published')}><ToolbarIcon kind="save"/><span>Save</span></button> : <>
-        <button type="button" className="draft-toolbar-button" aria-label="Save private draft" title="Save private draft" disabled={busy} onClick={() => void save('draft')}><ToolbarIcon kind="save"/><span>Save</span></button>
+      <button type="button" className="draft-toolbar-button draft-toolbar-fill" aria-label="Fill with AI" title="Fill with AI" disabled={busy} onClick={() => void fillSupportedDetails()}><ToolbarIcon kind="fill"/><span>{busy ? 'Working…' : 'Fill with AI'}</span></button>
+      {draft.editorialState === 'published' ? <button type="button" className="draft-toolbar-button" aria-label="Save public card changes" title="Save public card changes" disabled={busy} onClick={() => void save('published')}><ToolbarIcon kind="save"/><span>Save changes</span></button> : <>
+        <button type="button" className="draft-toolbar-button" aria-label="Save private draft" title="Save private draft" disabled={busy} onClick={() => void save('draft')}><ToolbarIcon kind="save"/><span>Save draft</span></button>
         <button type="button" className="draft-toolbar-button draft-toolbar-publish" aria-label="Publish publicly" title="Publish publicly" disabled={busy} onClick={() => void publish()}><ToolbarIcon kind="publish"/><span>{busy ? 'Publishing…' : 'Publish'}</span></button>
       </>}
-      <button type="button" className="draft-toolbar-collapse" aria-label="Collapse editor" title="Collapse editor" onClick={onClose}><span aria-hidden="true">⌃</span></button>
+      <button type="button" className="draft-toolbar-collapse" aria-label="Collapse editor" title="Collapse editor" onClick={onClose}><ToolbarIcon kind="collapse"/></button>
     </div>
     <section className="draft-publication-checklist" aria-labelledby="draft-publication-checklist-title">
       <div><span className="staff-eyebrow">BEFORE PUBLISHING</span><h3 id="draft-publication-checklist-title">Publication checklist</h3><p>Source quotes stay available for optional spot-checks. Missing detail quotes do not block publication.</p></div>
