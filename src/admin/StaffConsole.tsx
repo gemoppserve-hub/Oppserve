@@ -1331,13 +1331,13 @@ export default function StaffConsole() {
             <fieldset className="staff-source-specialties"><legend>Relevant fields <small>optional; choose more than one</small></legend><div>{fields.map(field => <label key={field.id}><input type="checkbox" checked={sourceSpecialties.includes(field.id)} onChange={() => setSourceSpecialties(current => current.includes(field.id) ? current.filter(id => id !== field.id) : [...current, field.id])} />{field.label}</label>)}</div></fieldset>
           </form>
           </details>
-          <section className="staff-source-group" aria-labelledby="sources-to-evaluate-title">
-            <div className="staff-source-group-heading"><h3 id="sources-to-evaluate-title">Sources to evaluate</h3><span className="staff-count">{sourcesToEvaluate.length}</span></div>
-            {sourcesToEvaluate.length ? renderSourceCards(sourcesToEvaluate) : <div className="staff-empty staff-source-empty">No sources are waiting for evaluation.</div>}
-          </section>
           <section className="staff-source-group staff-trusted-source-group" aria-labelledby="trusted-sources-title">
             <button type="button" id="trusted-sources-title" className="staff-source-group-toggle" aria-expanded={trustedSourcesOpen} aria-controls="trusted-source-list" onClick={() => setTrustedSourcesOpen(open => !open)}><span><b>Trusted sources</b><small>{trustedSources.length} {trustedSources.length === 1 ? 'source' : 'sources'}</small></span><span className="staff-source-toggle-label">{trustedSourcesOpen ? 'Hide' : 'Show'}</span><span className={`staff-source-toggle-chevron ${trustedSourcesOpen ? 'is-open' : ''}`} aria-hidden="true">⌄</span></button>
             {trustedSourcesOpen && <div id="trusted-source-list">{trustedSources.length ? renderSourceCards(trustedSources) : <div className="staff-empty staff-source-empty">No trusted sources yet.</div>}</div>}
+          </section>
+          <section className="staff-source-group" aria-labelledby="sources-to-evaluate-title">
+            <div className="staff-source-group-heading"><h3 id="sources-to-evaluate-title">Sources to evaluate</h3><span className="staff-count">{sourcesToEvaluate.length}</span></div>
+            {sourcesToEvaluate.length ? renderSourceCards(sourcesToEvaluate) : <div className="staff-empty staff-source-empty">No sources are waiting for evaluation.</div>}
           </section>
           {session.role !== 'administrator' && <p className="staff-admin-note">Editors can suggest sources. An administrator must decide whether a source is trusted.</p>}
         </section>}
