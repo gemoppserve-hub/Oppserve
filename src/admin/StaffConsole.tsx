@@ -1398,7 +1398,7 @@ export default function StaffConsole() {
           </form>
           </details>
           <section className="staff-source-group staff-trusted-source-group" aria-labelledby="trusted-sources-title">
-            <button type="button" id="trusted-sources-title" className="staff-source-group-toggle" aria-expanded={trustedSourcesOpen} aria-controls="trusted-source-list" onClick={() => setTrustedSourcesOpen(open => !open)}><span><b>Trusted sources</b><small>{trustedSources.length} {trustedSources.length === 1 ? 'source' : 'sources'}</small></span><span className="staff-source-toggle-label">{trustedSourcesOpen ? 'Hide' : 'Show'}</span><span className={`staff-source-toggle-chevron ${trustedSourcesOpen ? 'is-open' : ''}`} aria-hidden="true">⌄</span></button>
+            <button type="button" id="trusted-sources-title" className="staff-source-group-toggle" aria-expanded={trustedSourcesOpen} aria-controls="trusted-source-list" onClick={() => setTrustedSourcesOpen(open => !open)}><span><b>Trusted sources</b><small>{trustedSources.length} {trustedSources.length === 1 ? 'source' : 'sources'}</small></span><span className="staff-source-toggle-label">{trustedSourcesOpen ? 'Hide' : 'Show'}</span><span className={`staff-source-toggle-chevron ${trustedSourcesOpen ? 'is-open' : ''}`} aria-hidden="true" /></button>
             {trustedSourcesOpen && <div id="trusted-source-list">{trustedSources.length ? renderSourceCards(trustedSources) : <div className="staff-empty staff-source-empty">No trusted sources yet.</div>}</div>}
           </section>
           <section className="staff-source-group" aria-labelledby="sources-to-evaluate-title">
