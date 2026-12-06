@@ -744,7 +744,7 @@
 @media(max-width:700px){.staff-console .staff-draft-list article.staff-draft-card.is-editing{padding:15px}.staff-console .staff-draft-card.is-editing>.draft-editor{padding-top:16px}}
 
 .staff-console .staff-draft-card.is-editing .draft-editor-head{position:static;top:auto;margin:0;padding:10px 2px 8px;border:0;background:transparent}
-.staff-console .draft-editor-toolbar{position:sticky;top:72px;z-index:9;display:flex;align-items:center;justify-content:flex-start;gap:8px;margin:0 -2px;padding:8px 12px;border:1px solid #d5dfd3;border-radius:12px;background:#f4f7f3f2;box-shadow:0 4px 12px #26352d0c}
+.staff-console .draft-editor-toolbar{position:sticky;top:72px;z-index:9;display:flex;align-items:center;justify-content:flex-start;gap:8px;margin:0 -2px;padding:8px 12px;border:1px solid #b8c9b7;border-radius:12px;background:#fffefa;box-shadow:0 4px 14px #26352d18}
 .staff-console .draft-editor-toolbar button{box-sizing:border-box;height:44px;min-height:44px;display:inline-flex;align-items:center;justify-content:center;gap:8px;padding:0 14px;border:1px solid #c8d5c7;border-radius:10px;background:#fffefa;color:#355442;font-size:13px;font-weight:700;white-space:nowrap}
 .staff-console .draft-editor-toolbar button:hover{border-color:#91aa92;background:#f8faf6}
 .staff-console .draft-editor-toolbar button:focus-visible{outline:3px solid #9bb59c;outline-offset:2px}
