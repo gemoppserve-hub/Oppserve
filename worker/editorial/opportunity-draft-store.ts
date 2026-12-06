@@ -24,7 +24,7 @@ const draftEditSchema = z.object({
   funding: opportunityRecordSchema.shape.funding,
   openState: opportunityRecordSchema.shape.openState,
   featured: opportunityRecordSchema.shape.featured,
-  evidence: z.array(evidenceEditSchema).min(1).max(100),
+  evidence: z.array(evidenceEditSchema).max(100),
 }).strict().superRefine((value, context) => {
   const ids = value.evidence.map(item => item.id)
   if (new Set(ids).size !== ids.length) context.addIssue({ code: 'custom', path: ['evidence'], message: 'Evidence IDs must be unique' })
@@ -46,7 +46,8 @@ export type EditorialDraftDetail = {
   }
 }
 
-export type DraftStoreResult<T> = { ok: true; value: T } | { ok: false; reason: 'database_unavailable' | 'not_found' | 'stale_draft' | 'invalid_record' | 'database_error' }
+export type DraftValidationDetail = { path: string; message: string }
+export type DraftStoreResult<T> = { ok: true; value: T } | { ok: false; reason: 'database_unavailable' | 'not_found' | 'stale_draft' | 'invalid_record' | 'database_error'; details?: DraftValidationDetail[] }
 export type ManualDraftCreationResult =
   | { ok: true; opportunityId: string }
   | { ok: false; reason: 'database_unavailable' | 'invalid_record' | 'source_not_trusted' | 'database_error' }
@@ -710,18 +711,18 @@ export async function saveEditorialDraft(
 ): Promise<DraftStoreResult<{ opportunityId: string; updatedAt: string; editorialState: 'draft' | 'in_review' | 'published' }>> {
   if (!env.CATALOGUE_DB) return { ok: false, reason: 'database_unavailable' }
   const parsed = draftEditSchema.safeParse(input.payload)
-  if (!parsed.success) return { ok: false, reason: 'invalid_record' }
+  if (!parsed.success) return { ok: false, reason: 'invalid_record', details: parsed.error.issues.map(issue => ({ path: issue.path.join('.'), message: issue.message })) }
   try {
     const db = env.CATALOGUE_DB
     const loaded = await loadDraftBundle(db, input.opportunityId)
     if (!loaded) return { ok: false, reason: 'not_found' }
     if (loaded.row.updated_at !== parsed.data.expectedUpdatedAt) return { ok: false, reason: 'stale_draft' }
     const isPublishedEdit = loaded.row.editorial_state === 'published' && parsed.data.editorialState === 'published'
-    if ((loaded.row.editorial_state === 'published') !== (parsed.data.editorialState === 'published')) return { ok: false, reason: 'invalid_record' }
+    if ((loaded.row.editorial_state === 'published') !== (parsed.data.editorialState === 'published')) return { ok: false, reason: 'invalid_record', details: [{ path: 'editorialState', message: 'The saved card state changed. Reload the card before publishing.' }] }
     const recordMode: OpportunityRecord['recordMode'] = isPublishedEdit ? 'verified' : 'illustrative'
     const sourceIds = loaded.bundle.opportunities[0].sourceIds
-    if (parsed.data.evidence.some(item => !sourceIds.includes(item.sourceId)) ||
-      !await evidencePagesBelongToLinkedSources(db, loaded.bundle.sources, parsed.data.evidence)) return { ok: false, reason: 'invalid_record' }
+    if (parsed.data.evidence.some(item => !sourceIds.includes(item.sourceId))) return { ok: false, reason: 'invalid_record', details: [{ path: 'evidence.sourceId', message: 'Every evidence item must belong to a source attached to this card.' }] }
+    if (!await evidencePagesBelongToLinkedSources(db, loaded.bundle.sources, parsed.data.evidence)) return { ok: false, reason: 'invalid_record', details: [{ path: 'evidence.pageUrl', message: 'An evidence page must use the same official host as its attached source.' }] }
     const updatedAt = nextTimestampAfter(loaded.row.updated_at)
     const previousEvidence = new Map(loaded.bundle.evidence.map(item => [item.id, item]))
     const evidence: EvidenceRecord[] = parsed.data.evidence.map(item => {
@@ -741,7 +742,10 @@ export async function saveEditorialDraft(
       createdAt: loaded.row.created_at, updatedAt, checkedAt: isPublishedEdit ? loaded.row.checked_at : null,
     } as unknown as OpportunityRecord
     const bundle: CatalogueBundle = { sources: loaded.bundle.sources, evidence, opportunities: [record] }
-    try { validateCatalogueBundle(bundle) } catch { return { ok: false, reason: 'invalid_record' } }
+    try { validateCatalogueBundle(bundle) } catch (error) {
+      const message = error instanceof Error ? error.message : 'The card details do not match the catalogue format.'
+      return { ok: false, reason: 'invalid_record', details: [{ path: 'card', message }] }
+    }
 
     const claimRows = allClaimRows(parsed.data, input.opportunityId)
     const claimEvidenceRows = claimRows.flatMap(item => item.claim.evidenceIds.map(evidenceId => [item.id, input.opportunityId, evidenceId]))
@@ -799,14 +803,17 @@ export async function publishEditorialDraft(
     const loaded = await loadDraftBundle(db, input.opportunityId)
     if (!loaded || !['draft', 'in_review'].includes(loaded.row.editorial_state)) return { ok: false, reason: 'not_found' }
     if (loaded.row.updated_at !== input.expectedUpdatedAt) return { ok: false, reason: 'stale_draft' }
-    if (loaded.bundle.sources.some(source => !['trusted', 'suggested', 'pending'].includes(source.trustState))) return { ok: false, reason: 'invalid_record' }
-    if (!await evidencePagesBelongToLinkedSources(env.CATALOGUE_DB, loaded.bundle.sources, loaded.bundle.evidence)) return { ok: false, reason: 'invalid_record' }
+    if (loaded.bundle.sources.some(source => !['trusted', 'suggested', 'pending'].includes(source.trustState))) return { ok: false, reason: 'invalid_record', details: [{ path: 'source', message: 'A source attached to this card is paused or rejected. Replace it with an available source to publish.' }] }
+    if (!await evidencePagesBelongToLinkedSources(env.CATALOGUE_DB, loaded.bundle.sources, loaded.bundle.evidence)) return { ok: false, reason: 'invalid_record', details: [{ path: 'evidence.pageUrl', message: 'An evidence page must use the same official host as its attached source.' }] }
     const current = loaded.bundle.opportunities[0]
     const publishedAt = nextTimestampAfter(input.expectedUpdatedAt)
     const published: OpportunityRecord = { ...current, editorialState: 'published', recordMode: 'verified', checkedAt: publishedAt, updatedAt: publishedAt }
     const acceptedEvidence = loaded.bundle.evidence.map(item => ({ ...item, reviewState: 'accepted' as const, observedAt: publishedAt }))
     try { validateCatalogueBundle({ sources: loaded.bundle.sources, evidence: acceptedEvidence, opportunities: [published] }) }
-    catch { return { ok: false, reason: 'invalid_record' } }
+    catch (error) {
+      const message = error instanceof Error ? error.message : 'The card details do not match the catalogue format.'
+      return { ok: false, reason: 'invalid_record', details: [{ path: 'card', message }] }
+    }
     const results = await db.batch([
       db.prepare(`UPDATE opportunities SET editorial_state = 'published', record_mode = 'verified', checked_at = ?, published_at = ?, updated_at = ?
         WHERE opportunity_id = ? AND editorial_state IN ('draft', 'in_review') AND record_mode = 'illustrative' AND updated_at = ?

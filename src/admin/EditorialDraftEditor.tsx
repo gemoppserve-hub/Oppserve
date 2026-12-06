@@ -23,6 +23,16 @@ const dateStates = ['confirmed', 'estimated', 'unclear', 'conflicting', 'not_ann
 
 type ApiCall = <T>(path: string, init?: RequestInit) => Promise<T>
 
+function editorialErrorMessage(reason: unknown): string | null {
+  if (typeof reason !== 'object' || reason === null || !('details' in reason)) return null
+  const body = (reason as { details?: unknown }).details
+  if (typeof body !== 'object' || body === null || !('details' in body)) return null
+  const details = (body as { details?: unknown }).details
+  if (!Array.isArray(details)) return null
+  const messages = details.map(item => typeof item === 'object' && item !== null && 'message' in item && typeof item.message === 'string' ? item.message : '').filter(Boolean)
+  return messages.length ? messages.join(' ') : null
+}
+
 export default function EditorialDraftEditor({ opportunityId, suggestions, availableSources, apiCall, onClose, onChanged }: { opportunityId: string; suggestions?: DraftSuggestions; availableSources: AvailableSource[]; apiCall: ApiCall; onClose: () => void; onChanged: () => void }) {
   const [draft, setDraft] = useState<DraftDetail | null>(null)
   const [data, setData] = useState<DraftData | null>(null)
@@ -258,7 +268,7 @@ export default function EditorialDraftEditor({ opportunityId, suggestions, avail
       onChanged()
     } catch (reason) {
       const code = reason instanceof Error ? reason.message : ''
-      setError(code === 'stale_draft' ? 'This draft changed elsewhere. Reload it before saving.' : code === 'invalid_record' ? 'Check required details, claim evidence, and that every evidence page uses its source’s official or approved host.' : 'The draft could not be saved.')
+      setError(code === 'stale_draft' ? 'This draft changed elsewhere. Reload it before saving.' : editorialErrorMessage(reason) ?? (code === 'invalid_record' ? 'The draft could not be saved because one of its details or evidence links is invalid.' : 'The draft could not be saved.'))
     } finally { setBusy(false) }
   }
 
@@ -273,7 +283,7 @@ export default function EditorialDraftEditor({ opportunityId, suggestions, avail
       onChanged(); onClose()
     } catch (reason) {
       const code = reason instanceof Error ? reason.message : ''
-      setError(code === 'invalid_record' ? 'The card could not be published. Check its essential details and attached source, then refresh if the problem continues.' : code === 'stale_draft' ? 'This draft changed elsewhere. Reload it before publishing.' : 'The opportunity could not be published.')
+      setError(code === 'invalid_record' ? `The card could not be published. ${editorialErrorMessage(reason) ?? 'Check its essential details and attached source.'}` : code === 'stale_draft' ? 'This draft changed elsewhere. Reload it before publishing.' : 'The opportunity could not be published.')
     } finally { setBusy(false) }
   }
 

@@ -251,7 +251,7 @@ export async function handleEditorialCandidatesRequest(
     const body = await readEditorialBody(request)
     if (body === null) return json({ error: 'invalid_request' }, 400)
     const result = await saveEditorialDraft(env, { opportunityId: draftMatch[1], editorId: auth.principalId, payload: body })
-    if (!result.ok) return json({ error: result.reason }, result.reason === 'invalid_record' ? 422 : result.reason === 'not_found' ? 404 : result.reason === 'database_unavailable' ? 503 : result.reason === 'stale_draft' ? 409 : 500)
+    if (!result.ok) return json({ error: result.reason, details: result.details }, result.reason === 'invalid_record' ? 422 : result.reason === 'not_found' ? 404 : result.reason === 'database_unavailable' ? 503 : result.reason === 'stale_draft' ? 409 : 500)
     return json(result.value)
   }
   const publishMatch = url.pathname.match(/^\/api\/editorial\/drafts\/(opp-[a-f0-9]{32})\/publish$/)
@@ -260,7 +260,7 @@ export async function handleEditorialCandidatesRequest(
     const body = await readEditorialBody(request)
     if (typeof body !== 'object' || body === null || Array.isArray(body) || typeof (body as Record<string, unknown>).expectedUpdatedAt !== 'string' || Object.keys(body).some(key => key !== 'expectedUpdatedAt')) return json({ error: 'invalid_request' }, 400)
     const result = await publishEditorialDraft(env, { opportunityId: publishMatch[1], editorId: auth.principalId, expectedUpdatedAt: (body as { expectedUpdatedAt: string }).expectedUpdatedAt })
-    if (!result.ok) return json({ error: result.reason }, result.reason === 'invalid_record' ? 422 : result.reason === 'not_found' ? 404 : result.reason === 'database_unavailable' ? 503 : result.reason === 'stale_draft' ? 409 : 500)
+    if (!result.ok) return json({ error: result.reason, details: result.details }, result.reason === 'invalid_record' ? 422 : result.reason === 'not_found' ? 404 : result.reason === 'database_unavailable' ? 503 : result.reason === 'stale_draft' ? 409 : 500)
     return json(result.value)
   }
 

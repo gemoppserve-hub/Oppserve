@@ -113,7 +113,7 @@ export const opportunityRecordSchema = z.object({
   editorialState: z.enum(['candidate', 'draft', 'in_review', 'published', 'archived', 'rejected']),
   recordMode: z.enum(['illustrative', 'verified']),
   sourceIds: z.array(slugSchema).min(1),
-  evidenceIds: z.array(slugSchema).min(1),
+  evidenceIds: z.array(slugSchema),
   featured: z.boolean(),
   adminVerified: z.boolean().default(false),
   interestCount: z.number().int().nonnegative().default(0),
