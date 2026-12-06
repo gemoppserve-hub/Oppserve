@@ -138,6 +138,16 @@ async function evidencePagesBelongToLinkedSources(
   })
 }
 
+/** Publication requires safe, usable evidence links, while source-host differences remain a visible checklist warning. */
+function evidencePagesAreSafe(evidence: Array<{ pageUrl: string }>): boolean {
+  return evidence.every(item => {
+    try {
+      const page = new URL(item.pageUrl)
+      return page.protocol === 'https:' && !page.username && !page.password && (!page.port || page.port === '443')
+    } catch { return false }
+  })
+}
+
 async function loadDraftBundle(db: D1Database, opportunityId: string): Promise<{ row: OpportunityRow; bundle: CatalogueBundle } | null> {
   const row = await db.prepare(`
     SELECT * FROM opportunities WHERE opportunity_id = ? AND (
@@ -764,7 +774,7 @@ export async function saveEditorialDraft(
     const recordMode: OpportunityRecord['recordMode'] = isPublishedEdit ? 'verified' : 'illustrative'
     const sourceIds = loaded.bundle.opportunities[0].sourceIds
     if (parsed.data.evidence.some(item => !sourceIds.includes(item.sourceId))) return { ok: false, reason: 'invalid_record', details: [{ path: 'evidence.sourceId', message: 'Every evidence item must belong to a source attached to this card.' }] }
-    if (isPublishedEdit && !await evidencePagesBelongToLinkedSources(db, loaded.bundle.sources, parsed.data.evidence)) return { ok: false, reason: 'invalid_record', details: [{ path: 'evidence.pageUrl', message: 'An evidence page must use the same official host as its attached source.' }] }
+    if (isPublishedEdit && !evidencePagesAreSafe(parsed.data.evidence)) return { ok: false, reason: 'invalid_record', details: [{ path: 'evidence.pageUrl', message: 'Evidence links must use a secure HTTPS page without embedded credentials or a nonstandard port.' }] }
     const updatedAt = nextTimestampAfter(loaded.row.updated_at)
     const previousEvidence = new Map(loaded.bundle.evidence.map(item => [item.id, item]))
     const evidence: EvidenceRecord[] = parsed.data.evidence.map(item => {
@@ -846,7 +856,7 @@ export async function publishEditorialDraft(
     if (!loaded || !['draft', 'in_review'].includes(loaded.row.editorial_state)) return { ok: false, reason: 'not_found' }
     if (loaded.row.updated_at !== input.expectedUpdatedAt) return { ok: false, reason: 'stale_draft' }
     if (loaded.bundle.sources.some(source => !['trusted', 'suggested', 'pending'].includes(source.trustState))) return { ok: false, reason: 'invalid_record', details: [{ path: 'source', message: 'A source attached to this card is paused or rejected. Replace it with an available source to publish.' }] }
-    if (!await evidencePagesBelongToLinkedSources(env.CATALOGUE_DB, loaded.bundle.sources, loaded.bundle.evidence)) return { ok: false, reason: 'invalid_record', details: [{ path: 'evidence.pageUrl', message: 'An evidence page must use the same official host as its attached source.' }] }
+    if (!evidencePagesAreSafe(loaded.bundle.evidence)) return { ok: false, reason: 'invalid_record', details: [{ path: 'evidence.pageUrl', message: 'Evidence links must use a secure HTTPS page without embedded credentials or a nonstandard port.' }] }
     const current = loaded.bundle.opportunities[0]
     const publishedAt = nextTimestampAfter(input.expectedUpdatedAt)
     const published: OpportunityRecord = { ...current, editorialState: 'published', recordMode: 'verified', checkedAt: publishedAt, updatedAt: publishedAt }
