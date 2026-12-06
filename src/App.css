@@ -427,6 +427,7 @@
 .card-bottom { align-items: center; gap: 14px; padding-top: 11px; }
 .card-date { display: grid; gap: 5px; min-width: 0; }
 .date-label { color: #63766a; font: 600 12px/1.3 'DM Sans', sans-serif; }
+.card-date-kind { display: block; margin-top: 3px; color: #8a9189; font: 500 11px/1.3 'DM Sans', sans-serif; }
 .card-date-value { display: flex; align-items: center; gap: 7px; color: #354c40; font: 600 15px/1.35 'DM Sans', sans-serif; white-space: nowrap; }
 .date-provenance { flex: 0 0 auto; display: inline-grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; }
 .date-provenance-ai { border: 1px solid #d6dfd2; background: #f2f5ef; color: #5c7665; font: 700 9px/1 'DM Sans', sans-serif; letter-spacing: -.04em; }

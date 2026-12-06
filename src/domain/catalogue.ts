@@ -52,7 +52,13 @@ export function toOpportunityView(record: OpportunityRecord, bundle: CatalogueBu
   const linkedSources = sources.map(source => source.name)
   const funding = record.funding.state === 'confirmed' ? 'Confirmed' : record.funding.state === 'not_found' ? 'Not found' : 'Unclear'
   const summary = record.summary.split(/(?<=[.!?])\s+/).filter(sentence => !/\b(staff|editor|administrator|admin)\b/i.test(sentence)).join(' ').trim()
-  const availableDate = (claim: OpportunityRecord['eventDate']) => ['confirmed', 'rolling'].includes(claim.state) ? claim.displayLabel : 'Not available'
+  const availableDate = (claim: OpportunityRecord['eventDate']) => {
+    if (['confirmed', 'rolling'].includes(claim.state)) return claim.displayLabel
+    if (claim.state === 'estimated') return /^AI proposed .+; verify source$/.test(claim.displayLabel)
+      ? claim.displayLabel
+      : `AI proposed ${claim.displayLabel}; verify source`
+    return 'Not available'
+  }
   const availableEligibility = record.eligibility.state === 'stated' ? record.eligibility.displayLabel : 'Not available'
   const availableCost = ['confirmed', 'not_applicable'].includes(record.cost.state) ? record.cost.displayLabel : 'Not available'
   const availableFundingSummary = record.funding.state === 'confirmed' ? record.funding.summary : 'Not available'
