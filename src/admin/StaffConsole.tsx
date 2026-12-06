@@ -432,6 +432,7 @@ export default function StaffConsole() {
   const [draftPublishError, setDraftPublishError] = useState<DraftPublishError | null>(null)
   const [sources, setSources] = useState<SourceRecord[]>([])
   const [sourceError, setSourceError] = useState('')
+  const [trustedSourcesOpen, setTrustedSourcesOpen] = useState(false)
   const [nextCursor, setNextCursor] = useState<CandidateCursor | null>(null)
   const [olderCandidateCount, setOlderCandidateCount] = useState(0)
   const [showOlderCandidates, setShowOlderCandidates] = useState(false)
@@ -1138,10 +1139,26 @@ export default function StaffConsole() {
   }, [openOrganizer, session?.role])
 
   const trustedManualSources = sources.filter(source => source.trustState === 'trusted' && source.sourceEnabled)
+  const sourcesToEvaluate = sources.filter(source => source.trustState !== 'trusted')
+  const trustedSources = sources.filter(source => source.trustState === 'trusted')
   const publishedQuery = publishedSearch.trim().toLowerCase()
   const filteredPublished = publishedQuery
     ? published.filter(opportunity => [opportunity.title, opportunity.organizer, opportunity.summary].some(value => value.toLowerCase().includes(publishedQuery)))
     : published
+  const renderSourceCards = (items: SourceRecord[]) => <div className="staff-source-registry-list">{items.map(source => <article key={source.sourceId}>
+    <div className="staff-source-registry-main"><div><b>{source.name}</b><small>{sourceCategoryLabels[source.sourceCategory]} · {source.sourceSpecialties.length ? source.sourceSpecialties.map(id => fields.find(field => field.id === id)?.label ?? id).join(', ') : 'No field tags'} · trust rating {source.trustRating}/5 · {source.trustState} · suggested by {source.addedBy.replace('_', ' ')} · added {when(source.createdAt)}</small></div>{source.homepageUrl && <a href={source.homepageUrl} target="_blank" rel="noopener noreferrer">Official homepage <ExternalLinkIcon /></a>}</div>
+    <div className="staff-source-registry-state"><span>{source.trustState === 'paused' ? 'Paused' : source.collectionEnabled ? 'Monitored' : 'Not monitored'}</span><span>{source.latestRunState ? `Latest run: ${source.latestRunState}` : source.lastCheckedAt ? `Last checked ${when(source.lastCheckedAt)}` : 'Not collected'}</span></div>
+    {session?.role === 'administrator' && <div className="staff-source-registry-actions">
+      <div className="staff-source-rating"><span>Source trust rating</span><div className="staff-source-rating-stars" role="group" aria-label={`Source trust rating for ${source.name}`}>{[1, 2, 3, 4, 5].map(rating => <button key={rating} type="button" className={rating <= source.trustRating ? 'is-filled' : undefined} aria-label={`Set trust rating to ${rating} of 5 for ${source.name}`} aria-pressed={rating === source.trustRating} onClick={() => { if (rating !== source.trustRating) void changeSourceTrustRating(source, rating) }} disabled={Boolean(busy)}>{rating <= source.trustRating ? '★' : '☆'}</button>)}</div><span className="staff-source-rating-value">{source.trustRating}/5</span></div>
+      {(source.trustState === 'suggested' || source.trustState === 'pending' || source.trustState === 'paused') && <button type="button" onClick={() => void changeSourceTrust(source, 'trusted')} disabled={Boolean(busy)}>Trust source</button>}
+      {(source.trustState === 'suggested' || source.trustState === 'pending' || source.trustState === 'trusted') && <button type="button" onClick={() => void changeSourceTrust(source, source.trustState === 'trusted' ? 'paused' : 'rejected')} disabled={Boolean(busy)}>{source.trustState === 'trusted' ? 'Pause trust' : 'Reject'}</button>}
+      {source.trustState === 'rejected' && <button type="button" onClick={() => void changeSourceTrust(source, 'pending')} disabled={Boolean(busy)}>Restore to review</button>}
+      {source.trustState === 'trusted' && <button type="button" onClick={() => void setSourceMonitoring(source, !source.collectionEnabled)} disabled={Boolean(busy)}>{busy === `source-monitor:${source.sourceId}` ? 'Saving…' : source.collectionEnabled ? 'Stop monitoring' : 'Monitor source'}</button>}
+      {source.collectionEnabled && <button type="button" onClick={() => void runSourceCheck(source)} disabled={Boolean(busy) || !operations?.sourceCollectionEnabled} title={!operations?.sourceCollectionEnabled ? 'Resume source collection in Operations first.' : 'Runs one safe, budgeted check of this approved source.'}>{busy === `source-check:${source.sourceId}` ? 'Checking…' : 'Check source now'}</button>}
+    </div>}
+    {session?.role === 'administrator' && <details className="staff-source-policy"><summary>Edit source classification</summary><SourceProfileEditor sourceId={source.sourceId} sourceCategory={source.sourceCategory} sourceSpecialties={source.sourceSpecialties} profileVersion={source.sourceProfileVersion} onSaved={() => void load()} /></details>}
+    {session?.role === 'administrator' && <details className="staff-source-policy"><summary>Collection settings</summary><SourcePolicyEditor sourceId={source.sourceId} homepageUrl={source.homepageUrl} authorizationToken={googleStaffIdToken} onSaved={() => void load()} /></details>}
+  </article>)}</div>
   const currentSectionHeading = staffSectionHeadings[session ? activeSection : 'staff-signin'] ?? staffSectionHeadings['staff-signin']
   const editorialDestinations = [
     { id: 'staff-review', label: 'Review queue' },
@@ -1315,20 +1332,14 @@ export default function StaffConsole() {
             <fieldset className="staff-source-specialties"><legend>Relevant fields <small>optional; choose more than one</small></legend><div>{fields.map(field => <label key={field.id}><input type="checkbox" checked={sourceSpecialties.includes(field.id)} onChange={() => setSourceSpecialties(current => current.includes(field.id) ? current.filter(id => id !== field.id) : [...current, field.id])} />{field.label}</label>)}</div></fieldset>
           </form>
           </details>
-          {sources.length ? <div className="staff-source-registry-list">{sources.map(source => <article key={source.sourceId}>
-            <div className="staff-source-registry-main"><div><b>{source.name}</b><small>{sourceCategoryLabels[source.sourceCategory]} · {source.sourceSpecialties.length ? source.sourceSpecialties.map(id => fields.find(field => field.id === id)?.label ?? id).join(', ') : 'No field tags'} · priority {source.trustRating}/5 · {source.trustState} · suggested by {source.addedBy.replace('_', ' ')} · added {when(source.createdAt)}</small></div>{source.homepageUrl && <a href={source.homepageUrl} target="_blank" rel="noopener noreferrer">Official homepage <ExternalLinkIcon /></a>}</div>
-            <div className="staff-source-registry-state"><span>{source.trustState === 'paused' ? 'Paused' : source.collectionEnabled ? 'Monitored' : 'Not monitored'}</span><span>{source.latestRunState ? `Latest run: ${source.latestRunState}` : source.lastCheckedAt ? `Last checked ${when(source.lastCheckedAt)}` : 'Not collected'}</span></div>
-            {session.role === 'administrator' && <div className="staff-source-registry-actions">
-              <label>Source trust rating<select aria-label={`Source trust rating for ${source.name}`} value={source.trustRating} onChange={event => void changeSourceTrustRating(source, Number(event.target.value))} disabled={Boolean(busy)}>{[5, 4, 3, 2, 1].map(rating => <option key={rating} value={rating}>{rating} of 5</option>)}</select></label>
-              {(source.trustState === 'suggested' || source.trustState === 'pending' || source.trustState === 'paused') && <button type="button" onClick={() => void changeSourceTrust(source, 'trusted')} disabled={Boolean(busy)}>Trust source</button>}
-              {(source.trustState === 'suggested' || source.trustState === 'pending' || source.trustState === 'trusted') && <button type="button" onClick={() => void changeSourceTrust(source, source.trustState === 'trusted' ? 'paused' : 'rejected')} disabled={Boolean(busy)}>{source.trustState === 'trusted' ? 'Pause trust' : 'Reject'}</button>}
-              {source.trustState === 'rejected' && <button type="button" onClick={() => void changeSourceTrust(source, 'pending')} disabled={Boolean(busy)}>Restore to review</button>}
-              {source.trustState === 'trusted' && <button type="button" onClick={() => void setSourceMonitoring(source, !source.collectionEnabled)} disabled={Boolean(busy)}>{busy === `source-monitor:${source.sourceId}` ? 'Saving…' : source.collectionEnabled ? 'Stop monitoring' : 'Monitor source'}</button>}
-              {source.collectionEnabled && <button type="button" onClick={() => void runSourceCheck(source)} disabled={Boolean(busy) || !operations?.sourceCollectionEnabled} title={!operations?.sourceCollectionEnabled ? 'Resume source collection in Operations first.' : 'Runs one safe, budgeted check of this approved source.'}>{busy === `source-check:${source.sourceId}` ? 'Checking…' : 'Check source now'}</button>}
-            </div>}
-            {session.role === 'administrator' && <details className="staff-source-policy"><summary>Edit source classification</summary><SourceProfileEditor sourceId={source.sourceId} sourceCategory={source.sourceCategory} sourceSpecialties={source.sourceSpecialties} profileVersion={source.sourceProfileVersion} onSaved={() => void load()} /></details>}
-            {session.role === 'administrator' && <details className="staff-source-policy"><summary>Collection settings</summary><SourcePolicyEditor sourceId={source.sourceId} homepageUrl={source.homepageUrl} authorizationToken={googleStaffIdToken} onSaved={() => void load()} /></details>}
-          </article>)}</div> : <div className="staff-empty staff-source-empty">No sources in the registry yet.</div>}
+          <section className="staff-source-group" aria-labelledby="sources-to-evaluate-title">
+            <div className="staff-source-group-heading"><h3 id="sources-to-evaluate-title">Sources to evaluate</h3><span className="staff-count">{sourcesToEvaluate.length}</span></div>
+            {sourcesToEvaluate.length ? renderSourceCards(sourcesToEvaluate) : <div className="staff-empty staff-source-empty">No sources are waiting for evaluation.</div>}
+          </section>
+          <section className="staff-source-group staff-trusted-source-group" aria-labelledby="trusted-sources-title">
+            <button type="button" id="trusted-sources-title" className="staff-source-group-toggle" aria-expanded={trustedSourcesOpen} aria-controls="trusted-source-list" onClick={() => setTrustedSourcesOpen(open => !open)}><span><b>Trusted sources</b><small>{trustedSources.length} {trustedSources.length === 1 ? 'source' : 'sources'}</small></span><span className="staff-source-toggle-label">{trustedSourcesOpen ? 'Hide' : 'Show'}</span><span className={`staff-source-toggle-chevron ${trustedSourcesOpen ? 'is-open' : ''}`} aria-hidden="true">⌄</span></button>
+            {trustedSourcesOpen && <div id="trusted-source-list">{trustedSources.length ? renderSourceCards(trustedSources) : <div className="staff-empty staff-source-empty">No trusted sources yet.</div>}</div>}
+          </section>
           {session.role !== 'administrator' && <p className="staff-admin-note">Editors can suggest sources. An administrator must decide whether a source is trusted.</p>}
         </section>}
 
