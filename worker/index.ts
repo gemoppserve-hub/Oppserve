@@ -72,7 +72,10 @@ export default {
       return withWorkerSecurityHeaders(await handleAdminOperationsRequest(request, env, ctx.access))
     }
     if (url.pathname === '/api/editorial/session' || url.pathname === '/api/editorial/candidates' || url.pathname === '/api/editorial/extract-url-batch' ||
-      url.pathname === '/api/editorial/drafts' || url.pathname.startsWith('/api/editorial/drafts/') || url.pathname.startsWith('/api/editorial/candidates/')) {
+      url.pathname === '/api/editorial/drafts' || url.pathname.startsWith('/api/editorial/drafts/') ||
+      url.pathname === '/api/editorial/published' || url.pathname.startsWith('/api/editorial/published/') ||
+      url.pathname === '/api/editorial/archived' || url.pathname.startsWith('/api/editorial/archived/') ||
+      url.pathname.startsWith('/api/editorial/candidates/')) {
       return withWorkerSecurityHeaders(await handleEditorialCandidatesRequest(request, env, ctx.access))
     }
     if (url.pathname.startsWith('/api/editorial/sources/') && (url.pathname.endsWith('/policy') || url.pathname.endsWith('/discover-policy') || url.pathname.endsWith('/monitor'))) {
