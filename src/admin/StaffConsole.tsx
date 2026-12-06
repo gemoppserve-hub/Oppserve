@@ -485,7 +485,15 @@ export default function StaffConsole() {
       let legacyWorkflowError = ''
       try {
         const migrated = await api<{ failed: Array<{ title: string; reason: string }> }>('/api/admin/research-workflow/review-items/draft-pending', { method: 'POST', body: '{}' })
-        if (migrated.failed.length) legacyWorkflowError = `${migrated.failed.length} earlier research lead${migrated.failed.length === 1 ? '' : 's'} could not yet be moved to Drafts.`
+        if (migrated.failed.length) {
+          const reasonLabel = (reason: string) => reason === 'invalid_record' ? 'A saved field or evidence link needs attention.'
+            : reason === 'source_requires_admin_review' ? 'The source needs administrator review.'
+              : reason === 'source_not_trusted' ? 'The source cannot be attached yet.'
+                : reason === 'database_error' ? 'The draft could not be saved because of a storage error.'
+                  : `The draft could not be saved (${reason.replaceAll('_', ' ')}).`
+          const details = migrated.failed.map(item => `${item.title}: ${reasonLabel(item.reason)}`).join(' ')
+          legacyWorkflowError = `${migrated.failed.length} earlier research lead${migrated.failed.length === 1 ? '' : 's'} could not yet be moved to Drafts. ${details}`
+        }
       } catch { legacyWorkflowError = 'Earlier research leads could not be moved to Drafts. Refresh to retry.' }
       await refreshCandidateQueue()
       try {
