@@ -11,6 +11,7 @@ Use these rules when adding or adjusting Oppserve controls, action rows, cards, 
 5. **Use short, verb-first action labels.** Prefer “Edit” or “Publish” over descriptions of the destination. Use one clear primary action and quieter styling for secondary actions.
 6. **Decorate only the text that is a link or action label.** Keep adjacent arrows and icons outside the underline and aligned with the label.
 7. **Check the layout at wide and narrow widths.** At narrow widths, remove surplus container padding before stacking controls; keep short action buttons side by side when they still fit.
+8. **Keep controls reachable in long open sections.** Pin an expanded section heading below the workspace and editor toolbars so its collapse control stays visible while the section content scrolls; give it an opaque background so text does not show through.
 
 ## Basis
 
