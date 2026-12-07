@@ -401,6 +401,38 @@
 
 .section-heading-after-deadlines { margin-top: 24px; }
 
+.past-deadlines-section { margin-top: 30px; overflow: hidden; border: 1px solid #d7dcda; border-radius: 16px; background: #f0f2f1; }
+.past-deadlines-toggle { width: 100%; min-height: 62px; display: flex; align-items: center; gap: 12px; padding: 12px 18px; border: 0; background: transparent; color: #606b65; text-align: left; cursor: pointer; }
+.past-deadlines-toggle:hover { background: #e9edeb; }
+.past-deadlines-toggle:focus-visible { outline: 3px solid #8fa99a; outline-offset: -3px; }
+.past-deadlines-title { color: #53615a; font: 600 15px 'Manrope',sans-serif; }
+.past-deadlines-hint { color: #87918c; font: 12px 'DM Sans',sans-serif; }
+.past-deadlines-count { display: inline-grid; min-width: 24px; height: 24px; place-items: center; margin-left: auto; border: 1px solid #d0d7d3; border-radius: 99px; background: #e8ecea; color: #67736d; font: 600 12px 'DM Sans',sans-serif; }
+.past-deadlines-chevron { width: 19px; height: 19px; flex: 0 0 19px; margin-left: auto; fill: none; stroke: #77847d; stroke-linecap: round; stroke-linejoin: round; stroke-width: 1.8; transition: transform .18s ease; }
+.past-deadlines-count + .past-deadlines-chevron { margin-left: 0; }
+.past-deadlines-section.is-open .past-deadlines-chevron { transform: rotate(180deg); }
+.past-deadlines-content { padding: 14px 16px 16px; border-top: 1px solid #d9dfdc; }
+.past-deadlines-description, .past-deadlines-status { color: #78827d; font: 13px/1.5 'DM Sans',sans-serif; }
+.past-deadlines-description { margin-bottom: 13px; }
+.past-deadlines-grid { gap: 12px; }
+.past-deadline-card { border-color: #d6dbd8 !important; background: #e9edeb !important; box-shadow: none !important; animation: none !important; }
+.past-deadline-card:hover { border-color: #c5cfca !important; box-shadow: none !important; transform: none !important; }
+.past-deadline-card .card-host, .past-deadline-card .card-main p, .past-deadline-card .card-date-kind { color: #828b86; }
+.past-deadline-card .card-main h3 { color: #56635c; }
+.past-deadline-card .card-tags span { border-color: #d7ddda; background: #edf0ee; color: #737e77; }
+.past-deadline-card .card-bottom { border-color: #d5dbd8; }
+.past-deadline-card .card-bottom b { color: #626f67; }
+.past-deadline-card .save-button:not(.saved) { color: #989f9b; }
+.availability-deadline-passed { color: #7e8882; }
+.past-deadlines-error { display: flex; align-items: center; gap: 10px; margin: 10px 0; color: #717c75; font: 13px/1.5 'DM Sans',sans-serif; }
+.past-deadlines-error button { border: 0; background: transparent; color: #466452; font: 600 13px 'DM Sans',sans-serif; text-decoration: underline; cursor: pointer; }
+
+@media (max-width: 780px) {
+  .past-deadlines-section { margin-top: 22px; border-radius: 14px; }
+  .past-deadlines-toggle { min-height: 58px; gap: 9px; padding: 11px 14px; }
+  .past-deadlines-content { padding: 12px 12px 14px; }
+}
+
 @media (max-width: 360px) {
   .welcome-text h1 { font-size: 29px; }
   .topbar-right { gap: 4px; }

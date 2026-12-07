@@ -179,6 +179,11 @@ function hasUpcomingDeadline(item: Pick<Opportunity, 'openState' | 'deadlineStat
   return ['open', 'unknown'].includes(item.openState) && ['confirmed', 'estimated'].includes(item.deadlineState) && days !== null && days >= 0 && days <= upcomingDeadlineWindowDays
 }
 
+function hasPassedDeadline(item: Pick<Opportunity, 'deadlineState' | 'deadlineSort'>, now: Date): boolean {
+  const days = daysUntilDate(item.deadlineSort, now)
+  return ['confirmed', 'estimated'].includes(item.deadlineState) && days !== null && days < 0
+}
+
 function formatSnapshotTime(value: string): string {
   const date = new Date(value)
   return Number.isFinite(date.getTime()) ? date.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }) : 'an unknown time'
@@ -197,6 +202,11 @@ function App() {
   const [localStorageAvailable, setLocalStorageAvailable] = useState(browserStorageAvailable)
   const [catalogue, setCatalogue] = useState<CatalogueBundle>(localCatalogueFallback)
   const [browseCatalogue, setBrowseCatalogue] = useState<CatalogueBundle | null>(null)
+  const [pastDeadlineCatalogue, setPastDeadlineCatalogue] = useState<CatalogueBundle | null>(null)
+  const [pastDeadlinesOpen, setPastDeadlinesOpen] = useState(false)
+  const [pastDeadlinesLoadError, setPastDeadlinesLoadError] = useState(false)
+  const [pastDeadlinesTruncated, setPastDeadlinesTruncated] = useState(false)
+  const [pastDeadlinesRetry, setPastDeadlinesRetry] = useState(0)
   const [curatedOpportunities, setCuratedOpportunities] = useState<{ deadlines: Opportunity[]; support: Opportunity[]; recentlyChecked: Opportunity[]; newlyAdded: Opportunity[] } | null>(null)
   const [discoveryFailed, setDiscoveryFailed] = useState(false)
   const [catalogueMode, setCatalogueMode] = useState<CatalogueMode>(import.meta.env.DEV ? 'illustrative' : 'loading')
@@ -503,10 +513,15 @@ function App() {
       const availability = (record: typeof records[number]) => screen === 'Explore' && preferences.completed
         ? record.openState === 'open' ? 0 : record.openState === 'unknown' ? 1 : 2
         : 0
+      const isPastDeadlineRecord = (record: typeof records[number]) => {
+        const days = daysUntilDate(record.deadline.startsOn, discoveryClock)
+        return ['confirmed', 'estimated'].includes(record.deadline.state) && days !== null && days < 0
+      }
       records.sort((a, b) => {
         const aHasDeadlinePriority = isDeadlinePriority(a)
         const bHasDeadlinePriority = isDeadlinePriority(b)
-        return Number(bHasDeadlinePriority) - Number(aHasDeadlinePriority) ||
+        return Number(isPastDeadlineRecord(a)) - Number(isPastDeadlineRecord(b)) ||
+          Number(bHasDeadlinePriority) - Number(aHasDeadlinePriority) ||
           (aHasDeadlinePriority && bHasDeadlinePriority ? (a.deadline.startsOn ?? '').localeCompare(b.deadline.startsOn ?? '') : 0) ||
           Number(trusted(b)) - Number(trusted(a)) || availability(a) - availability(b) || relevance(b.id) - relevance(a.id) ||
           (a.deadline.startsOn ?? '9999-12-31').localeCompare(b.deadline.startsOn ?? '9999-12-31') || a.id.localeCompare(b.id)
@@ -515,10 +530,61 @@ function App() {
     return records.map(record => toOpportunityView(record, activeCatalogue))
   }, [screen, saved, preferences, kindFilter, fieldFilter, fundingFilter, openFilter, locationFilter, sortFilter, query, catalogue, browseCatalogue, catalogueMode, discoveryClock])
 
+  useEffect(() => {
+    if (!pastDeadlinesOpen || pastDeadlineCatalogue || catalogueMode === 'loading') return
+    if (catalogueMode !== 'live') return
+    const controller = new AbortController()
+    const loadPastCatalogue = async () => {
+      let allRecords = emptyCatalogue
+      let offset = 0
+      let hasMore = true
+      let pages = 0
+      try {
+        while (hasMore && pages < 101) {
+          const response = await fetch(`/api/catalogue?limit=50&offset=${offset}&sort=deadline`, { signal: controller.signal })
+          if (!response.ok) throw new Error('Past opportunities could not be loaded')
+          const payload: unknown = await response.json()
+          if (!payload || typeof payload !== 'object' || !('data' in payload)) throw new Error('Invalid catalogue response')
+          const bundle = validateCatalogueBundle(catalogueBundleSchema.parse(payload.data))
+          allRecords = mergeCatalogue(allRecords, bundle)
+          const pagination = 'pagination' in payload && payload.pagination && typeof payload.pagination === 'object'
+            ? payload.pagination as { limit?: unknown; offset?: unknown; hasMore?: unknown }
+            : null
+          hasMore = pagination?.hasMore === true
+          offset = typeof pagination?.offset === 'number' && typeof pagination.limit === 'number'
+            ? pagination.offset + pagination.limit
+            : offset + 50
+          pages += 1
+        }
+        if (controller.signal.aborted) return
+        setPastDeadlineCatalogue(allRecords)
+        setPastDeadlinesTruncated(hasMore)
+      } catch {
+        if (!controller.signal.aborted) setPastDeadlinesLoadError(true)
+      }
+    }
+    void loadPastCatalogue()
+    return () => controller.abort()
+  }, [pastDeadlinesOpen, pastDeadlineCatalogue, catalogueMode, pastDeadlinesRetry])
+
+  const currentOpportunities = useMemo(
+    () => visibleOpportunities.filter(item => !hasPassedDeadline(item, discoveryClock)),
+    [visibleOpportunities, discoveryClock],
+  )
+  const pastDeadlineOpportunities = useMemo(() => {
+    const bundle = pastDeadlineCatalogue ?? catalogue
+    return bundle.opportunities
+      .map(record => toOpportunityView(record, bundle))
+      .filter(item => hasPassedDeadline(item, discoveryClock))
+      .sort((a, b) => (b.deadlineSort ?? '').localeCompare(a.deadlineSort ?? '') || a.id.localeCompare(b.id))
+  }, [pastDeadlineCatalogue, catalogue, discoveryClock])
+  const pastDeadlinesLoading = pastDeadlinesOpen && catalogueMode === 'live' && !pastDeadlineCatalogue && !pastDeadlinesLoadError
+
   const discoverySections = useMemo(() => {
     if (curatedOpportunities) {
       const rankByField = (item: Opportunity) => item.fields.some(field => preferences.fields.includes(field)) ? 1 : 0
       const applyLocalPreferences = (items: Opportunity[], preserveDeadlineOrder = false) => items
+        .filter(item => !hasPassedDeadline(item, discoveryClock))
         .filter(item => preferences.types.includes(item.kind))
         .sort((a, b) => {
           const aHasDeadlinePriority = hasUpcomingDeadline(a, discoveryClock)
@@ -537,7 +603,7 @@ function App() {
     }
     const now = discoveryClock
     const recentCutoff = now.getTime() - 30 * 86_400_000
-    const deadlines = visibleOpportunities
+    const deadlines = currentOpportunities
       .filter(item => item.openState === 'open' && ['confirmed', 'estimated'].includes(item.deadlineState))
       .filter(item => {
         const days = daysUntilDate(item.deadlineSort, now)
@@ -545,10 +611,10 @@ function App() {
       })
       .sort((a, b) => (a.deadlineSort ?? '').localeCompare(b.deadlineSort ?? ''))
       .slice(0, 3)
-    const support = visibleOpportunities
+    const support = currentOpportunities
       .filter(item => item.funding === 'Confirmed' && item.openState !== 'closed')
       .slice(0, 3)
-    const recentlyChecked = visibleOpportunities
+    const recentlyChecked = currentOpportunities
       .filter(item => item.recordMode === 'verified' && item.checkedAt !== null)
       .filter(item => {
         const checkedAt = Date.parse(item.checkedAt ?? '')
@@ -557,7 +623,7 @@ function App() {
       .sort((a, b) => (b.checkedAt ?? '').localeCompare(a.checkedAt ?? ''))
       .slice(0, 3)
     return { deadlines, support, recentlyChecked, newlyAdded: [] }
-  }, [visibleOpportunities, curatedOpportunities, preferences.fields, preferences.types, discoveryClock])
+  }, [currentOpportunities, curatedOpportunities, preferences.fields, preferences.types, discoveryClock])
 
   const loadMoreCatalogue = async () => {
       if (catalogueMode !== 'live' || catalogueLoadingMore || !catalogueHasMore) return
@@ -690,13 +756,21 @@ function App() {
     setLocationFilter('all')
     setSortFilter('deadline')
   }
+  const togglePastDeadlines = () => {
+    const opening = !pastDeadlinesOpen
+    setPastDeadlinesOpen(opening)
+    if (!opening || pastDeadlineCatalogue) return
+    setPastDeadlinesLoadError(false)
+    setPastDeadlinesTruncated(false)
+    if (catalogueMode !== 'live' && catalogueMode !== 'loading') setPastDeadlineCatalogue(catalogue)
+  }
   const browseDeadlines = () => { clearBrowseFilters(); setOpenFilter('open'); setScreen('Browse') }
   const browseSupport = () => { clearBrowseFilters(); setFundingFilter('confirmed'); setScreen('Browse') }
   const deadlinesContainSaved = discoverySections.deadlines.some(item => saved.includes(item.id))
   const appearsInDeadlines = (item: Opportunity) => discoverySections.deadlines.some(deadline => sameHomepageOpportunity(item, deadline))
-  const pickedOpportunities = visibleOpportunities.filter(item => !appearsInDeadlines(item)).slice(0, 3)
+  const pickedOpportunities = currentOpportunities.filter(item => !appearsInDeadlines(item)).slice(0, 3)
   const supportOpportunities = discoverySections.support.filter(item => !appearsInDeadlines(item))
-  const picksAreShownInDeadlines = visibleOpportunities.length > 0 && pickedOpportunities.length === 0 && visibleOpportunities.some(appearsInDeadlines)
+  const picksAreShownInDeadlines = currentOpportunities.length > 0 && pickedOpportunities.length === 0 && currentOpportunities.some(appearsInDeadlines)
   const appliedFilterCount = [
     Boolean(query.trim()), kindFilter !== 'All opportunities', fieldFilter !== 'all',
     fundingFilter !== 'all', openFilter !== 'all', locationFilter !== 'all', sortFilter !== 'deadline',
@@ -771,12 +845,27 @@ function App() {
           {preferences.fields.length > 0 && <div className="match-note"><Glyph>✳</Glyph><span>Shaped around <b>{selectedFields.map(field => field.label.split(' &')[0]).join(' · ')}</b> and your interests</span><button onClick={editPreferences}>Adjust</button></div>}
           {pickedOpportunities.length > 0 ? <div className="opportunity-grid">{pickedOpportunities.map((item, index) => <OpportunityCard key={item.id} item={item} index={index} saved={saved.includes(item.id)} interestCount={interestCounts.get(item.id) ?? item.interestCount} onSave={toggleSaved} onOpen={openOpportunity} reason={matchingReason(item)} />)}</div> : catalogueMode !== 'loading' && <div className="explore-empty-state" role="status">
             <span className="explore-empty-mark" aria-hidden="true"><Glyph>✳</Glyph></span>
-            <div><h3>{picksAreShownInDeadlines ? 'Upcoming deadlines are listed in their section.' : catalogue.opportunities.length ? 'Nothing matches your current focus.' : catalogueMode === 'live' ? 'More opportunities are coming soon.' : catalogueMode === 'unavailable' ? 'The opportunity catalogue is unavailable.' : 'No listings are available in this saved view.'}</h3>
-              <p>{picksAreShownInDeadlines ? 'Each opportunity appears once on this page.' : catalogue.opportunities.length ? 'Try broadening your opportunity types or interests to see more of the catalogue.' : catalogueMode === 'live' ? 'Listings appear here when opportunity details are available.' : catalogueMode === 'unavailable' ? 'Try again when the catalogue is reachable. Fictional examples are kept out of this view.' : 'Refresh the public catalogue when you are online to see current opportunities.'}</p></div>
+            <div><h3>{picksAreShownInDeadlines ? 'Upcoming deadlines are listed in their section.' : currentOpportunities.length ? 'Nothing matches your current focus.' : pastDeadlineOpportunities.length ? 'The listed deadlines have passed.' : catalogue.opportunities.length ? 'Nothing matches your current focus.' : catalogueMode === 'live' ? 'More opportunities are coming soon.' : catalogueMode === 'unavailable' ? 'The opportunity catalogue is unavailable.' : 'No listings are available in this saved view.'}</h3>
+              <p>{picksAreShownInDeadlines ? 'Each opportunity appears once on this page.' : currentOpportunities.length ? 'Try broadening your opportunity types or interests to see more of the catalogue.' : pastDeadlineOpportunities.length ? 'Past opportunities are kept in the reference section below.' : catalogue.opportunities.length ? 'Try broadening your opportunity types or interests to see more of the catalogue.' : catalogueMode === 'live' ? 'Listings appear here when opportunity details are available.' : catalogueMode === 'unavailable' ? 'Try again when the catalogue is reachable. Fictional examples are kept out of this view.' : 'Refresh the public catalogue when you are online to see current opportunities.'}</p></div>
             <button onClick={picksAreShownInDeadlines ? browseDeadlines : catalogue.opportunities.length ? editPreferences : () => setScreen('Browse')}>{picksAreShownInDeadlines ? 'See upcoming deadlines' : catalogue.opportunities.length ? 'Adjust my focus' : 'Browse the catalogue'} <Glyph className="glyph-compact">→</Glyph></button>
           </div>}
           {!deadlinesContainSaved && <DiscoverySection eyebrow="PLAN AHEAD" title="Deadlines coming up" description="Open calls with a confirmed or estimated deadline in the next 30 days." items={discoverySections.deadlines} actionLabel="See open calls" onAction={browseDeadlines} onOpen={openOpportunity} onSave={toggleSaved} savedIds={saved} interestCounts={interestCounts} />}
           <DiscoverySection eyebrow="SUPPORT FOR PARTICIPATION" title="Funding and fee support" description="Support is highlighted only when the source provides evidence for it." items={supportOpportunities} actionLabel="See available support" onAction={browseSupport} onOpen={openOpportunity} onSave={toggleSaved} savedIds={saved} interestCounts={interestCounts} />
+          {catalogueMode !== 'loading' && <section className={`past-deadlines-section${pastDeadlinesOpen ? ' is-open' : ''}`} aria-label="Past deadlines reference">
+            <button className="past-deadlines-toggle" type="button" aria-expanded={pastDeadlinesOpen} onClick={togglePastDeadlines}>
+              <span className="past-deadlines-title">Past deadlines</span>
+              <span className="past-deadlines-hint">Reference only</span>
+              {pastDeadlineCatalogue && <span className="past-deadlines-count">{pastDeadlineOpportunities.length}</span>}
+              <svg className="past-deadlines-chevron" viewBox="0 0 20 20" aria-hidden="true"><path d="m5 7.5 5 5 5-5" /></svg>
+            </button>
+            {pastDeadlinesOpen && <div className="past-deadlines-content">
+              <p className="past-deadlines-description">Earlier opportunities are sorted by the most recently passed deadline.</p>
+              {pastDeadlinesLoading && <p className="past-deadlines-status" role="status">Loading past opportunities…</p>}
+              {pastDeadlinesLoadError && <div className="past-deadlines-error" role="status"><span>Could not load the full past-deadline list.</span><button type="button" onClick={() => { setPastDeadlinesLoadError(false); setPastDeadlinesTruncated(false); setPastDeadlinesRetry(retry => retry + 1) }}>Try again</button></div>}
+              {pastDeadlinesTruncated && <p className="past-deadlines-status" role="status">The list reached its maximum page limit; some older records may not be shown.</p>}
+              {pastDeadlineOpportunities.length > 0 ? <div className="opportunity-grid past-deadlines-grid">{pastDeadlineOpportunities.map((item, index) => <OpportunityCard key={item.id} item={item} index={index} saved={saved.includes(item.id)} interestCount={interestCounts.get(item.id) ?? item.interestCount} onSave={toggleSaved} onOpen={openOpportunity} historical />)}</div> : !pastDeadlinesLoading && !pastDeadlinesLoadError && <p className="past-deadlines-status">There are no past deadlines to show yet.</p>}
+            </div>}
+          </section>}
         </>}
         {screen !== 'Explore' && <>
           <section className="listing-heading"><div className="eyebrow"><span className="eyebrow-line" /> THE OPPORTUNITY CATALOGUE</div><h1 ref={screenHeadingRef} tabIndex={-1}>{screen === 'Saved' ? <>Your saved<br /><em>opportunities.</em></> : <>All opportunities<br /><em>in one place.</em></>}</h1><p>{screen === 'Saved' ? 'Opportunities you’ve kept for later.' : 'Use a quick search or a few filters to narrow the catalogue.'}</p></section>
@@ -797,7 +886,7 @@ function App() {
             </div>}
           </div>
           <div className="results-meta"><span>{browseLoading ? 'Searching the opportunity catalogue…' : `${visibleOpportunities.length} ${visibleOpportunities.length === 1 ? 'opportunity' : 'opportunities'} in this page${catalogueHasMore ? ' · more available below' : ''}`}</span><span>{catalogueMode === 'live' ? 'Current opportunities' : catalogueMode === 'cached' ? 'Saved public snapshot' : catalogueMode === 'illustrative' ? 'Fictional preview records' : 'No catalogue records'}</span></div>
-          {browseLoading ? <div className="empty-state browse-state"><Glyph>⌕</Glyph><h2>Looking through the catalogue</h2><p>Applying your refinements to current opportunities.</p></div> : browseFailed ? <div className="empty-state browse-state"><Glyph>!</Glyph><h2>Couldn’t load this catalogue view.</h2><p>Your filters remain in this browser. Try the request again.</p><button className="outline-button" onClick={() => setBrowseRetry(value => value + 1)}>Try again <Glyph className="glyph-compact">↻</Glyph></button></div> : visibleOpportunities.length ? <div className="browse-list">{visibleOpportunities.map((item, index) => <OpportunityCard key={item.id} item={item} index={index} saved={saved.includes(item.id)} interestCount={interestCounts.get(item.id) ?? item.interestCount} onSave={toggleSaved} onOpen={openOpportunity} compact />)}</div> : <div className="empty-state"><Glyph>⌕</Glyph><h2>{screen === 'Saved' ? 'Your shortlist is still open.' : 'Nothing in this view yet.'}</h2><p>{screen === 'Saved' ? 'Save an opportunity to keep it close.' : catalogueHasMore ? 'No matches on this page. Load more to continue through the filtered results, or adjust your refinements.' : 'Try a different search or adjust your refinements.'}</p><button className="outline-button" onClick={() => { clearBrowseFilters(); if (screen === 'Saved') setScreen('Explore') }}>Reset refinements <Glyph className="glyph-compact">→</Glyph></button></div>}
+          {browseLoading ? <div className="empty-state browse-state"><Glyph>⌕</Glyph><h2>Looking through the catalogue</h2><p>Applying your refinements to current opportunities.</p></div> : browseFailed ? <div className="empty-state browse-state"><Glyph>!</Glyph><h2>Couldn’t load this catalogue view.</h2><p>Your filters remain in this browser. Try the request again.</p><button className="outline-button" onClick={() => setBrowseRetry(value => value + 1)}>Try again <Glyph className="glyph-compact">↻</Glyph></button></div> : visibleOpportunities.length ? <div className="browse-list">{visibleOpportunities.map((item, index) => <OpportunityCard key={item.id} item={item} index={index} saved={saved.includes(item.id)} interestCount={interestCounts.get(item.id) ?? item.interestCount} onSave={toggleSaved} onOpen={openOpportunity} compact historical={hasPassedDeadline(item, discoveryClock)} />)}</div> : <div className="empty-state"><Glyph>⌕</Glyph><h2>{screen === 'Saved' ? 'Your shortlist is still open.' : 'Nothing in this view yet.'}</h2><p>{screen === 'Saved' ? 'Save an opportunity to keep it close.' : catalogueHasMore ? 'No matches on this page. Load more to continue through the filtered results, or adjust your refinements.' : 'Try a different search or adjust your refinements.'}</p><button className="outline-button" onClick={() => { clearBrowseFilters(); if (screen === 'Saved') setScreen('Explore') }}>Reset refinements <Glyph className="glyph-compact">→</Glyph></button></div>}
           {screen === 'Browse' && catalogueHasMore && !browseLoading && !browseFailed && <div className="catalogue-more"><button className="outline-button" onClick={loadMoreCatalogue} disabled={catalogueLoadingMore}>{catalogueLoadingMore ? 'Loading…' : 'Load more opportunities'} <span>↓</span></button>{loadMoreFailed && <p role="status">Could not load the next page. You can try again.</p>}</div>}
         </>}
         <footer className="page-footer"><span>OPPSERVE <b>·</b> EARLY PREVIEW</span><span>{catalogueMode === 'live' ? 'Listings include source evidence. Confirm current dates and terms with the organizer.' : catalogueMode === 'cached' ? 'Saved catalogue snapshot. Confirm current dates and terms with the organizer.' : catalogueMode === 'illustrative' ? 'Fictional examples; live listings are not connected.' : 'Catalogue records are not available right now.'}</span></footer>
@@ -892,20 +981,20 @@ function sameHomepageOpportunity(left: Opportunity, right: Opportunity) {
   return sharedDate || sharedPage || (sharedDomain && sameOrganizer)
 }
 
-function OpportunityCard({ item, index, saved, interestCount, onSave, onOpen, compact = false, reason }: { item: Opportunity; index: number; saved: boolean; interestCount: number; onSave: (id: string) => void; onOpen: (item: Opportunity) => void; compact?: boolean; reason?: string }) {
+function OpportunityCard({ item, index, saved, interestCount, onSave, onOpen, compact = false, reason, historical = false }: { item: Opportunity; index: number; saved: boolean; interestCount: number; onSave: (id: string) => void; onOpen: (item: Opportunity) => void; compact?: boolean; reason?: string; historical?: boolean }) {
   const openingDate = item.summary.match(/^Applications expected to open (\d{4}-\d{2}-\d{2})\b/)?.[1]
   const [todayLabel] = useState(() => {
     const today = new Date()
     return `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`
   })
   const opensLater = item.openState === 'unknown' && Boolean(openingDate && openingDate > todayLabel)
-  const availabilityLabel = item.openState === 'open' ? 'Open' : item.openState === 'closed' ? 'Closed' : opensLater ? 'Opens later' : null
-  const availabilityClass = opensLater ? 'opening-later' : item.openState
+  const availabilityLabel = historical ? 'Deadline passed' : item.openState === 'open' ? 'Open' : item.openState === 'closed' ? 'Closed' : opensLater ? 'Opens later' : null
+  const availabilityClass = historical ? 'deadline-passed' : opensLater ? 'opening-later' : item.openState
   const markedDate = item.deadline !== 'Not available'
     ? { value: item.deadline, kind: 'Submission deadline' }
     : item.date !== 'Not available' ? { value: item.date, kind: 'Event date' } : null
   const sourceLogos = item.sources.filter(source => source.logoUrl)
-  return <article className={`opportunity-card ${compact ? 'compact-card' : ''}`} style={{ animationDelay: `${index * 70}ms` }}>
+  return <article className={`opportunity-card ${compact ? 'compact-card' : ''} ${historical ? 'past-deadline-card' : ''}`} style={{ animationDelay: `${index * 70}ms` }}>
     <div className="card-top"><div className="card-labels"><span className={`kind-tag kind-${item.kind.toLowerCase()}`}><i />{item.kind}</span>{availabilityLabel && <span className={`availability-tag availability-${availabilityClass}`}>{availabilityLabel}</span>}{item.recordMode === 'verified' && <span className={`source-trust-tag source-trust-${item.sourceTrust ?? 'community-shared'}`}>{item.sourceTrust === 'trusted' ? 'Trusted source' : 'Source not vetted'}</span>}</div><div className="save-control">{item.recordMode === 'verified' && <span className="interest-count" title={`${interestCount} shared saves`}>{interestCount} saved</span>}<button className={`save-button ${saved ? 'saved' : ''}`} aria-label={saved ? 'Remove from saved opportunities' : 'Save opportunity'} aria-pressed={saved} onClick={() => onSave(item.id)}><Glyph>{saved ? '♥' : '♡'}</Glyph></button></div></div>
     <button className="card-main" onClick={() => onOpen(item)}><span className="card-source-line"><span className="card-host">{item.host}</span>{sourceLogos.length > 0 && <span className="card-source-logos">{sourceLogos.map(source => <img key={source.logoUrl} className="card-source-logo" src={source.logoUrl ?? undefined} alt="" title={source.name} loading="lazy" referrerPolicy="no-referrer" onError={event => { event.currentTarget.hidden = true }} />)}</span>}</span><h3>{item.title}{item.adminVerified && <AdminVerifiedBadge />}</h3><p>{item.summary}</p></button>
     {reason && <div className="card-match"><Glyph>✳</Glyph>{reason}</div>}
