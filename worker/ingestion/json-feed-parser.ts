@@ -16,6 +16,7 @@ function cleanText(value: unknown, maximumLength: number): string {
   if (typeof value !== 'string') return ''
   return Array.from(value
     .replace(/<[^>]*>/g, ' ')
+    // eslint-disable-next-line no-control-regex -- remove XML-illegal control characters found in HTML-bearing feed text.
     .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim()).slice(0, maximumLength).join('')

@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react'
+import { useState, type FormEvent } from 'react'
 import { fields, type FieldId } from '../domain/taxonomy.js'
 import { sourceCategories, sourceCategoryLabels, type SourceCategory } from '../domain/source.js'
 
@@ -17,12 +17,6 @@ export default function SourceProfileEditor({ sourceId, sourceCategory: initialC
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
-
-  useEffect(() => {
-    setSourceCategory(initialCategory)
-    setSourceSpecialties(initialSpecialties)
-    setProfileVersion(initialVersion)
-  }, [initialCategory, initialSpecialties, initialVersion])
 
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()

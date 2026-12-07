@@ -1,9 +1,9 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import { researchWorkflowPrompt } from '../domain/research-workflow-prompts.js'
 import './PromptPlayground.css'
 
 type PromptWorkflowResult = {
-  provider: 'openrouter' | 'groq' | 'gemini' | 'manual'
+  provider: 'openrouter' | 'groq' | 'gemini' | 'cloudflare_workers_ai' | 'manual'
   requestedModel: string
   servedModel: string | null
   webSearchRequested: boolean
@@ -46,9 +46,33 @@ function parseReviewItems(response: string | undefined): ReviewItem[] {
       const record = item as Record<string, unknown>
       if (typeof record.title !== 'string' || typeof record.organizer !== 'string' || typeof record.sourceUrl !== 'string') return []
       try { if (new URL(record.sourceUrl).protocol !== 'https:') return [] } catch { return [] }
-      return [{ ...record, title: record.title, organizer: record.organizer, sourceUrl: record.sourceUrl }]
+      const normalized = { ...record }
+      if (Array.isArray(record.evidence)) {
+        const evidence = record.evidence.map(entry => {
+          if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) return entry
+          const citation = entry as Record<string, unknown>
+          if (!Object.prototype.hasOwnProperty.call(citation, 'URL')) return citation
+          if (Object.prototype.hasOwnProperty.call(citation, 'url') && citation.url !== citation.URL) return null
+          const { URL: uppercaseUrl, ...canonical } = citation
+          return { ...canonical, url: canonical.url ?? uppercaseUrl }
+        })
+        if (evidence.some(entry => entry === null)) return []
+        normalized.evidence = evidence
+      }
+      return [{ ...normalized, title: record.title, organizer: record.organizer, sourceUrl: record.sourceUrl }]
     }).slice(0, 30)
   } catch { return [] }
+}
+
+function hasLegacyUppercaseEvidenceUrl(response: string | undefined): boolean {
+  if (!response) return false
+  try {
+    const value: unknown = JSON.parse(response.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, ''))
+    return Array.isArray(value) && value.some(item => typeof item === 'object' && item !== null &&
+      Array.isArray((item as Record<string, unknown>).evidence) &&
+      ((item as Record<string, unknown>).evidence as unknown[]).some(entry => typeof entry === 'object' && entry !== null &&
+        Object.prototype.hasOwnProperty.call(entry, 'URL') && !Object.prototype.hasOwnProperty.call(entry, 'url')))
+  } catch { return false }
 }
 
 function parseReviewItemsOutput(response: string): ReviewItem[] {
@@ -202,8 +226,44 @@ export default function PromptPlayground({ apiCall }: { apiCall: ApiCall }) {
   const [autoRunning, setAutoRunning] = useState(false)
   const [workflowProgress, setWorkflowProgress] = useState('')
   const stopWorkflowRef = useRef(false)
+  const [stopRequested, setStopRequested] = useState(false)
   const [reviewItems, setReviewItems] = useState<SavedReviewItem[]>([])
   const [error, setError] = useState('')
+
+  const persistReviewItems = useCallback(async (selectedRunId: string, response: string): Promise<SavedReviewItem[]> => {
+    setApprovedItems('')
+    setApprovalPersisted(false)
+    setReviewItems([])
+    const items = parseReviewItemsOutput(response)
+    let reviewItems: SavedReviewItem[] | undefined
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      try {
+        const result = await apiCall<{ drafts?: Array<{ itemId: string; title: string; sourceUrl: string; opportunityId: string }>; failed?: Array<{ itemId: string; title: string; reason: string }>; rejected?: Array<{ title: string; reason: string }>; merged?: Array<{ title: string; sourceUrl: string; opportunityId: string; updatedFields: string[] }>; taxonomyWarnings?: Array<{ title: string; removedFields: string[]; removedTopics: string[]; removedFormats: string[] }> }>(
+          `/api/admin/research-workflow/runs/${selectedRunId}/review-items`,
+          { method: 'POST', body: JSON.stringify({ items }) },
+        )
+        reviewItems = (result.drafts ?? []).map(item => ({ ...item, status: 'drafted' }))
+        const messages = [
+          result.merged?.length ? `${result.merged.length} matching card${result.merged.length === 1 ? '' : 's'} updated in place${result.merged.some(item => item.updatedFields.length) ? ` with ${[...new Set(result.merged.flatMap(item => item.updatedFields))].join(', ')}` : '; no supported missing details were found'}.` : '',
+          result.failed?.length ? `${result.failed.length} lead${result.failed.length === 1 ? '' : 's'} could not be added to Drafts (${result.failed.map(item => item.reason).join(', ')}).` : '',
+          result.rejected?.length ? `${result.rejected.length} lead${result.rejected.length === 1 ? '' : 's'} already exist and were not duplicated (${result.rejected.map(item => item.reason).join(', ')}).` : '',
+          result.taxonomyWarnings?.length ? `Some optional taxonomy labels were omitted because they do not belong to the selected fields: ${result.taxonomyWarnings.map(item => `${item.title}: ${[...item.removedFields, ...item.removedTopics, ...item.removedFormats].join(', ')}`).join('; ')}.` : '',
+        ].filter(Boolean)
+        setEnrichmentStatus(messages.length
+          ? `${result.drafts?.length ?? 0} private draft card${result.drafts?.length === 1 ? '' : 's'} ready. ${messages.join(' ')}`
+          : `${result.drafts?.length ?? 0} private draft card${result.drafts?.length === 1 ? '' : 's'} ready. Open Drafts to investigate missing details with AI or publish when ready.`)
+        break
+      } catch (reason) {
+        const status = typeof reason === 'object' && reason !== null && 'status' in reason ? Number(reason.status) : 0
+        const retryable = status === 0 || status === 408 || status === 425 || status === 429 || status >= 500
+        if (!retryable || attempt === 2) throw reason
+        await new Promise(resolve => window.setTimeout(resolve, 350 * (attempt + 1)))
+      }
+    }
+    if (!reviewItems) throw new Error('review_items_unavailable')
+    setReviewItems(reviewItems)
+    return reviewItems
+  }, [apiCall])
 
   useEffect(() => {
     try { window.sessionStorage.setItem(workflowSessionKey, JSON.stringify({ activeStage, runId, provider: selectedProvider, asOfDate: runAsOfDate, prompts, results, approvedItems, manualOutput, manualSourceLabel })) } catch { /* Session storage may be disabled or full. */ }
@@ -234,7 +294,8 @@ export default function PromptPlayground({ apiCall }: { apiCall: ApiCall }) {
             let effectiveReviewItems = savedReviewItems
             const savedQueueError = run.last_error_code
             if (nextResults.format?.response) {
-              if (savedQueueError && !['database_error', 'database_unavailable'].includes(savedQueueError)) {
+              const recoverLegacyEvidenceKey = savedQueueError === 'invalid_request' && hasLegacyUppercaseEvidenceUrl(nextResults.format.response)
+              if (savedQueueError && !['database_error', 'database_unavailable', 'invalid_taxonomy'].includes(savedQueueError) && !recoverLegacyEvidenceKey) {
                 setActiveStage('format'); setError(describePromptError(new Error(savedQueueError)))
               } else {
                 try { effectiveReviewItems = await persistReviewItems(savedSession.runId!, nextResults.format.response) }
@@ -256,7 +317,7 @@ export default function PromptPlayground({ apiCall }: { apiCall: ApiCall }) {
       })
       .catch(() => { if (!cancelled) setError('Saved research runs are temporarily unavailable.') })
     return () => { cancelled = true }
-  }, [apiCall, savedSession])
+  }, [apiCall, persistReviewItems, savedSession])
 
   const stage = stages.find(item => item.id === activeStage)!
   const priorStage: Partial<Record<StageId, StageId>> = { qualify: 'discover', classify: 'qualify', format: 'classify' }
@@ -265,7 +326,7 @@ export default function PromptPlayground({ apiCall }: { apiCall: ApiCall }) {
   const selectedApprovedItems = parseApprovedItems(approvedItems)
   const enrichmentReady = activeStage !== 'enrich' || selectedApprovedItems.length > 0 && approvalPersisted
   const activeResult = results[activeStage]
-  const activeResultProviderLabel = activeResult?.provider === 'manual' ? 'Entered manually' : activeResult?.provider === 'groq' ? 'Completed by Groq' : activeResult?.provider === 'gemini' ? 'Completed by Gemini' : 'Completed by OpenRouter'
+  const activeResultProviderLabel = activeResult?.provider === 'manual' ? 'Entered manually' : activeResult?.provider === 'groq' ? 'Completed by Groq' : activeResult?.provider === 'gemini' ? 'Completed by Gemini' : activeResult?.provider === 'cloudflare_workers_ai' ? 'Completed by Cloudflare Workers AI' : 'Completed by OpenRouter'
   const activeResultModelLabel = activeResult?.servedModel ?? (activeResult?.provider === 'manual' ? 'External AI' : 'model not reported')
 
   function selectStage(id: StageId) {
@@ -313,10 +374,12 @@ export default function PromptPlayground({ apiCall }: { apiCall: ApiCall }) {
       webSearchRequested: false, response: responseText, citations: [], usage: null,
     }
     const currentIndex = stageOrder.indexOf(activeStage)
+    let stageSaved = false
     try {
       await apiCall(`/api/admin/research-workflow/runs/${runId}/stages/${activeStage}`, {
         method: 'POST', body: JSON.stringify({ ...response, prompt: prompts[activeStage] }),
       })
+      stageSaved = true
       setResults(current => {
         const next = { ...current, [activeStage]: response }
         for (const later of stageOrder.slice(currentIndex + 1)) delete next[later]
@@ -334,10 +397,17 @@ export default function PromptPlayground({ apiCall }: { apiCall: ApiCall }) {
         : run))
       if (activeStage === 'enrich') await applySavedEnrichment(runId)
     } catch (reason) {
-      setError(reason instanceof Error && reason.message === 'invalid_review_items_output'
+      const code = reason instanceof Error ? reason.message : ''
+      const details = reason instanceof Error && 'details' in reason ? (reason as Error & { details?: { issues?: Array<{ path?: string; code?: string }> } }).details : undefined
+      const issue = details?.issues?.[0]
+      setError(code === 'invalid_review_items_output'
         ? 'Stage 4 must be a valid JSON array of review items. Your pasted text is still in the manual field.'
-        : reason instanceof Error ? `Oppserve could not save the pasted result (${reason.message}). Your text is still in the manual field; retry saving it.`
-          : 'Oppserve could not save the pasted result. Your text is still in the manual field; retry saving it.')
+        : stageSaved && code === 'invalid_request'
+          ? issue?.path
+            ? `Stage 4 is saved, but Drafts rejected “${issue.path}” (${issue.code ?? 'invalid value'}). Your pasted text is still here; correct that field and save again.`
+            : 'Stage 4 is saved, but Drafts rejected a field in the pasted JSON. Your text is still here; correct the JSON and save again.'
+          : reason instanceof Error ? `Oppserve could not save the pasted result (${code}). Your text is still in the manual field; retry saving it.`
+            : 'Oppserve could not save the pasted result. Your text is still in the manual field; retry saving it.')
     } finally { setBusy(false) }
   }
 
@@ -364,40 +434,6 @@ export default function PromptPlayground({ apiCall }: { apiCall: ApiCall }) {
         ? 'Stage 5 is saved, but its response is not in the required JSON update format. Edit the prompt or paste a JSON response, then apply again.'
         : 'Stage 5 is saved, but Oppserve could not apply its updates. The draft remains unchanged; retry applying the saved response.')
     }
-  }
-
-  async function persistReviewItems(selectedRunId: string, response: string): Promise<SavedReviewItem[]> {
-    setApprovedItems('')
-    setApprovalPersisted(false)
-    setReviewItems([])
-    const items = parseReviewItemsOutput(response)
-    let reviewItems: SavedReviewItem[] | undefined
-    for (let attempt = 0; attempt < 3; attempt += 1) {
-      try {
-        const result = await apiCall<{ drafts?: Array<{ itemId: string; title: string; sourceUrl: string; opportunityId: string }>; failed?: Array<{ itemId: string; title: string; reason: string }>; rejected?: Array<{ title: string; reason: string }> }>(
-          `/api/admin/research-workflow/runs/${selectedRunId}/review-items`,
-          { method: 'POST', body: JSON.stringify({ items }) },
-        )
-        reviewItems = (result.drafts ?? []).map(item => ({ ...item, status: 'drafted' }))
-        const messages = [
-          result.failed?.length ? `${result.failed.length} lead${result.failed.length === 1 ? '' : 's'} could not be added to Drafts (${result.failed.map(item => item.reason).join(', ')}).` : '',
-          result.rejected?.length ? `${result.rejected.length} lead${result.rejected.length === 1 ? '' : 's'} already exist and were not duplicated (${result.rejected.map(item => item.reason).join(', ')}).` : '',
-        ].filter(Boolean)
-        setEnrichmentStatus(messages.length
-          ? `${result.drafts?.length ?? 0} private draft${result.drafts?.length === 1 ? '' : 's'} created. ${messages.join(' ')}`
-          : `${result.drafts?.length ?? 0} private draft${result.drafts?.length === 1 ? '' : 's'} created. Open Drafts to investigate missing details with AI or publish when ready.`)
-        break
-      } catch (reason) {
-        const status = typeof reason === 'object' && reason !== null && 'status' in reason ? Number(reason.status) : 0
-        const retryable = status === 0 || status === 408 || status === 425 || status === 429 || status >= 500
-        if (!retryable || attempt === 2) throw reason
-        await new Promise(resolve => window.setTimeout(resolve, 350 * (attempt + 1)))
-      }
-    }
-    if (!reviewItems) throw new Error('review_items_unavailable')
-    setReviewItems(reviewItems)
-    setEnrichmentStatus('')
-    return reviewItems
   }
 
   async function saveStageResult(stageId: StageId, prompt: string, response: PromptWorkflowResult, selectedRunId: string) {
@@ -436,6 +472,7 @@ export default function PromptPlayground({ apiCall }: { apiCall: ApiCall }) {
     if (!runId || busy || !prompts.discover.trim()) return
     setBusy(true); setAutoRunning(true); setError(''); setWorkflowProgress('')
     stopWorkflowRef.current = false
+    setStopRequested(false)
     let previous = ''
     let completed = 0
     let runningStage = 1
@@ -461,12 +498,13 @@ export default function PromptPlayground({ apiCall }: { apiCall: ApiCall }) {
         : code ? `${describePromptError(reason)} (${code})` : describePromptError(reason))
       setWorkflowProgress(`Stopped during stage ${runningStage} of 4. Stages saved before the failure remain saved.`)
     } finally {
-      setBusy(false); setAutoRunning(false); stopWorkflowRef.current = false
+      setBusy(false); setAutoRunning(false); stopWorkflowRef.current = false; setStopRequested(false)
     }
   }
 
   function stopAfterCurrentStage() {
     stopWorkflowRef.current = true
+    setStopRequested(true)
     setWorkflowProgress('Stopping after the current provider request…')
   }
 
@@ -503,7 +541,7 @@ export default function PromptPlayground({ apiCall }: { apiCall: ApiCall }) {
 
   async function loadRun(selectedRunId: string) {
     if (!selectedRunId || busy) return
-    setBusy(true); setError('')
+    setBusy(true); setError(''); setEnrichmentStatus('')
     try {
       const { run, approvedItems: savedApprovals, approvedItemsInitialized, reviewItems: savedReviewItems, stages: savedStages } = await apiCall<{ run: { run_id: string; as_of_date: string; last_error_code?: string | null }; approvedItems: Array<{ title: string; sourceUrl: string }>; approvedItemsInitialized: boolean; reviewItems: SavedReviewItem[]; stages: Array<{ stageId: StageId } & PromptWorkflowResult & { prompt: string }> }>(`/api/admin/research-workflow/runs/${selectedRunId}`)
       const nextResults: Partial<Record<StageId, PromptWorkflowResult>> = {}
@@ -516,7 +554,7 @@ export default function PromptPlayground({ apiCall }: { apiCall: ApiCall }) {
       let reviewQueueRecoveryFailed = false
       if (nextResults.format?.response) {
         const savedQueueError = run.last_error_code
-        if (savedQueueError && !['database_error', 'database_unavailable'].includes(savedQueueError)) {
+        if (savedQueueError && !['database_error', 'database_unavailable', 'invalid_taxonomy'].includes(savedQueueError)) {
           reviewQueueRecoveryFailed = true
           setActiveStage('format')
           setError(describePromptError(new Error(savedQueueError)))
@@ -532,7 +570,7 @@ export default function PromptPlayground({ apiCall }: { apiCall: ApiCall }) {
         return reviewItem && item ? [item] : []
       }))
       const serializedApprovals = JSON.stringify(hydratedApprovals, null, 2)
-      setRunId(selectedRunId); setRunAsOfDate(run.as_of_date); setResults(nextResults); setReviewItems(effectiveReviewItems); setApprovedItems(serializedApprovals); setApprovalPersisted(approvedItemsInitialized && hydratedApprovals.length === savedApprovals.length); setPrompts({ discover: initialPrompt('discover', '', '', run.as_of_date), qualify: initialPrompt('qualify', '', '', run.as_of_date), classify: initialPrompt('classify', '', '', run.as_of_date), format: initialPrompt('format', '', '', run.as_of_date), ...nextPrompts, enrich: initialPrompt('enrich', '', serializedApprovals, run.as_of_date) }); if (selectedRunId !== runId) setActiveStage(reviewQueueRecoveryFailed ? 'format' : 'discover'); setEnrichmentStatus('')
+      setRunId(selectedRunId); setRunAsOfDate(run.as_of_date); setResults(nextResults); setReviewItems(effectiveReviewItems); setApprovedItems(serializedApprovals); setApprovalPersisted(approvedItemsInitialized && hydratedApprovals.length === savedApprovals.length); setPrompts({ discover: initialPrompt('discover', '', '', run.as_of_date), qualify: initialPrompt('qualify', '', '', run.as_of_date), classify: initialPrompt('classify', '', '', run.as_of_date), format: initialPrompt('format', '', '', run.as_of_date), ...nextPrompts, enrich: initialPrompt('enrich', '', serializedApprovals, run.as_of_date) }); if (selectedRunId !== runId) setActiveStage(reviewQueueRecoveryFailed ? 'format' : 'discover')
     } catch { setError('Oppserve could not load that saved research run.') }
     finally { setBusy(false) }
   }
@@ -562,7 +600,7 @@ export default function PromptPlayground({ apiCall }: { apiCall: ApiCall }) {
     </div>
     <div className="staff-workflow-automation-controls">
       <button type="button" onClick={() => void runAllPromptStages()} disabled={busy || !runId || !prompts.discover.trim()}>{autoRunning ? 'Running prompt workflow…' : 'Run all four prompt stages'}</button>
-      {autoRunning && <button type="button" className="staff-workflow-stop" onClick={stopAfterCurrentStage} disabled={stopWorkflowRef.current}>Stop after this stage</button>}
+      {autoRunning && <button type="button" className="staff-workflow-stop" onClick={stopAfterCurrentStage} disabled={stopRequested}>Stop after this stage</button>}
       {workflowProgress && <p role="status" aria-live="polite">{workflowProgress}</p>}
     </div>
     {!runId && <p className="staff-prompt-playground-cost-note">Start a saved run before sending the first prompt. Responses are saved with the run and can be resumed later.</p>}

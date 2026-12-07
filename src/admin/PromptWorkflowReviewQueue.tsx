@@ -21,16 +21,16 @@ export default function PromptWorkflowReviewQueue({ apiCall, onOpenDraft }: { ap
   const [status, setStatus] = useState<{ title: string; opportunityId: string; message: string } | null>(null)
 
   const load = useCallback(async () => {
-    setLoading(true)
-    setError('')
     try {
       const result = await apiCall<{ items: ReviewItem[] }>('/api/admin/research-workflow/review-items')
       setItems(result.items)
+      setError('')
     } catch {
       setError('Prompt-led results could not be loaded. Refresh this section to try again.')
     } finally { setLoading(false) }
   }, [apiCall])
 
+  // eslint-disable-next-line react/set-state-in-effect -- start the initial async queue fetch; updates happen after the request resolves.
   useEffect(() => { void load() }, [load])
 
   async function decide(item: ReviewItem, decision: 'accept' | 'dismiss') {

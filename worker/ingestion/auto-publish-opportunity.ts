@@ -1,6 +1,7 @@
 import { opportunityTypes, participationFormats, type OpportunityType, type ParticipationFormat } from '../../src/domain/taxonomy.js'
 import type { UrlInferenceResult } from './batch-url-inference.js'
 import type { GeminiTriageResult } from './gemini-triage.js'
+import { likelySameOpportunity } from '../identity/opportunity-identity.js'
 
 export interface AutoPublishEnv {
   CATALOGUE_DB?: D1Database
@@ -75,13 +76,20 @@ export async function publishHighConfidenceCandidate(input: {
     return { outcome: 'staff_review', reason: 'candidate_source_changed' }
   }
 
-  const duplicate = await db.prepare(`
-    SELECT o.opportunity_id FROM opportunities o
-    WHERE o.editorial_state IN ('published', 'in_review', 'draft') AND (
-      EXISTS (SELECT 1 FROM evidence_observations e WHERE e.opportunity_id = o.opportunity_id AND e.page_url = ?)
-      OR (lower(trim(o.title)) = lower(trim(?)) AND lower(trim(o.organizer)) = lower(trim(?)))
-    ) LIMIT 1
-  `).bind(itemUrl, title.text, organizer.text).first<{ opportunity_id: string }>()
+  const existingOpportunities = await db.prepare(`
+    SELECT o.opportunity_id, o.title, o.organizer, o.opportunity_type,
+      COALESCE((SELECT starts_on FROM opportunity_claims c WHERE c.opportunity_id = o.opportunity_id AND c.claim_kind = 'deadline' LIMIT 1), '') AS deadline,
+      COALESCE((SELECT starts_on FROM opportunity_claims c WHERE c.opportunity_id = o.opportunity_id AND c.claim_kind = 'event_date' LIMIT 1), '') AS event_date,
+      COALESCE((SELECT page_url FROM evidence_observations e WHERE e.opportunity_id = o.opportunity_id ORDER BY e.observed_at DESC LIMIT 1), '') AS source_url
+    FROM opportunities o WHERE o.editorial_state IN ('published', 'in_review', 'draft', 'archived') LIMIT 500
+  `).all<{ opportunity_id: string; title: string; organizer: string; opportunity_type: string; deadline: string; event_date: string; source_url: string }>()
+  const duplicate = (existingOpportunities.results ?? []).some(existing => likelySameOpportunity({
+    title: existing.title, organizer: existing.organizer, sourceUrl: existing.source_url,
+    opportunityType: existing.opportunity_type, deadline: existing.deadline || null, eventDate: existing.event_date || null,
+  }, {
+    title: title.text, organizer: organizer.text, sourceUrl: itemUrl, opportunityType: type,
+    deadline: submissionDeadline?.text ?? null, eventDate: eventDate?.text ?? null,
+  }))
   if (duplicate) return { outcome: 'staff_review', reason: 'possible_existing_opportunity' }
 
   const now = (input.now ?? new Date()).toISOString().replace(/\.\d{3}Z$/, 'Z')

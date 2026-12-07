@@ -48,6 +48,17 @@ export type EditorialDraftDetail = {
 
 export type DraftValidationDetail = { path: string; message: string }
 export type DraftStoreResult<T> = { ok: true; value: T } | { ok: false; reason: 'database_unavailable' | 'not_found' | 'stale_draft' | 'invalid_record' | 'database_error'; details?: DraftValidationDetail[] }
+export type PromptWorkflowLeadMergeInput = {
+  sourceUrl: string
+  sourceAuthority?: 'official' | 'aggregator' | 'unknown'
+  costSupport?: { state: 'confirmed' | 'not_found' | 'unclear' | 'conflicting' | 'not_applicable'; coverage: 'full' | 'partial' | 'unknown'; summary: string }
+  openState?: 'open' | 'closed' | 'unknown'
+  locationMode?: 'in_person' | 'online' | 'hybrid' | 'unknown'
+  locationLabel?: string | null
+  eventDate?: string | null
+  deadline?: string | null
+  evidence?: Array<{ field: string; quote: string; url: string; authorityRole?: 'primary' | 'discovery' | 'unknown' }>
+}
 export type ManualDraftCreationResult =
   | { ok: true; opportunityId: string }
   | { ok: false; reason: 'database_unavailable' | 'invalid_record' | 'source_not_trusted' | 'database_error' }
@@ -297,13 +308,22 @@ const manualDraftSchema = z.object({
   openState: opportunityRecordSchema.shape.openState.optional(),
   eventDate: manualDraftDate.nullable().optional(),
   deadline: manualDraftDate.nullable().optional(),
+  costSupport: z.object({
+    state: z.enum(['confirmed', 'not_found', 'unclear', 'conflicting', 'not_applicable']),
+    coverage: z.enum(['full', 'partial', 'unknown']),
+    summary: z.string().trim().min(1).max(1_000),
+  }).strict().optional(),
   fields: opportunityRecordSchema.shape.fields.optional().refine(ids => !ids || new Set(ids).size === ids.length),
   topics: opportunityRecordSchema.shape.topics.optional().refine(topics => !topics || new Set(topics).size === topics.length),
   formats: z.array(z.enum(participationFormats)).max(12).optional().refine(formats => !formats || new Set(formats).size === formats.length),
   pageUrl: evidenceRecordSchema.shape.pageUrl,
   excerpt: evidenceRecordSchema.shape.excerpt,
   evidence: z.array(evidenceEditSchema).max(100).optional(),
-}).strict()
+}).strict().superRefine((draft, context) => {
+  if (draft.costSupport?.state === 'confirmed' && !draft.evidence?.some(item => item.fieldPath === 'funding' && item.excerpt.trim())) {
+    context.addIssue({ code: 'custom', path: ['costSupport'], message: 'Confirmed participant cost support requires a linked funding evidence quote' })
+  }
+})
 
 /** Creates an unpublished editorial draft from a trusted or explicitly suggested source. */
 export async function createManualEditorialDraft(
@@ -383,11 +403,19 @@ export async function createManualEditorialDraft(
           .bind(`${claimPrefix}-${kind}`, opportunityId, kind, state, label, claimSummary, date ?? null, opportunityId, input.editorId, input.editorId)
       }),
       ...([
-        ['eligibility', 'not_stated'], ['fee', 'unclear'], ['funding', 'unclear'],
+        ['eligibility', 'not_stated'], ['fee', 'unclear'],
       ] as const).map(([kind, state]) => db.prepare(`INSERT INTO opportunity_claims (
         claim_id, opportunity_id, claim_kind, state, display_label, summary
       ) SELECT ?, ?, ?, ?, 'Needs editor review', 'Not reviewed yet.' WHERE ${opportunityGuard} AND ${staffGuard}`)
         .bind(`${claimPrefix}-${kind}`, opportunityId, kind, state, opportunityId, input.editorId, input.editorId)),
+      db.prepare(`INSERT INTO opportunity_claims (
+        claim_id, opportunity_id, claim_kind, state, display_label, summary
+      ) SELECT ?, ?, 'funding', ?, ?, ? WHERE ${opportunityGuard} AND ${staffGuard}`)
+        .bind(`${claimPrefix}-funding`, opportunityId, parsed.data.costSupport?.state ?? 'unclear',
+          parsed.data.costSupport?.state === 'confirmed' && parsed.data.costSupport.coverage === 'full' ? 'Cost supported'
+            : parsed.data.costSupport?.state === 'confirmed' && parsed.data.costSupport.coverage === 'partial' ? 'Cost partially supported'
+              : 'Participant cost support not established',
+          parsed.data.costSupport?.summary ?? 'Participant cost support has not been established from the supplied evidence.', opportunityId, input.editorId, input.editorId),
       ...claimEvidenceRows.map(([claimId, evidenceOpportunityId, evidenceId]) => db.prepare(`INSERT OR IGNORE INTO claim_evidence (claim_id, opportunity_id, evidence_id)
         SELECT claim_id, ?, ? FROM opportunity_claims WHERE claim_id = ? AND opportunity_id = ? AND ${opportunityGuard} AND ${staffGuard}`)
         .bind(evidenceOpportunityId, evidenceId, claimId, evidenceOpportunityId, opportunityId, input.editorId, input.editorId)),
@@ -706,6 +734,171 @@ export async function applyResearchFollowUpUpdates(
       applied += accepted.length
     }
     return { ok: true, applied, skipped, unmatched }
+  } catch { return { ok: false, reason: 'database_error' } }
+}
+
+/** Adds only evidence-backed missing details to an existing draft or published opportunity. */
+export async function mergePromptWorkflowLeadIntoExisting(
+  env: OpportunityDraftEnv,
+  input: { opportunityId: string; runId: string; lead: PromptWorkflowLeadMergeInput },
+): Promise<{ ok: true; updatedFields: string[] } | { ok: false; reason: 'database_unavailable' | 'not_found' | 'stale_draft' | 'invalid_record' | 'database_error' }> {
+  if (!env.CATALOGUE_DB) return { ok: false, reason: 'database_unavailable' }
+  const db = env.CATALOGUE_DB
+  try {
+    const loaded = await loadDraftBundle(db, input.opportunityId)
+    if (!loaded || !['draft', 'published'].includes(loaded.row.editorial_state)) return { ok: false, reason: 'not_found' }
+    const current = loaded.bundle.opportunities[0]
+    const sourceAuthorityRole = input.lead.sourceAuthority === 'official' ? 'primary' : input.lead.sourceAuthority === 'aggregator' ? 'discovery' : 'unknown'
+    const fieldPathByInput: Record<string, EvidenceRecord['fieldPath']> = {
+      eventdate: 'eventDate', event_date: 'eventDate', deadline: 'deadline', applicationdeadline: 'deadline', application_deadline: 'deadline',
+      funding: 'funding', fundingsupport: 'funding', travelsupport: 'funding',
+      location: 'location', applicationstatus: 'other', application_status: 'other', openstatus: 'other', open_status: 'other',
+    }
+    const neededEvidenceFields = new Set<string>()
+    const locationLabel = input.lead.locationLabel?.trim()
+    if (!current.eventDate.startsOn && ['unclear', 'not_announced'].includes(current.eventDate.state) && input.lead.eventDate) neededEvidenceFields.add('eventDate')
+    if (!current.deadline.startsOn && ['unclear', 'not_announced'].includes(current.deadline.state) && input.lead.deadline) neededEvidenceFields.add('deadline')
+    if (current.location.mode === 'unknown' && input.lead.locationMode && input.lead.locationMode !== 'unknown' && locationLabel && !['unknown', 'not found', 'not available'].includes(locationLabel.toLowerCase())) neededEvidenceFields.add('location')
+    if (current.openState === 'unknown' && ['open', 'closed'].includes(input.lead.openState ?? 'unknown')) neededEvidenceFields.add('openState')
+    if (current.funding.state !== 'confirmed' && input.lead.costSupport?.state === 'confirmed') neededEvidenceFields.add('costSupport')
+
+    const availableSources = loaded.bundle.sources
+    const allowedHostRows = availableSources.length
+      ? await db.prepare(`SELECT source_id, hostname FROM source_allowed_hosts WHERE source_id IN (${availableSources.map(() => '?').join(', ')})`)
+        .bind(...availableSources.map(source => source.id)).all<{ source_id: string; hostname: string }>()
+      : { results: [] as Array<{ source_id: string; hostname: string }> }
+    const allowedHostsBySource = new Map(availableSources.map(source => [source.id, new Set<string>()]))
+    for (const source of availableSources) {
+      if (!source.homepageUrl) continue
+      try { allowedHostsBySource.get(source.id)?.add(new URL(source.homepageUrl).hostname.toLowerCase()) }
+      catch { /* Invalid source homepages are excluded from matching. */ }
+    }
+    for (const row of allowedHostRows.results ?? []) allowedHostsBySource.get(row.source_id)?.add(row.hostname.toLowerCase())
+    const evidenceByField = new Map<string, EvidenceRecord>()
+    const evidenceToInsert: EvidenceRecord[] = []
+    for (const entry of input.lead.evidence ?? []) {
+      const fieldPath = fieldPathByInput[entry.field.trim().toLowerCase()]
+      const targetField = fieldPath === 'eventDate' ? 'eventDate' : fieldPath === 'deadline' ? 'deadline' : fieldPath === 'location' ? 'location' : fieldPath === 'funding' ? 'costSupport' : fieldPath === 'other' ? 'openState' : ''
+      if (!targetField || !neededEvidenceFields.has(targetField) || evidenceByField.has(targetField) || !entry.quote.trim() || entry.quote.trim().length > 2_000) continue
+      let cited: URL
+      try {
+        cited = new URL(entry.url)
+        if (cited.protocol !== 'https:' || cited.username || cited.password || (cited.port && cited.port !== '443')) continue
+      } catch { continue }
+      const linkedSource = availableSources.find(source => {
+        if (loaded.bundle.evidence.some(existing => existing.sourceId === source.id && existing.pageUrl.toLowerCase() === cited.href.toLowerCase())) return true
+        const hosts = allowedHostsBySource.get(source.id) ?? new Set<string>()
+        const citedHost = cited.hostname.toLowerCase().replace(/^www\./, '')
+        return [...hosts].some(host => host.toLowerCase().replace(/^www\./, '') === citedHost)
+      })
+      if (!linkedSource) continue
+      const existingEvidence = loaded.bundle.evidence.find(item => item.sourceId === linkedSource.id && item.fieldPath === fieldPath &&
+        item.pageUrl.toLowerCase() === cited.href.toLowerCase() && item.excerpt === entry.quote.trim())
+      if (existingEvidence) { evidenceByField.set(targetField, existingEvidence); continue }
+      const evidence: EvidenceRecord = {
+        id: `ev-${crypto.randomUUID().replaceAll('-', '')}`, opportunityId: input.opportunityId, sourceId: linkedSource.id,
+        fieldPath, authorityRole: entry.authorityRole ?? sourceAuthorityRole, pageUrl: entry.url,
+        excerpt: entry.quote.trim(), observedAt: nowSeconds(), extractionMethod: 'ai', confidence: 0.7,
+        reviewState: loaded.row.editorial_state === 'published' ? 'accepted' : 'unreviewed',
+      }
+      evidenceByField.set(targetField, evidence)
+      evidenceToInsert.push(evidence)
+    }
+
+    const updatedFields: string[] = []
+    let eventDate = current.eventDate
+    let deadline = current.deadline
+    let location = current.location
+    let funding = current.funding
+    let openState = current.openState
+    const eventEvidence = evidenceByField.get('eventDate')
+    if (eventEvidence && input.lead.eventDate) {
+      eventDate = { ...eventDate, state: 'estimated', displayLabel: `AI found ${input.lead.eventDate}`, startsOn: input.lead.eventDate, endsOn: null, evidenceIds: [...new Set([...eventDate.evidenceIds, eventEvidence.id])], competingClaims: [] }
+      updatedFields.push('event date')
+    }
+    const deadlineEvidence = evidenceByField.get('deadline')
+    if (deadlineEvidence && input.lead.deadline) {
+      deadline = { ...deadline, state: 'estimated', displayLabel: `AI found ${input.lead.deadline}`, startsOn: input.lead.deadline, endsOn: null, evidenceIds: [...new Set([...deadline.evidenceIds, deadlineEvidence.id])], competingClaims: [] }
+      updatedFields.push('deadline')
+    }
+    const locationEvidence = evidenceByField.get('location')
+    if (locationEvidence && location.mode === 'unknown' && input.lead.locationMode && input.lead.locationMode !== 'unknown' && locationLabel && !['unknown', 'not found', 'not available'].includes(locationLabel.toLowerCase())) {
+      location = { mode: input.lead.locationMode, label: locationLabel.slice(0, 160) }
+      updatedFields.push('location')
+    }
+    const statusEvidence = evidenceByField.get('openState')
+    if (statusEvidence && openState === 'unknown' && ['open', 'closed'].includes(input.lead.openState ?? 'unknown')) {
+      openState = input.lead.openState!
+      updatedFields.push('application status')
+    }
+    const fundingEvidence = evidenceByField.get('costSupport')
+    if (fundingEvidence && input.lead.costSupport?.state === 'confirmed' && funding.state !== 'confirmed') {
+      funding = {
+        ...funding, state: 'confirmed',
+        displayLabel: input.lead.costSupport.coverage === 'full' ? 'Cost supported' : input.lead.costSupport.coverage === 'partial' ? 'Cost partially supported' : 'Participant cost support confirmed',
+        summary: input.lead.costSupport.summary.slice(0, 1_000),
+        evidenceIds: [...new Set([...funding.evidenceIds, fundingEvidence.id])], competingClaims: [],
+      }
+      updatedFields.push('participant cost support')
+    }
+    if (!updatedFields.length) return { ok: true, updatedFields }
+
+    const updatedAt = nextTimestampAfter(loaded.row.updated_at)
+    const finalizedEvidence = evidenceToInsert.map(item => ({ ...item, observedAt: updatedAt }))
+    const record: OpportunityRecord = { ...current, eventDate, deadline, location, funding, openState, updatedAt, evidenceIds: [...new Set([...current.evidenceIds, ...finalizedEvidence.map(item => item.id)])] }
+    const allEvidence = [...loaded.bundle.evidence, ...finalizedEvidence]
+    try { validateCatalogueBundle({ ...loaded.bundle, evidence: allEvidence, opportunities: [record] }) }
+    catch { return { ok: false, reason: 'invalid_record' } }
+
+    const dateClaims = [
+      eventEvidence && eventDate.startsOn ? { kind: 'event_date', claim: eventDate } : null,
+      deadlineEvidence && deadline.startsOn ? { kind: 'deadline', claim: deadline } : null,
+    ].filter((item): item is { kind: 'event_date' | 'deadline'; claim: OpportunityRecord['eventDate'] | OpportunityRecord['deadline'] } => item !== null)
+    const guardState = loaded.row.editorial_state
+    const guardMode = loaded.row.record_mode
+    const statements: D1PreparedStatement[] = [db.prepare(`UPDATE opportunities SET location_mode = ?, location_label = ?, open_state = ?, updated_at = ?
+      WHERE opportunity_id = ? AND updated_at = ? AND editorial_state = ? AND record_mode = ?`)
+      .bind(location.mode, location.label, openState, updatedAt, input.opportunityId, loaded.row.updated_at, guardState, guardMode)]
+    const requiredChanges = [0]
+    for (const item of dateClaims) {
+      requiredChanges.push(statements.length)
+      statements.push(db.prepare(`UPDATE opportunity_claims SET state = ?, display_label = ?, starts_on = ?, ends_on = NULL
+        WHERE opportunity_id = ? AND claim_kind = ? AND EXISTS (SELECT 1 FROM opportunities WHERE opportunity_id = ? AND updated_at = ? AND editorial_state = ? AND record_mode = ?)`)
+        .bind(item.claim.state, item.claim.displayLabel, item.claim.startsOn, input.opportunityId, item.kind, input.opportunityId, updatedAt, guardState, guardMode))
+      const evidenceId = item.kind === 'event_date' ? eventEvidence!.id : deadlineEvidence!.id
+      statements.push(db.prepare(`INSERT OR IGNORE INTO claim_evidence (claim_id, opportunity_id, evidence_id)
+        SELECT ?, ?, ? WHERE EXISTS (SELECT 1 FROM opportunities WHERE opportunity_id = ? AND updated_at = ? AND editorial_state = ? AND record_mode = ?)`)
+        .bind(`claim-${input.opportunityId}-${item.kind}`, input.opportunityId, evidenceId, input.opportunityId, updatedAt, guardState, guardMode))
+    }
+    if (fundingEvidence && funding.state === 'confirmed' && current.funding.state !== 'confirmed') {
+      requiredChanges.push(statements.length)
+      statements.push(db.prepare(`UPDATE opportunity_claims SET state = 'confirmed', display_label = ?, summary = ?
+        WHERE opportunity_id = ? AND claim_kind = 'funding' AND EXISTS (
+          SELECT 1 FROM opportunities WHERE opportunity_id = ? AND updated_at = ? AND editorial_state = ? AND record_mode = ?
+        )`)
+        .bind(funding.displayLabel, funding.summary, input.opportunityId, input.opportunityId, updatedAt, guardState, guardMode))
+      statements.push(db.prepare(`INSERT OR IGNORE INTO claim_evidence (claim_id, opportunity_id, evidence_id)
+        SELECT ?, ?, ? WHERE EXISTS (SELECT 1 FROM opportunities WHERE opportunity_id = ? AND updated_at = ? AND editorial_state = ? AND record_mode = ?)`)
+        .bind(`claim-${input.opportunityId}-funding`, input.opportunityId, fundingEvidence.id, input.opportunityId, updatedAt, guardState, guardMode))
+    }
+    for (const evidence of evidenceToInsert) {
+      requiredChanges.push(statements.length)
+      statements.push(db.prepare(`INSERT INTO evidence_observations (
+        evidence_id, opportunity_id, source_id, field_path, authority_role, page_url, excerpt, observed_at, extraction_method, confidence, review_state
+      ) SELECT ?, ?, ?, ?, ?, ?, ?, ?, 'ai', ?, ? WHERE EXISTS (
+        SELECT 1 FROM opportunities WHERE opportunity_id = ? AND updated_at = ? AND editorial_state = ? AND record_mode = ?
+      ) AND EXISTS (SELECT 1 FROM source_opportunities WHERE source_id = ? AND opportunity_id = ?)`)
+        .bind(evidence.id, evidence.opportunityId, evidence.sourceId, evidence.fieldPath, evidence.authorityRole, evidence.pageUrl, evidence.excerpt,
+          updatedAt, evidence.confidence, evidence.reviewState, input.opportunityId, updatedAt, guardState, guardMode, evidence.sourceId, input.opportunityId))
+    }
+    statements.push(db.prepare(`INSERT INTO administrative_audit (event_id, actor_staff_principal_id, action, target_type, target_id, details_json, occurred_at)
+      SELECT ?, NULL, 'prompt_workflow_duplicate_enriched', 'opportunity', ?, json_object('run_id', ?, 'fields', ?), ?
+      WHERE EXISTS (SELECT 1 FROM opportunities WHERE opportunity_id = ? AND updated_at = ?)`)
+      .bind(crypto.randomUUID(), input.opportunityId, input.runId, JSON.stringify(updatedFields), updatedAt, input.opportunityId, updatedAt))
+    const results = await db.batch(statements)
+    if (results[0]?.meta.changes !== 1) return { ok: false, reason: 'stale_draft' }
+    if (requiredChanges.slice(1).some(index => results[index]?.meta.changes !== 1) || results.at(-1)?.meta.changes !== 1) return { ok: false, reason: 'database_error' }
+    return { ok: true, updatedFields }
   } catch { return { ok: false, reason: 'database_error' } }
 }
 

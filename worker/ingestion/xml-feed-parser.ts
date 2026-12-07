@@ -58,6 +58,7 @@ function flattenText(value: unknown, depth = 0): string {
 
 function cleanText(value: unknown, maximumLength: number): string {
   const decoded = decodeBuiltInXmlEntities(flattenText(value))
+  // eslint-disable-next-line no-control-regex -- remove XML-illegal control characters from feed text.
   const plain = decoded.replace(/<[^>]*>/g, ' ').replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, ' ').replace(/\s+/g, ' ').trim()
   return Array.from(plain).slice(0, maximumLength).join('')
 }

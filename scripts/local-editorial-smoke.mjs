@@ -81,8 +81,49 @@ async function main() {
     const { handleCatalogueRequest } = await vite.ssrLoadModule('/worker/catalogue-api.ts')
     const { configuredStaffIdentityVerifier } = await vite.ssrLoadModule('/worker/identity/cloudflare-access.ts')
     const { authorizeStaffRequest } = await vite.ssrLoadModule('/worker/identity/staff-access.ts')
+    const { savePromptWorkflowReviewItems } = await vite.ssrLoadModule('/worker/identity/prompt-workflow-review-store.ts')
+    const { likelySameOpportunity } = await vite.ssrLoadModule('/worker/identity/opportunity-identity.ts')
     const workerModule = await vite.ssrLoadModule('/worker/index.ts')
     const env = { CATALOGUE_DB: db }
+    const duplicateRunId = `local-duplicate-smoke-${crypto.randomUUID()}`
+    const duplicateNow = timestamp()
+    await db.prepare('INSERT INTO prompt_workflow_runs (run_id, as_of_date, created_at, updated_at) VALUES (?, ?, ?, ?)')
+      .bind(duplicateRunId, '2026-12-07', duplicateNow, duplicateNow).run()
+    const duplicateLead = (title, organizer, sourceUrl, topic) => ({
+      title, organizer, opportunityType: 'grant', summary: `${title} supports collaborative climate heritage research.`,
+      openState: 'open', deadline: '2027-01-11', fields: ['conservation'], topics: [topic], formats: ['grant_application'],
+      sourceUrl, excerpt: `Applications close 11 January 2027 for ${title}.`,
+      evidence: [{ field: 'deadline', quote: 'Applications close 11 January 2027', url: sourceUrl, authorityRole: 'primary' }],
+      sourceAuthority: 'official',
+    })
+    const duplicateSave = await savePromptWorkflowReviewItems(env, { runId: duplicateRunId, items: [
+      duplicateLead('LOCAL TEST RCH 2027 Joint Transnational Call', 'European Partnership for Resilient Cultural Heritage', 'https://heritage.example.test/call/rch-2027', 'Climate & collections'),
+      duplicateLead('LOCAL TEST RCH 2027 Joint Transnational Call: Foundations for Climate-Resilient Cultural Heritage', 'Heritage Research Hub', 'https://heritage.example.test/call/rch-2027/details', 'Site management'),
+    ] })
+    assert.equal(duplicateSave.ok, true, 'duplicate workflow leads save successfully')
+    assert.equal(duplicateSave.created.length, 1, 'same opportunity from one run creates only one review item')
+    assert.equal(duplicateSave.alreadyPresent.length, 1, 'second title variant is attached to the existing review item')
+    const mergedReview = await db.prepare('SELECT title, item_json FROM prompt_workflow_review_items WHERE run_id = ? LIMIT 1')
+      .bind(duplicateRunId).first()
+    const mergedPayload = JSON.parse(mergedReview.item_json)
+    assert.match(mergedReview.title, /Foundations for Climate-Resilient Cultural Heritage/, 'the more descriptive lead title is retained in the merged payload row')
+    assert.deepEqual(mergedPayload.topics, ['Climate & collections', 'Site management'], 'taxonomy tags from both duplicate leads are preserved')
+    assert.equal(mergedPayload.evidence.length, 2, 'source evidence from both duplicate leads is preserved')
+    const sameTitleDifferentYear = likelySameOpportunity(
+      { title: 'RCH 2027 Joint Transnational Call', organizer: 'Heritage Research Hub', sourceUrl: 'https://heritage.example.test/call/2027', opportunityType: 'grant', deadline: '2027-01-11' },
+      { title: 'RCH 2028 Joint Transnational Call', organizer: 'Heritage Research Hub', sourceUrl: 'https://heritage.example.test/call/2028', opportunityType: 'grant', deadline: '2028-01-11' },
+    )
+    assert.equal(sameTitleDifferentYear, false, 'different annual cycles are not merged')
+    const differentDeadline = likelySameOpportunity(
+      { title: 'RCH 2027 Joint Transnational Call', organizer: 'Heritage Research Hub', sourceUrl: 'https://heritage.example.test/call/rch', opportunityType: 'grant', deadline: '2027-01-11' },
+      { title: 'RCH 2027 Joint Transnational Call', organizer: 'Heritage Research Hub', sourceUrl: 'https://heritage.example.test/call/rch', opportunityType: 'grant', deadline: '2027-02-11' },
+    )
+    assert.equal(differentDeadline, false, 'conflicting deadlines prevent merging')
+    assert.equal(likelySameOpportunity(
+      { title: 'RCH 2027 Joint Transnational Call', organizer: 'Heritage Research Hub', sourceUrl: 'https://heritage.example.test/call/rch', opportunityType: 'grant', deadline: '2027-01-11' },
+      { title: 'RCH 2027 Joint Transnational Call', organizer: 'Heritage Research Hub', sourceUrl: 'https://heritage.example.test/call/rch', opportunityType: 'other', deadline: '2027-01-11' },
+    ), true, 'classification differences do not create duplicate cards')
+    log('near-duplicate leads in one workflow run merge into one item and retain both leads’ taxonomy and evidence')
     const editorAccess = { getIdentity: async () => ({ user_uuid: editorSubject }) }
     const adminAccess = { getIdentity: async () => ({ user_uuid: adminSubject }) }
     const unknownAccess = { getIdentity: async () => ({ user_uuid: '00000000-0000-4000-8000-000000000199' }) }

@@ -13,6 +13,7 @@ Use these rules when adding or adjusting Oppserve controls, action rows, cards, 
 7. **Check the layout at wide and narrow widths.** At narrow widths, remove surplus container padding before stacking controls; keep short action buttons side by side when they still fit.
 8. **Keep controls reachable in long open sections.** Pin an expanded section heading below the workspace and editor toolbars so its collapse control stays visible while the section content scrolls; give it an opaque background so text does not show through.
 9. **Use one consistent chevron for disclosure controls.** Draw it as a small SVG or CSS chevron with a 2 px stroke; point it down when closed and up when open. Do not use text glyphs such as `^` or `⌄`. Keep 12 px between the action label and chevron, align both on the same center line, and use 16 px side insets so the control feels balanced and remains easy to hit.
+10. **Separate consecutive sections clearly.** When a padded card or section ends and another section heading follows, add at least 24 px of outer separation beyond the previous section's internal padding. Keep this gap on the spacing scale so the next heading reads as a new section instead of part of the preceding card.
 
 ## Basis
 

@@ -22,6 +22,7 @@ export type Opportunity = {
   costLabel: string
   costSummary: string
   funding: 'Confirmed' | 'Not found' | 'Unclear'
+  costSupportLabel: 'Cost supported' | 'Cost partially supported' | null
   support: string
   evidence: string
   source: string
@@ -63,6 +64,17 @@ export function toOpportunityView(record: OpportunityRecord, bundle: CatalogueBu
   const availableEligibility = record.eligibility.state === 'stated' ? record.eligibility.displayLabel : 'Not available'
   const availableCost = ['confirmed', 'not_applicable'].includes(record.cost.state) ? record.cost.displayLabel : 'Not available'
   const availableFundingSummary = record.funding.state === 'confirmed' ? record.funding.summary : 'Not available'
+  const fundingEvidence = record.funding.evidenceIds.map(id => bundle.evidence.find(item => item.id === id)?.excerpt ?? '').join(' ')
+  const supportText = `${record.funding.displayLabel} ${record.funding.summary} ${fundingEvidence}`.toLocaleLowerCase('en')
+  const explicitlyFullSupport = /\b(?:all|full) (?:eligible )?(?:participation|travel|registration|attendance|living|conference|event)? ?costs? (?:are )?(?:covered|funded|paid)\b|\bfully funded participation\b|\b(?:travel|accommodation|registration|fees?) and (?:all )?(?:other )?(?:participation )?costs (?:are )?(?:covered|funded|paid)\b/i.test(supportText)
+  const supportedCostComponent = /\b(?:travel|accommodation|hotel|lodging|registration|attendance|participation|fee waiver|fees|meals|per diem|living expenses|local transport|visa|accessibility costs?)\b/i.test(supportText)
+  const hasSupportSignal = /\b(?:support|fund(?:ed|ing)?|cover(?:s|ed)?|waiver|allowance|stipend|reimburse(?:ment|d)?|grant|award|paid)\b/i.test(supportText)
+  const namesParticipantBenefit = /\b(?:applicant|participant|presenter|attendee|fellow|student|award recipient|travel bursary|travel grant|fee waiver|registration grant|accommodation support)\b/i.test(supportText)
+  const declaredFullSupport = record.funding.displayLabel === 'Cost supported' && explicitlyFullSupport
+  const coverageWasNotClassified = record.funding.displayLabel === 'Participant cost support confirmed'
+  const costSupportLabel = record.funding.state === 'confirmed' && namesParticipantBenefit && supportedCostComponent && hasSupportSignal
+    ? declaredFullSupport || explicitlyFullSupport ? 'Cost supported' : coverageWasNotClassified ? null : 'Cost partially supported'
+    : null
   return {
     id: record.id,
     title: record.title,
@@ -84,6 +96,7 @@ export function toOpportunityView(record: OpportunityRecord, bundle: CatalogueBu
     costLabel: availableCost,
     costSummary: record.cost.state === 'confirmed' ? record.cost.summary : 'Not available',
     funding,
+    costSupportLabel,
     support: availableFundingSummary,
     evidence: record.recordMode === 'illustrative'
       ? 'Illustrative record only. The source references are fictional and no live page has been reviewed.'

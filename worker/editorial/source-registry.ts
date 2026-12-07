@@ -5,6 +5,7 @@ import { fields, type FieldId } from '../../src/domain/taxonomy.js'
 import { sourceCategories } from '../../src/domain/source.js'
 
 const responseHeaders = { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' }
+// eslint-disable-next-line no-control-regex -- reject control characters in user-submitted source names.
 const sourceName = z.string().trim().min(2).max(180).refine(value => !/[\u0000-\u001f\u007f]/.test(value))
 const hostname = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/
 const sourceSpecialtyIds = fields.map(field => field.id) as [FieldId, ...FieldId[]]

@@ -8,5 +8,5 @@ STAFF_IDENTITY_HMAC_KEY=
 # One-time secret for first-administrator bootstrap. Keep private and remove after use.
 INITIAL_ADMIN_BOOTSTRAP_TOKEN=
 
-# Optional Gemini URL Context provider. Leave unset until an operator enables it.
-GEMINI_API_KEY=
+# Do not add Gemini, OpenRouter, OpenAI, or other inference-provider keys here.
+# Real AI work and provider connectivity checks are performed through the online app.

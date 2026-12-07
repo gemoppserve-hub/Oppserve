@@ -1,4 +1,5 @@
-import { createManualEditorialDraft } from '../editorial/opportunity-draft-store.js'
+import { createManualEditorialDraft, mergePromptWorkflowLeadIntoExisting } from '../editorial/opportunity-draft-store.js'
+import { likelySameOpportunity } from './opportunity-identity.js'
 
 export interface PromptWorkflowReviewEnv {
   CATALOGUE_DB?: D1Database
@@ -9,12 +10,13 @@ export type PromptWorkflowReviewItemInput = {
   organizer: string
   opportunityType?: string
   summary: string
-  locationMode?: string
+  locationMode?: 'in_person' | 'online' | 'hybrid' | 'unknown'
   locationLabel?: string | null
-  openState?: string
+  openState?: 'open' | 'closed' | 'unknown'
   leadStatus?: 'open_now' | 'opening_later' | 'status_unconfirmed'
   eventDate?: string | null
   deadline?: string | null
+  costSupport?: { state: 'confirmed' | 'not_found' | 'unclear' | 'conflicting' | 'not_applicable'; coverage: 'full' | 'partial' | 'unknown'; summary: string }
   fields?: string[]
   topics?: string[]
   formats?: string[]
@@ -38,6 +40,28 @@ type StoredItem = {
   reviewed_at: string | null
   created_at: string
   updated_at: string
+}
+
+function mergeReviewPayload(saved: PromptWorkflowReviewItemInput, incoming: PromptWorkflowReviewItemInput): PromptWorkflowReviewItemInput {
+  const evidence = [...(saved.evidence ?? [])]
+  const evidenceKeys = new Set(evidence.map(entry => JSON.stringify([entry.field, entry.url, entry.quote])))
+  for (const entry of incoming.evidence ?? []) if (!evidenceKeys.has(JSON.stringify([entry.field, entry.url, entry.quote]))) evidence.push(entry)
+  const summaries = [...new Set([saved.summary?.trim(), incoming.summary?.trim()].filter((value): value is string => Boolean(value)))]
+  return {
+    ...saved,
+    title: incoming.title.length > saved.title.length ? incoming.title : saved.title,
+    summary: summaries.join(' ').slice(0, 1_200),
+    eventDate: saved.eventDate ?? incoming.eventDate,
+    deadline: saved.deadline ?? incoming.deadline,
+    openState: saved.openState && saved.openState !== 'unknown' ? saved.openState : incoming.openState,
+    locationMode: saved.locationMode && saved.locationMode !== 'unknown' ? saved.locationMode : incoming.locationMode,
+    locationLabel: saved.locationLabel ?? incoming.locationLabel,
+    costSupport: saved.costSupport && !['unknown', 'unclear'].includes(saved.costSupport.state) ? saved.costSupport : incoming.costSupport ?? saved.costSupport,
+    fields: [...new Set([...(saved.fields ?? []), ...(incoming.fields ?? [])])],
+    topics: [...new Set([...(saved.topics ?? []), ...(incoming.topics ?? [])])],
+    formats: [...new Set([...(saved.formats ?? []), ...(incoming.formats ?? [])])],
+    evidence,
+  }
 }
 
 function mapStoredItem(row: StoredItem) {
@@ -76,24 +100,55 @@ export async function savePromptWorkflowReviewItems(
     const created: Array<{ itemId: string; title: string; sourceUrl: string }> = []
     const alreadyPresent: Array<{ itemId: string; title: string; sourceUrl: string; status: string }> = []
     const rejected: Array<{ title: string; reason: string }> = []
+    const merged: Array<{ title: string; sourceUrl: string; opportunityId: string; updatedFields: string[] }> = []
     const now = new Date().toISOString()
     for (const item of input.items) {
-      const existing = await db.prepare(`
-        SELECT item_id, title, source_url, status FROM prompt_workflow_review_items
-        WHERE lower(trim(title)) = lower(trim(?)) AND lower(source_url) = lower(?)
-          AND status IN ('needs_review', 'accepting', 'accepted') LIMIT 1
-      `).bind(item.title, item.sourceUrl).first<{ item_id: string; title: string; source_url: string; status: string }>()
+      const existingRows = await db.prepare(`
+        SELECT item_id, title, organizer, source_url, status, opportunity_id, item_json FROM prompt_workflow_review_items
+        WHERE status IN ('needs_review', 'accepting', 'accepted') ORDER BY updated_at DESC LIMIT 500
+      `).all<{ item_id: string; title: string; organizer: string; source_url: string; status: string; opportunity_id: string | null; item_json: string }>()
+      const existing = (existingRows.results ?? []).find(row => {
+        let savedItem: PromptWorkflowReviewItemInput | null = null
+        try { savedItem = JSON.parse(row.item_json) as PromptWorkflowReviewItemInput } catch { /* Ignore malformed legacy payloads. */ }
+        const candidate = savedItem ?? { title: row.title, organizer: row.organizer, sourceUrl: row.source_url }
+        return likelySameOpportunity(candidate, item)
+      })
       if (existing) {
+        if (existing.status === 'accepted' && existing.opportunity_id) {
+          const result = await mergePromptWorkflowLeadIntoExisting(env, { opportunityId: existing.opportunity_id, runId: input.runId, lead: item })
+          if (result.ok) merged.push({ title: existing.title, sourceUrl: existing.source_url, opportunityId: existing.opportunity_id, updatedFields: result.updatedFields })
+          else rejected.push({ title: item.title, reason: `duplicate_merge_${result.reason}` })
+        } else if (existing.status === 'needs_review') {
+          let savedItem: PromptWorkflowReviewItemInput | null = null
+          try { savedItem = JSON.parse(existing.item_json) as PromptWorkflowReviewItemInput } catch { /* Leave malformed legacy data for its existing recovery path. */ }
+          if (savedItem) {
+            const enriched = mergeReviewPayload(savedItem, item)
+            await db.prepare(`UPDATE prompt_workflow_review_items SET title = ?, item_json = ?, updated_at = ? WHERE item_id = ? AND status = 'needs_review'`)
+              .bind(enriched.title, JSON.stringify(enriched), now, existing.item_id).run()
+          }
+        }
         alreadyPresent.push({ itemId: existing.item_id, title: existing.title, sourceUrl: existing.source_url, status: existing.status })
         continue
       }
-      const duplicateOpportunity = await db.prepare(`
-        SELECT o.opportunity_id FROM opportunities o JOIN evidence_observations e ON e.opportunity_id = o.opportunity_id
-        WHERE lower(trim(o.title)) = lower(trim(?)) AND lower(e.page_url) = lower(?)
-          AND o.editorial_state IN ('draft', 'in_review', 'published') LIMIT 1
-      `).bind(item.title, item.sourceUrl).first<{ opportunity_id: string }>()
-      if (duplicateOpportunity) {
-        rejected.push({ title: item.title, reason: 'opportunity_already_exists' })
+      const duplicateOpportunities = await db.prepare(`
+        SELECT o.opportunity_id, o.title, o.organizer, o.opportunity_type,
+          COALESCE((SELECT starts_on FROM opportunity_claims c WHERE c.opportunity_id = o.opportunity_id AND c.claim_kind = 'deadline' LIMIT 1), '') AS deadline,
+          COALESCE((SELECT starts_on FROM opportunity_claims c WHERE c.opportunity_id = o.opportunity_id AND c.claim_kind = 'event_date' LIMIT 1), '') AS event_date,
+          COALESCE((SELECT page_url FROM evidence_observations e WHERE e.opportunity_id = o.opportunity_id ORDER BY e.observed_at DESC LIMIT 1), '') AS source_url
+        FROM opportunities o WHERE o.editorial_state IN ('draft', 'in_review', 'published', 'archived') LIMIT 500
+      `).all<{ opportunity_id: string; title: string; organizer: string; opportunity_type: string; deadline: string; event_date: string; source_url: string }>()
+      const matches = (duplicateOpportunities.results ?? []).filter(row => likelySameOpportunity({
+        title: row.title, organizer: row.organizer, sourceUrl: row.source_url, opportunityType: row.opportunity_type,
+        deadline: row.deadline || null, eventDate: row.event_date || null,
+      }, item))
+      if (matches.length === 1) {
+        const result = await mergePromptWorkflowLeadIntoExisting(env, { opportunityId: matches[0].opportunity_id, runId: input.runId, lead: item })
+        if (result.ok) merged.push({ title: item.title, sourceUrl: item.sourceUrl, opportunityId: matches[0].opportunity_id, updatedFields: result.updatedFields })
+        else rejected.push({ title: item.title, reason: `duplicate_merge_${result.reason}` })
+        continue
+      }
+      if (matches.length > 1) {
+        rejected.push({ title: item.title, reason: 'ambiguous_existing_opportunity' })
         continue
       }
       const itemId = `workflow-review-${crypto.randomUUID()}`
@@ -111,7 +166,7 @@ export async function savePromptWorkflowReviewItems(
         else rejected.push({ title: item.title, reason: 'database_error' })
       }
     }
-    return { ok: true as const, created, alreadyPresent, rejected }
+    return { ok: true as const, created, alreadyPresent, rejected, merged }
   } catch (error) {
     const message = error instanceof Error ? error.message : ''
     if (/CHECK constraint failed|FOREIGN KEY constraint failed|NOT NULL constraint failed|datatype mismatch/i.test(message)) {
@@ -192,11 +247,14 @@ export async function acceptPromptWorkflowReviewItem(
       pageUrl: item.sourceUrl, excerpt: item.excerpt.slice(0, 2_000), confidence: 0.7,
     }
     const evidence = [leadEvidence, ...savedEvidence.filter(entry => !(entry.pageUrl === leadEvidence.pageUrl && entry.excerpt === leadEvidence.excerpt))]
+    const costSupport = item.costSupport?.state === 'confirmed' && !evidence.some(entry => entry.fieldPath === 'funding')
+      ? { state: 'unclear' as const, coverage: 'unknown' as const, summary: 'Participant cost support was not saved because no matching source quote was provided.' }
+      : item.costSupport
 
     const draft = await createManualEditorialDraft(env, {
       editorId: input.automated ? 'system:prompt-workflow' : input.editorId,
       payload: {
-        sourceId: source.source_id, title: item.title, organizer: item.organizer, type: item.opportunityType,
+        sourceId: source.source_id, title: item.title, organizer: item.organizer, type: item.opportunityType, costSupport,
         summary: item.summary, locationMode: item.locationMode ?? undefined, locationLabel: item.locationLabel ?? undefined,
         openState: item.openState, eventDate: item.eventDate, deadline: item.deadline,
         fields: item.fields, topics: item.topics, formats: item.formats,
@@ -233,7 +291,7 @@ export async function draftPromptWorkflowItems(
   if (!saved.ok) return saved
   const drafts: Array<{ itemId: string; title: string; sourceUrl: string; opportunityId: string }> = []
   const failed: Array<{ itemId: string; title: string; reason: string }> = []
-  const toDraft = [...saved.created, ...saved.alreadyPresent]
+  const toDraft = [...new Map([...saved.created, ...saved.alreadyPresent].map(item => [item.itemId, item])).values()]
   for (const item of toDraft) {
     const result = await acceptPromptWorkflowReviewItem(env, { itemId: item.itemId, editorId: 'system:prompt-workflow', automated: true })
     if (!result.ok || !result.opportunityId) {
@@ -242,7 +300,7 @@ export async function draftPromptWorkflowItems(
     }
     drafts.push({ itemId: item.itemId, title: item.title, sourceUrl: item.sourceUrl, opportunityId: result.opportunityId })
   }
-  return { ok: true as const, drafts, rejected: saved.rejected, failed }
+  return { ok: true as const, drafts, rejected: saved.rejected, failed, merged: saved.merged }
 }
 
 /** Move legacy waiting items into private Drafts during the review-queue retirement. */

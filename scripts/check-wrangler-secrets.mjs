@@ -7,7 +7,7 @@ const violations = []
 for (const path of configFiles) {
   const contents = readFileSync(new URL(`../${path}`, import.meta.url), 'utf8')
   for (const name of forbiddenNames) {
-    if (new RegExp(`(?:[\"']?${name}[\"']?)\\s*[:=]`).test(contents)) {
+    if (new RegExp(`(?:["']?${name}["']?)\\s*[:=]`).test(contents)) {
       violations.push(`${path}: ${name} must be configured as a Cloudflare Secret, not checked-in Wrangler data.`)
     }
   }

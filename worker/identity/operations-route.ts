@@ -158,6 +158,7 @@ function readProviderErrorDetails(
   if (typeof error !== 'object' || error === null) return { type: null, code: null, param: null, message: null }
   const details = error as Record<string, unknown>
   const safeIdentifier = (value: unknown) => typeof value === 'string' && /^[A-Za-z0-9_.-]{1,80}$/.test(value) ? value : null
+  // eslint-disable-next-line no-control-regex -- sanitize control characters from remote provider errors before returning them.
   let message = typeof details.message === 'string' ? details.message.replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim() : ''
   for (const sensitiveValue of [apiKey, prompt]) {
     if (sensitiveValue) message = message.replaceAll(sensitiveValue, '[redacted]')

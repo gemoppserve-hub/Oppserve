@@ -5,6 +5,8 @@ export interface CatalogueApiEnv {
   CATALOGUE_DB?: D1Database
 }
 
+const upcomingDeadlineWindowDays = 30
+
 type OpportunityRow = {
   opportunity_id: string
   title: string
@@ -394,7 +396,33 @@ export async function handleCatalogueRequest(request: Request, env: CatalogueApi
       ? 'o.created_at DESC, o.opportunity_id'
     : sort === 'freshness'
       ? 'o.checked_at DESC, o.opportunity_id'
-      : "COALESCE((SELECT MAX(ts.trust_rating) FROM source_opportunities tso JOIN sources ts ON ts.source_id = tso.source_id WHERE tso.opportunity_id = o.opportunity_id), 0) DESC, COALESCE((SELECT dc.starts_on FROM opportunity_claims dc WHERE dc.opportunity_id = o.opportunity_id AND dc.claim_kind = 'deadline'), '9999-12-31'), o.opportunity_id"
+      : `CASE WHEN o.open_state IN ('open', 'unknown') AND EXISTS (
+          SELECT 1 FROM opportunity_claims urgent_deadline
+          WHERE urgent_deadline.opportunity_id = o.opportunity_id
+            AND urgent_deadline.claim_kind = 'deadline'
+            AND urgent_deadline.state IN ('confirmed', 'estimated')
+            AND urgent_deadline.starts_on >= date('now')
+            AND urgent_deadline.starts_on <= date('now', '+30 days')
+        ) THEN 0 ELSE 1 END,
+        CASE WHEN o.open_state IN ('open', 'unknown') AND EXISTS (
+          SELECT 1 FROM opportunity_claims urgent_deadline
+          WHERE urgent_deadline.opportunity_id = o.opportunity_id
+            AND urgent_deadline.claim_kind = 'deadline'
+            AND urgent_deadline.state IN ('confirmed', 'estimated')
+            AND urgent_deadline.starts_on >= date('now')
+            AND urgent_deadline.starts_on <= date('now', '+30 days')
+        ) THEN COALESCE((SELECT urgent_deadline.starts_on FROM opportunity_claims urgent_deadline
+          WHERE urgent_deadline.opportunity_id = o.opportunity_id AND urgent_deadline.claim_kind = 'deadline'), '9999-12-31')
+        ELSE '9999-12-31' END,
+        CASE WHEN EXISTS (
+          SELECT 1 FROM source_opportunities trusted_link JOIN sources trusted_source ON trusted_source.source_id = trusted_link.source_id
+          WHERE trusted_link.opportunity_id = o.opportunity_id AND trusted_source.trust_state = 'trusted'
+        ) AND NOT EXISTS (
+          SELECT 1 FROM source_opportunities untrusted_link JOIN sources untrusted_source ON untrusted_source.source_id = untrusted_link.source_id
+          WHERE untrusted_link.opportunity_id = o.opportunity_id AND untrusted_source.trust_state != 'trusted'
+        ) THEN 0 ELSE 1 END,
+        COALESCE((SELECT MAX(ts.trust_rating) FROM source_opportunities tso JOIN sources ts ON ts.source_id = tso.source_id WHERE tso.opportunity_id = o.opportunity_id), 0) DESC,
+        COALESCE((SELECT dc.starts_on FROM opportunity_claims dc WHERE dc.opportunity_id = o.opportunity_id AND dc.claim_kind = 'deadline'), '9999-12-31'), o.opportunity_id`
   const sql = `SELECT o.opportunity_id, o.title, o.organizer, o.opportunity_type, o.summary, o.location_mode, o.location_label, o.open_state, o.editorial_state, o.record_mode, o.featured, o.created_at, o.updated_at, o.checked_at,
       o.admin_verified, (SELECT COUNT(*) FROM opportunity_interest_marks im WHERE im.opportunity_id = o.opportunity_id) AS interest_count
     FROM opportunities o WHERE ${conditions.join(' AND ')} ORDER BY ${ordering} LIMIT ? OFFSET ?`
@@ -418,7 +446,7 @@ export async function handleDiscoveryRequest(request: Request, env: CatalogueApi
   if (!Number.isFinite(now.getTime())) return json({ error: 'catalogue_unavailable' }, 503)
 
   const today = now.toISOString().slice(0, 10)
-  const deadlineEnd = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 60)).toISOString().slice(0, 10)
+  const deadlineEnd = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + upcomingDeadlineWindowDays)).toISOString().slice(0, 10)
   const checkedAfter = new Date(now.getTime() - 30 * 86_400_000).toISOString()
   const createdAfter = checkedAfter
 
@@ -439,21 +467,42 @@ export async function handleDiscoveryRequest(request: Request, env: CatalogueApi
           FROM opportunities o INNER JOIN opportunity_claims c ON c.opportunity_id = o.opportunity_id
           WHERE o.editorial_state = 'published' AND o.record_mode = 'verified'
             AND o.open_state IN ('open', 'unknown') AND c.claim_kind = 'funding' AND c.state = 'confirmed'
-          ORDER BY o.checked_at DESC, o.opportunity_id LIMIT 3
+          ORDER BY CASE WHEN EXISTS (
+              SELECT 1 FROM source_opportunities trusted_link JOIN sources trusted_source ON trusted_source.source_id = trusted_link.source_id
+              WHERE trusted_link.opportunity_id = o.opportunity_id AND trusted_source.trust_state = 'trusted'
+            ) AND NOT EXISTS (
+              SELECT 1 FROM source_opportunities untrusted_link JOIN sources untrusted_source ON untrusted_source.source_id = untrusted_link.source_id
+              WHERE untrusted_link.opportunity_id = o.opportunity_id AND untrusted_source.trust_state != 'trusted'
+            ) THEN 0 ELSE 1 END,
+            o.checked_at DESC, o.opportunity_id LIMIT 3
         ) candidate
         UNION ALL
         SELECT 'recentlyChecked', candidate.opportunity_id, candidate.sort_value FROM (
           SELECT o.opportunity_id, o.checked_at AS sort_value
           FROM opportunities o
           WHERE o.editorial_state = 'published' AND o.record_mode = 'verified' AND o.checked_at >= ?
-          ORDER BY o.checked_at DESC, o.opportunity_id LIMIT 3
+          ORDER BY CASE WHEN EXISTS (
+              SELECT 1 FROM source_opportunities trusted_link JOIN sources trusted_source ON trusted_source.source_id = trusted_link.source_id
+              WHERE trusted_link.opportunity_id = o.opportunity_id AND trusted_source.trust_state = 'trusted'
+            ) AND NOT EXISTS (
+              SELECT 1 FROM source_opportunities untrusted_link JOIN sources untrusted_source ON untrusted_source.source_id = untrusted_link.source_id
+              WHERE untrusted_link.opportunity_id = o.opportunity_id AND untrusted_source.trust_state != 'trusted'
+            ) THEN 0 ELSE 1 END,
+            o.checked_at DESC, o.opportunity_id LIMIT 3
         ) candidate
         UNION ALL
         SELECT 'newlyAdded', candidate.opportunity_id, candidate.sort_value FROM (
           SELECT o.opportunity_id, o.created_at AS sort_value
           FROM opportunities o
           WHERE o.editorial_state = 'published' AND o.record_mode = 'verified' AND o.created_at >= ?
-          ORDER BY o.created_at DESC, o.opportunity_id LIMIT 3
+          ORDER BY CASE WHEN EXISTS (
+              SELECT 1 FROM source_opportunities trusted_link JOIN sources trusted_source ON trusted_source.source_id = trusted_link.source_id
+              WHERE trusted_link.opportunity_id = o.opportunity_id AND trusted_source.trust_state = 'trusted'
+            ) AND NOT EXISTS (
+              SELECT 1 FROM source_opportunities untrusted_link JOIN sources untrusted_source ON untrusted_source.source_id = untrusted_link.source_id
+              WHERE untrusted_link.opportunity_id = o.opportunity_id AND untrusted_source.trust_state != 'trusted'
+            ) THEN 0 ELSE 1 END,
+            o.created_at DESC, o.opportunity_id LIMIT 3
         ) candidate
       )
       SELECT o.opportunity_id, o.title, o.organizer, o.opportunity_type, o.summary, o.location_mode, o.location_label,

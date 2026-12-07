@@ -1,10 +1,12 @@
-import { StrictMode } from 'react'
+/* eslint-disable react/only-export-components -- the entrypoint declares lazy route components and is not a Fast Refresh module. */
+import { StrictMode, Suspense, lazy } from 'react'
 import { createRoot } from 'react-dom/client'
 import './index.css'
-import App from './App.tsx'
-import StaffConsole from './admin/StaffConsole.tsx'
-import { OperationsPreview } from './admin/OperationsPreview.tsx'
 import './design-system.css'
+
+const App = lazy(() => import('./App.tsx'))
+const StaffConsole = lazy(() => import('./admin/StaffConsole.tsx'))
+const OperationsPreview = lazy(() => import('./admin/OperationsPreview.tsx').then(module => ({ default: module.OperationsPreview })))
 
 if (import.meta.env.PROD && 'serviceWorker' in navigator) {
   window.addEventListener('load', () => {
@@ -18,8 +20,10 @@ const showOperationsPreview = import.meta.env.DEV
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    {showOperationsPreview
-      ? <OperationsPreview onBack={() => window.location.assign('/')} />
-      : window.location.pathname.startsWith('/admin') ? <StaffConsole /> : <App />}
+    <Suspense fallback={<main role="status" aria-live="polite">Loading Oppserve…</main>}>
+      {showOperationsPreview
+        ? <OperationsPreview onBack={() => window.location.assign('/')} />
+        : window.location.pathname.startsWith('/admin') ? <StaffConsole /> : <App />}
+    </Suspense>
   </StrictMode>,
 )

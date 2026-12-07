@@ -7,11 +7,13 @@ type ScheduledStage = 'discover' | 'qualify' | 'classify' | 'format'
 type WorkflowEnv = {
   CATALOGUE_DB?: D1Database
   GROQ_API_KEY?: string
+  OPENROUTER_API_KEY?: string
   GEMINI_API_KEY?: string
   GEMINI_URL_CONTEXT_MODEL?: string
+  AI?: Ai
 }
 type ProviderResult = {
-  provider: 'groq' | 'gemini'
+  provider: 'groq' | 'gemini' | 'openrouter' | 'cloudflare_workers_ai'
   requestedModel: string
   servedModel: string | null
   webSearchRequested: boolean
@@ -22,6 +24,9 @@ type ProviderResult = {
 
 const stageOrder: ScheduledStage[] = ['discover', 'qualify', 'classify', 'format']
 const modelByProvider = { groq: 'openai/gpt-oss-120b' } as const
+const OPENROUTER_FREE_MODEL = 'openrouter/free'
+const CLOUDFLARE_FREE_QUOTA_MODEL = '@cf/qwen/qwen3.8-27b'
+const CLOUDFLARE_MAX_PROMPT_BYTES = 20_000
 
 function dateInCairo(): string {
   return new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Cairo', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date())
@@ -133,11 +138,124 @@ async function requestProvider(env: WorkflowEnv, provider: 'groq' | 'gemini', pr
   }
 }
 
+/** OpenRouter's free-model router is used only for text-only stages: its search tool can use separately billed engines. */
+async function requestOpenRouterFree(env: WorkflowEnv, prompt: string, webSearch = false): Promise<ProviderResult> {
+  const apiKey = env.OPENROUTER_API_KEY?.trim()
+  if (!apiKey) throw new Error('openrouter_not_configured')
+  let response: Response
+  try {
+    response = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${apiKey}`,
+        'HTTP-Referer': 'https://oppserve.pages.dev',
+        'X-Title': 'Oppserve Scheduled Research Workflow',
+      },
+      body: JSON.stringify({
+        model: OPENROUTER_FREE_MODEL,
+        messages: [{ role: 'user', content: prompt }],
+        max_tokens: 8_192,
+        ...(webSearch ? {
+          max_tool_calls: 3,
+          tool_choice: 'required',
+          tools: [{ type: 'openrouter:web_search', parameters: { engine: 'native', max_results: 5, max_uses: 3, max_total_results: 12 } }],
+        } : {}),
+        provider: { allow_fallbacks: false, max_price: { prompt: 0, completion: 0, ...(webSearch ? { request: 0 } : {}) } },
+      }),
+      signal: AbortSignal.timeout(120_000),
+    })
+  } catch (error) {
+    throw new Error(error instanceof Error && error.name === 'TimeoutError' ? 'provider_timeout' : 'provider_connection_failure')
+  }
+  let payload: unknown
+  try { payload = await response.json() as unknown } catch { payload = null }
+  if (!response.ok) throw new Error(`provider_http_${response.status}`)
+  if (typeof payload !== 'object' || payload === null) throw new Error('provider_invalid_response')
+  const body = payload as Record<string, unknown>
+  const choices = Array.isArray(body.choices) ? body.choices : []
+  const first = typeof choices[0] === 'object' && choices[0] !== null ? choices[0] as Record<string, unknown> : null
+  if (first?.finish_reason === 'length') throw new Error('provider_output_truncated')
+  const message = typeof first?.message === 'object' && first.message !== null ? first.message as Record<string, unknown> : null
+  const rawContent = message?.content
+  const content = typeof rawContent === 'string' ? rawContent : Array.isArray(rawContent)
+    ? rawContent.flatMap(part => typeof part === 'object' && part !== null && typeof (part as Record<string, unknown>).text === 'string' ? [(part as Record<string, unknown>).text as string] : []).join('') : ''
+  if (!content.trim()) throw new Error('provider_no_text')
+  const usage = typeof body.usage === 'object' && body.usage !== null ? body.usage as Record<string, unknown> : null
+  return {
+    provider: 'openrouter', requestedModel: OPENROUTER_FREE_MODEL,
+    servedModel: typeof body.model === 'string' ? body.model.slice(0, 160) : null,
+    webSearchRequested: webSearch, response: content, citations: webSearch ? citationsFrom(message ?? {}) : [],
+    usage: usage ? {
+      promptTokens: Number.isSafeInteger(usage.prompt_tokens) ? usage.prompt_tokens as number : null,
+      completionTokens: Number.isSafeInteger(usage.completion_tokens) ? usage.completion_tokens as number : null,
+      totalTokens: Number.isSafeInteger(usage.total_tokens) ? usage.total_tokens as number : null,
+      costUsd: typeof usage.cost === 'number' && Number.isFinite(usage.cost) ? usage.cost : null,
+    } : null,
+  }
+}
+
+/** Final text-only fallback. No gateway or third-party provider is configured on this binding. */
+async function requestCloudflareFreeQuota(env: WorkflowEnv, prompt: string): Promise<ProviderResult> {
+  if (!env.AI) throw new Error('cloudflare_workers_ai_not_configured')
+  if (new TextEncoder().encode(prompt).byteLength > CLOUDFLARE_MAX_PROMPT_BYTES) throw new Error('cloudflare_prompt_too_large')
+  let raw: unknown
+  try {
+    const run = env.AI.run as unknown as (model: string, input: Record<string, unknown>) => Promise<unknown>
+    raw = await run.call(env.AI, CLOUDFLARE_FREE_QUOTA_MODEL, {
+      messages: [{ role: 'user', content: prompt }],
+      temperature: 0,
+      max_completion_tokens: 8_192,
+      reasoning_effort: 'low',
+    })
+  } catch (error) {
+    const details = error && typeof error === 'object' ? error as Record<string, unknown> : {}
+    const errorCode = String(details.code ?? details.cause ?? '')
+    if (errorCode.includes('3036')) throw new Error('cloudflare_workers_ai_quota_exhausted')
+    throw new Error('cloudflare_workers_ai_request_failed')
+  }
+  if (typeof raw !== 'object' || raw === null) throw new Error('provider_invalid_response')
+  const body = raw as Record<string, unknown>
+  const choices = Array.isArray(body.choices) ? body.choices : []
+  const first = typeof choices[0] === 'object' && choices[0] !== null ? choices[0] as Record<string, unknown> : null
+  if (first?.finish_reason === 'length') throw new Error('provider_output_truncated')
+  const message = typeof first?.message === 'object' && first.message !== null ? first.message as Record<string, unknown> : null
+  const rawContent = message?.content ?? body.response
+  const content = typeof rawContent === 'string' ? rawContent : ''
+  if (!content.trim()) throw new Error('provider_no_text')
+  const usage = typeof body.usage === 'object' && body.usage !== null ? body.usage as Record<string, unknown> : null
+  return {
+    provider: 'cloudflare_workers_ai', requestedModel: CLOUDFLARE_FREE_QUOTA_MODEL,
+    servedModel: CLOUDFLARE_FREE_QUOTA_MODEL, webSearchRequested: false,
+    response: content, citations: [],
+    usage: usage ? {
+      promptTokens: Number.isSafeInteger(usage.prompt_tokens) ? usage.prompt_tokens as number : null,
+      completionTokens: Number.isSafeInteger(usage.completion_tokens) ? usage.completion_tokens as number : null,
+      totalTokens: Number.isSafeInteger(usage.total_tokens) ? usage.total_tokens as number : null,
+      costUsd: null,
+    } : null,
+  }
+}
+
+async function requestTextStageWithFallback(env: WorkflowEnv, prompt: string): Promise<ProviderResult> {
+  let lastError: unknown
+  for (const request of [
+    () => requestProvider(env, 'gemini', prompt, false),
+    () => requestProvider(env, 'groq', prompt, false),
+    () => requestOpenRouterFree(env, prompt),
+    () => requestCloudflareFreeQuota(env, prompt),
+  ]) {
+    try { return await request() } catch (error) { lastError = error }
+  }
+  throw lastError instanceof Error ? lastError : new Error('scheduled_stage_failed')
+}
+
 const formattedItemSchema = z.object({
   title: z.string().trim().min(4).max(240), organizer: z.string().trim().min(2).max(180),
   opportunityType: z.enum(opportunityTypes).optional(), summary: z.string().trim().min(30).max(1_200),
   locationMode: z.enum(['in_person', 'online', 'hybrid', 'unknown']).optional(), locationLabel: z.string().trim().min(1).max(160).optional(),
   openState: z.enum(['open', 'closed', 'unknown']).optional(), leadStatus: z.enum(['open_now', 'opening_later', 'status_unconfirmed']).optional(), eventDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(), deadline: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
+  costSupport: z.object({ state: z.enum(['confirmed', 'not_found', 'unclear', 'conflicting', 'not_applicable']), coverage: z.enum(['full', 'partial', 'unknown']), summary: z.string().trim().min(1).max(1_000) }).strict().optional(),
   fields: z.array(z.string().trim().min(2).max(70)).max(fields.length).optional(), topics: z.array(z.string().trim().min(2).max(70)).max(12).optional(),
   formats: z.array(z.string().trim().min(2).max(70)).max(12).optional(), sourceUrl: z.string().url().max(2_048), excerpt: z.string().trim().min(1).max(2_000),
   evidence: z.array(z.object({ field: z.string().max(80), quote: z.string().trim().min(1).max(2_000), url: z.string().url().max(2_048), authorityRole: z.enum(['primary', 'discovery', 'unknown']).optional() }).passthrough()).max(20),
@@ -229,11 +347,11 @@ export async function advanceScheduledPromptWorkflow(env: WorkflowEnv): Promise<
     let result: ProviderResult
     const prompt = promptFor(nextStage, nextStage === 'discover' ? '' : savedByStage.get(stageOrder[stageOrder.indexOf(nextStage) - 1]) ?? '', claimed.as_of_date)
     const webSearch = nextStage === 'discover' || nextStage === 'qualify'
-    if (webSearch) result = await requestProvider(env, 'groq', prompt, true)
-    else {
-      try { result = await requestProvider(env, 'gemini', prompt, false) }
-      catch { result = await requestProvider(env, 'groq', prompt, false) }
+    if (webSearch) {
+      try { result = await requestProvider(env, 'groq', prompt, true) }
+      catch { result = await requestOpenRouterFree(env, prompt, true) }
     }
+    else result = await requestTextStageWithFallback(env, prompt)
     await saveStage(db, runId, nextStage, prompt, result)
     if (nextStage === 'format') {
       savedFormatResponse = result.response

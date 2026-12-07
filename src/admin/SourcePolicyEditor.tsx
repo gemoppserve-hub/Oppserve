@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useState, type FormEvent } from 'react'
 import './SourcePolicyEditor.css'
 
 type FetchKind = 'rss' | 'html' | 'api' | 'manual'
@@ -66,12 +66,12 @@ export default function SourcePolicyEditor({ sourceId, homepageUrl, authorizatio
   const [discoveryNotice, setDiscoveryNotice] = useState('')
   const [endpoints, setEndpoints] = useState<DiscoveredEndpoint[]>([])
 
-  function authHeaders(contentType = false) {
+  const authHeaders = useCallback((contentType = false) => {
     const headers = new Headers()
     if (contentType) headers.set('Content-Type', 'application/json')
     if (authorizationToken) headers.set('Authorization', `Bearer ${authorizationToken}`)
     return headers
-  }
+  }, [authorizationToken])
 
   useEffect(() => {
     let active = true
@@ -99,7 +99,7 @@ export default function SourcePolicyEditor({ sourceId, homepageUrl, authorizatio
       .catch(reason => { if (active) setError(reason instanceof Error ? reason.message : 'Could not load this collection policy.') })
       .finally(() => { if (active) setLoading(false) })
     return () => { active = false }
-  }, [sourceId, authorizationToken])
+  }, [sourceId, authHeaders])
 
   function update<K extends keyof Draft>(key: K, value: Draft[K]) {
     setDraft(current => {

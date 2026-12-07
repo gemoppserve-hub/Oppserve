@@ -93,6 +93,7 @@ function publicOpportunityUrl(base: string, opportunityId: string): string {
 }
 
 function clean(value: string, max: number): string {
+  // eslint-disable-next-line no-control-regex -- strip control characters from untrusted Telegram/API text.
   return value.replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max)
 }
 

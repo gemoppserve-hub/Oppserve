@@ -287,6 +287,11 @@ export async function handleAdminResearchWorkflowRequest(
         leadStatus: z.enum(['open_now', 'opening_later', 'status_unconfirmed']).optional(),
         eventDate: dateOnly.nullable().optional(),
         deadline: dateOnly.nullable().optional(),
+        costSupport: z.object({
+          state: z.enum(['confirmed', 'not_found', 'unclear', 'conflicting', 'not_applicable']),
+          coverage: z.enum(['full', 'partial', 'unknown']),
+          summary: z.string().trim().min(1).max(1_000),
+        }).strict().optional(),
         fields: z.array(z.string().trim().min(2).max(70)).max(fields.length).optional(),
         topics: z.array(z.string().trim().min(2).max(70)).max(12).optional(),
         formats: z.array(z.string().trim().min(2).max(70)).max(12).optional(),
@@ -314,14 +319,33 @@ export async function handleAdminResearchWorkflowRequest(
         await recordReviewQueueError(env, runId, 'invalid_lead_status')
         return json({ error: 'invalid_lead_status' }, 400)
       }
-      const selectedFields = fields.filter(field => !item.fields?.length || item.fields.includes(field.id))
-      const allowedTopics = new Set<string>(selectedFields.flatMap(field => field.interests))
-      if (item.fields?.some(field => !fields.some(known => known.id === field)) || item.topics?.some(topic => !allowedTopics.has(topic)) || item.topics && new Set(item.topics).size !== item.topics.length ||
-        item.formats?.some(format => !participationFormats.includes(format as typeof participationFormats[number])) || item.formats && new Set(item.formats).size !== item.formats.length) {
-        await recordReviewQueueError(env, runId, 'invalid_taxonomy')
-        return json({ error: 'invalid_taxonomy' }, 400)
-      }
     }
+    const taxonomyWarnings: Array<{ title: string; removedFields: string[]; removedTopics: string[]; removedFormats: string[] }> = []
+    const normalizedItems = parsed.data.items.map(item => {
+      const knownFieldIds = new Set<string>(fields.map(field => field.id))
+      const removedFields = (item.fields ?? []).filter(field => !knownFieldIds.has(field))
+      const normalizedFields = [...new Set((item.fields ?? []).filter(field => knownFieldIds.has(field)))]
+      const selectedFields = item.fields?.length
+        ? fields.filter(field => normalizedFields.includes(field.id))
+        : fields
+      const allowedTopics = new Set<string>(selectedFields.flatMap(field => field.interests))
+      const topicSet = new Set<string>()
+      const normalizedTopics = (item.topics ?? []).filter(topic => {
+        if (!allowedTopics.has(topic) || topicSet.has(topic)) return false
+        topicSet.add(topic)
+        return true
+      })
+      const formatSet = new Set<string>()
+      const normalizedFormats = (item.formats ?? []).filter(format => {
+        if (!participationFormats.includes(format as typeof participationFormats[number]) || formatSet.has(format)) return false
+        formatSet.add(format)
+        return true
+      })
+      const removedTopics = (item.topics ?? []).filter((topic, index, all) => !allowedTopics.has(topic) || all.indexOf(topic) !== index)
+      const removedFormats = (item.formats ?? []).filter((format, index, all) => !participationFormats.includes(format as typeof participationFormats[number]) || all.indexOf(format) !== index)
+      if (removedFields.length || removedTopics.length || removedFormats.length) taxonomyWarnings.push({ title: item.title, removedFields, removedTopics, removedFormats })
+      return { ...item, fields: normalizedFields, topics: normalizedTopics, formats: normalizedFormats }
+    })
     let runExists = false
     let formattedResponse: string | null = null
     try {
@@ -340,12 +364,12 @@ export async function handleAdminResearchWorkflowRequest(
     const savedItems = z.array(z.object({ title: z.string(), sourceUrl: z.string().url() }).passthrough()).safeParse(savedFormatValue)
     if (!savedItems.success) return json({ error: 'invalid_saved_format_output' }, 409)
     const allowedItems = new Set(savedItems.data.map(item => JSON.stringify([item.title, item.sourceUrl])))
-    if (parsed.data.items.some(item => !allowedItems.has(JSON.stringify([item.title, item.sourceUrl])))) {
+    if (normalizedItems.some(item => !allowedItems.has(JSON.stringify([item.title, item.sourceUrl])))) {
       await recordReviewQueueError(env, runId, 'item_not_in_saved_format_output')
       return json({ error: 'item_not_in_saved_format_output' }, 400)
     }
 
-    for (const item of parsed.data.items) {
+    for (const item of normalizedItems) {
       try {
         const cited = new URL(item.sourceUrl)
         if (cited.protocol !== 'https:' || cited.username || cited.password || (cited.port && cited.port !== '443') || !publicHostname.test(cited.hostname.toLowerCase())) return json({ error: 'invalid_source_url' }, 400)
@@ -353,16 +377,18 @@ export async function handleAdminResearchWorkflowRequest(
       const quotes = savedItems.data.find(saved => saved.title === item.title && saved.sourceUrl === item.sourceUrl)
       const evidence = quotes && Array.isArray(quotes.evidence) ? quotes.evidence : []
       const hasExactPageQuote = evidence.some(entry => typeof entry === 'object' && entry !== null &&
-        (entry as Record<string, unknown>).url === item.sourceUrl && typeof (entry as Record<string, unknown>).quote === 'string' &&
+        ((entry as Record<string, unknown>).url ?? (entry as Record<string, unknown>).URL) === item.sourceUrl &&
+        (!(entry as Record<string, unknown>).url || !(entry as Record<string, unknown>).URL || (entry as Record<string, unknown>).url === (entry as Record<string, unknown>).URL) &&
+        typeof (entry as Record<string, unknown>).quote === 'string' &&
         ((entry as Record<string, unknown>).quote as string).trim() === item.excerpt)
       if (!hasExactPageQuote) {
         await recordReviewQueueError(env, runId, 'source_evidence_required')
         return json({ error: 'source_evidence_required' }, 400)
       }
     }
-    const drafted = await draftPromptWorkflowItems(env, { runId, items: parsed.data.items })
+    const drafted = await draftPromptWorkflowItems(env, { runId, items: normalizedItems })
     await recordReviewQueueError(env, runId, drafted.ok ? drafted.failed.length ? 'draft_creation_incomplete' : null : drafted.reason)
-    return drafted.ok ? json(drafted) : json({ error: drafted.reason }, drafted.reason === 'database_unavailable' ? 503 : drafted.reason === 'review_item_storage_rejected' ? 422 : 500)
+    return drafted.ok ? json({ ...drafted, taxonomyWarnings }) : json({ error: drafted.reason }, drafted.reason === 'database_unavailable' ? 503 : drafted.reason === 'review_item_storage_rejected' ? 422 : 500)
 
 
   }

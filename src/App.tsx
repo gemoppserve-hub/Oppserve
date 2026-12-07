@@ -1,16 +1,18 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import { catalogueBundleSchema, crossDisciplinaryInterests, defaultPreferences, fields, filterAndSortCatalogue, illustrativeCatalogue, readLocalPreferences, readLocalSavedIds, toOpportunityView, validateCatalogueBundle, type AlertCategory, type CatalogueBundle, type CatalogueFilters, type FieldId, type Opportunity, type Preferences } from './domain'
 import { readShareableView, writeShareableView } from './domain/shareUrl'
 import { Glyph } from './ui/Glyph'
 import { BrandMark } from './ui/BrandMark'
 import { useModalFocus } from './ui/useModalFocus'
-import { OperationsPreview } from './admin/OperationsPreview'
-import TelegramAlerts from './alerts/TelegramAlerts'
 import './App.css'
+
+const OperationsPreview = lazy(() => import('./admin/OperationsPreview').then(module => ({ default: module.OperationsPreview })))
+const TelegramAlerts = lazy(() => import('./alerts/TelegramAlerts'))
 
 const preferenceKey = 'oppserve.preferences.v1'
 const interestConsentKey = 'oppserve.shared-count-consent.v1'
 const interestTokenKey = 'oppserve.shared-count-device.v1'
+const upcomingDeadlineWindowDays = 30
 const emptyCatalogue: CatalogueBundle = { sources: [], evidence: [], opportunities: [] }
 const allKindsLabel = 'All opportunities'
 
@@ -172,6 +174,11 @@ function daysUntilDate(date: string | null, now: Date): number | null {
   return Math.floor((dateValue - today) / 86_400_000)
 }
 
+function hasUpcomingDeadline(item: Pick<Opportunity, 'openState' | 'deadlineState' | 'deadlineSort'>, now: Date): boolean {
+  const days = daysUntilDate(item.deadlineSort, now)
+  return ['open', 'unknown'].includes(item.openState) && ['confirmed', 'estimated'].includes(item.deadlineState) && days !== null && days >= 0 && days <= upcomingDeadlineWindowDays
+}
+
 function formatSnapshotTime(value: string): string {
   const date = new Date(value)
   return Number.isFinite(date.getTime()) ? date.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }) : 'an unknown time'
@@ -285,8 +292,6 @@ function App() {
 
   useEffect(() => {
     if (catalogueMode === 'cached') {
-      setCuratedOpportunities(null)
-      setDiscoveryFailed(false)
       void readPublicSnapshot(discoverySnapshotUrl, validateDiscoverySnapshot).then(snapshot => {
         if (snapshot) {
           setCuratedOpportunities(snapshot.payload.sections)
@@ -297,8 +302,6 @@ function App() {
       return
     }
     if (catalogueMode !== 'live') {
-      setCuratedOpportunities(null)
-      setDiscoveryFailed(false)
       return
     }
     const controller = new AbortController()
@@ -328,18 +331,16 @@ function App() {
 
   useEffect(() => {
     if (catalogueMode === 'cached') {
-      setBrowseLoading(false)
-      setBrowseFailed(false)
-      setBrowseCatalogue(null)
-      setCatalogueHasMore(false)
       return
     }
     if (screen !== 'Browse' || catalogueMode !== 'live') {
+      // eslint-disable-next-line react/set-state-in-effect -- clearing request status when leaving the live browse view.
       setBrowseLoading(false)
       return
     }
     const controller = new AbortController()
     const filters = { query, kind: kindFilter, field: fieldFilter, funding: fundingFilter, open: openFilter, location: locationFilter, sort: sortFilter }
+    // eslint-disable-next-line react/set-state-in-effect -- mark the new async browse request before its debounce/fetch begins.
     setBrowseLoading(true)
     setBrowseFailed(false)
     setLoadMoreFailed(false)
@@ -413,16 +414,17 @@ function App() {
 
   useEffect(() => {
     if (!selectedId) {
-      setSelected(null)
       return
     }
     const existing = catalogue.opportunities.find(record => record.id === selectedId)
     if (existing) {
+      // eslint-disable-next-line react/set-state-in-effect -- resolve a hash-linked detail from already loaded catalogue data.
       setSelected(toOpportunityView(existing, catalogue))
       return
     }
     const inBrowseResults = browseCatalogue?.opportunities.find(record => record.id === selectedId)
     if (inBrowseResults && browseCatalogue) {
+      // eslint-disable-next-line react/set-state-in-effect -- resolve a hash-linked detail from already loaded browse data.
       setSelected(toOpportunityView(inBrowseResults, browseCatalogue))
       return
     }
@@ -455,6 +457,7 @@ function App() {
     const savedStored = clearingLocal || saved.length === 0
       ? removeLocalValue('oppserve.saved.v1')
       : writeLocalValue('oppserve.saved.v1', JSON.stringify(saved))
+    // oxlint-disable-next-line react/set-state-in-effect -- reflect the outcome of synchronous browser storage writes in the persistent-status hint.
     setLocalStorageAvailable(preferencesStored && savedStored)
   }, [preferences, saved, clearingLocal])
 
@@ -481,8 +484,9 @@ function App() {
       locationMode: screen === 'Browse' ? locationFilter : 'all',
       sort: sortFilter ?? 'deadline',
     })
-    if (screen === 'Explore' && preferences.completed) {
+    if (screen === 'Explore' || (screen === 'Browse' && (sortFilter ?? 'deadline') === 'deadline')) {
       const relevance = (recordId: string) => {
+        if (screen !== 'Explore' || !preferences.completed) return 0
         const record = activeCatalogue.opportunities.find(item => item.id === recordId)
         if (!record) return 0
         const fieldMatch = record.fields.some(field => preferences.fields.includes(field)) ? 2 : 0
@@ -490,21 +494,42 @@ function App() {
         const interestMatch = preferences.interests.some(interest => searchable.some(value => value.includes(interest.toLowerCase()) || interest.toLowerCase().includes(value))) ? 1 : 0
         return fieldMatch + interestMatch
       }
-      const availability = (record: typeof records[number]) => record.openState === 'open' ? 0 : record.openState === 'unknown' ? 1 : 2
-      records.sort((a, b) => availability(a) - availability(b) || relevance(b.id) - relevance(a.id) ||
-        (a.deadline.startsOn ?? '9999-12-31').localeCompare(b.deadline.startsOn ?? '9999-12-31') || a.id.localeCompare(b.id))
+      const trusted = (record: typeof records[number]) => record.sourceIds.length > 0 && record.sourceIds.every(sourceId =>
+        activeCatalogue.sources.find(source => source.id === sourceId)?.trustState === 'trusted')
+      const isDeadlinePriority = (record: typeof records[number]) => {
+        const days = daysUntilDate(record.deadline.startsOn, discoveryClock)
+        return ['open', 'unknown'].includes(record.openState) && ['confirmed', 'estimated'].includes(record.deadline.state) && days !== null && days >= 0 && days <= upcomingDeadlineWindowDays
+      }
+      const availability = (record: typeof records[number]) => screen === 'Explore' && preferences.completed
+        ? record.openState === 'open' ? 0 : record.openState === 'unknown' ? 1 : 2
+        : 0
+      records.sort((a, b) => {
+        const aHasDeadlinePriority = isDeadlinePriority(a)
+        const bHasDeadlinePriority = isDeadlinePriority(b)
+        return Number(bHasDeadlinePriority) - Number(aHasDeadlinePriority) ||
+          (aHasDeadlinePriority && bHasDeadlinePriority ? (a.deadline.startsOn ?? '').localeCompare(b.deadline.startsOn ?? '') : 0) ||
+          Number(trusted(b)) - Number(trusted(a)) || availability(a) - availability(b) || relevance(b.id) - relevance(a.id) ||
+          (a.deadline.startsOn ?? '9999-12-31').localeCompare(b.deadline.startsOn ?? '9999-12-31') || a.id.localeCompare(b.id)
+      })
     }
     return records.map(record => toOpportunityView(record, activeCatalogue))
-  }, [screen, saved, preferences, kindFilter, fieldFilter, fundingFilter, openFilter, locationFilter, sortFilter, query, catalogue, browseCatalogue, catalogueMode])
+  }, [screen, saved, preferences, kindFilter, fieldFilter, fundingFilter, openFilter, locationFilter, sortFilter, query, catalogue, browseCatalogue, catalogueMode, discoveryClock])
 
   const discoverySections = useMemo(() => {
     if (curatedOpportunities) {
       const rankByField = (item: Opportunity) => item.fields.some(field => preferences.fields.includes(field)) ? 1 : 0
-      const applyLocalPreferences = (items: Opportunity[]) => items
+      const applyLocalPreferences = (items: Opportunity[], preserveDeadlineOrder = false) => items
         .filter(item => preferences.types.includes(item.kind))
-        .sort((a, b) => rankByField(b) - rankByField(a) || a.id.localeCompare(b.id))
+        .sort((a, b) => {
+          const aHasDeadlinePriority = hasUpcomingDeadline(a, discoveryClock)
+          const bHasDeadlinePriority = hasUpcomingDeadline(b, discoveryClock)
+          return (preserveDeadlineOrder ? 0 : Number(bHasDeadlinePriority) - Number(aHasDeadlinePriority)) ||
+          (preserveDeadlineOrder || !aHasDeadlinePriority || !bHasDeadlinePriority ? 0 : (a.deadlineSort ?? '').localeCompare(b.deadlineSort ?? '')) ||
+          (preserveDeadlineOrder ? 0 : Number(b.sourceTrust === 'trusted') - Number(a.sourceTrust === 'trusted')) ||
+          rankByField(b) - rankByField(a) || a.id.localeCompare(b.id)
+        })
       return {
-        deadlines: applyLocalPreferences(curatedOpportunities.deadlines),
+        deadlines: applyLocalPreferences(curatedOpportunities.deadlines, true),
         support: applyLocalPreferences(curatedOpportunities.support),
         recentlyChecked: applyLocalPreferences(curatedOpportunities.recentlyChecked),
         newlyAdded: applyLocalPreferences(curatedOpportunities.newlyAdded),
@@ -516,7 +541,7 @@ function App() {
       .filter(item => item.openState === 'open' && ['confirmed', 'estimated'].includes(item.deadlineState))
       .filter(item => {
         const days = daysUntilDate(item.deadlineSort, now)
-        return days !== null && days >= 0 && days <= 60
+        return days !== null && days >= 0 && days <= upcomingDeadlineWindowDays
       })
       .sort((a, b) => (a.deadlineSort ?? '').localeCompare(b.deadlineSort ?? ''))
       .slice(0, 3)
@@ -668,9 +693,10 @@ function App() {
   const browseDeadlines = () => { clearBrowseFilters(); setOpenFilter('open'); setScreen('Browse') }
   const browseSupport = () => { clearBrowseFilters(); setFundingFilter('confirmed'); setScreen('Browse') }
   const deadlinesContainSaved = discoverySections.deadlines.some(item => saved.includes(item.id))
-  const prioritizedDeadlineIds = deadlinesContainSaved ? new Set(discoverySections.deadlines.map(item => item.id)) : new Set<string>()
-  const pickedOpportunities = visibleOpportunities.filter(item => !prioritizedDeadlineIds.has(item.id)).slice(0, 3)
-  const supportOpportunities = discoverySections.support.filter(item => !prioritizedDeadlineIds.has(item.id))
+  const appearsInDeadlines = (item: Opportunity) => discoverySections.deadlines.some(deadline => sameHomepageOpportunity(item, deadline))
+  const pickedOpportunities = visibleOpportunities.filter(item => !appearsInDeadlines(item)).slice(0, 3)
+  const supportOpportunities = discoverySections.support.filter(item => !appearsInDeadlines(item))
+  const picksAreShownInDeadlines = visibleOpportunities.length > 0 && pickedOpportunities.length === 0 && visibleOpportunities.some(appearsInDeadlines)
   const appliedFilterCount = [
     Boolean(query.trim()), kindFilter !== 'All opportunities', fieldFilter !== 'all',
     fundingFilter !== 'all', openFilter !== 'all', locationFilter !== 'all', sortFilter !== 'deadline',
@@ -680,7 +706,7 @@ function App() {
   ].filter(Boolean).length
 
   if (import.meta.env.DEV && showOperationsPreview) {
-    return <OperationsPreview onBack={() => setShowOperationsPreview(false)} />
+    return <Suspense fallback={<main role="status" aria-live="polite">Loading preview…</main>}><OperationsPreview onBack={() => setShowOperationsPreview(false)} /></Suspense>
   }
 
   if (!preferences.completed) {
@@ -740,16 +766,16 @@ function App() {
         {screen === 'Explore' && catalogueMode === 'cached' && <div className="discovery-feed-warning" role="status">{discoveryCachedAt ? `Saved discovery feed · last refreshed ${formatSnapshotTime(discoveryCachedAt)}.` : 'Showing discovery sections from the saved catalogue page.'}</div>}
         {screen === 'Explore' && <>
           <section className="welcome-hero"><div className="welcome-text"><div className="eyebrow"><span className="eyebrow-line" /> RESEARCH OPPORTUNITIES</div><h1 ref={screenHeadingRef} tabIndex={-1}>Find your next<br /><em>research opportunity.</em></h1><p>Conferences, calls to publish, funding and fee support for heritage research.</p><button className="hero-link" onClick={() => setScreen('Browse')}>View all opportunities <Glyph className="glyph-compact">↗</Glyph></button></div><div className="hero-illustration" aria-hidden="true"><div className="hero-arch"/><div className="hero-orbit orbit-one"/><div className="hero-orbit orbit-two"/><div className="hero-sun"/><div className="hero-pillar p-one"/><div className="hero-pillar p-two"/><div className="hero-pillar p-three"/><div className="hero-stone"/><span className="hero-mark mark-a">✳</span><span className="hero-mark mark-b">◈</span></div></section>
-          {deadlinesContainSaved && <DiscoverySection eyebrow="PLAN AHEAD" title="Deadlines coming up" description="Open calls with a confirmed or estimated deadline in the next 60 days." items={discoverySections.deadlines} actionLabel="See open calls" onAction={browseDeadlines} onOpen={openOpportunity} onSave={toggleSaved} savedIds={saved} interestCounts={interestCounts} />}
-          <div className="section-heading"><div><div className="eyebrow small-eyebrow"><span className="eyebrow-line" /> {preferences.fields.length ? 'FOR YOUR FIELD' : 'ACROSS HERITAGE RESEARCH'}</div><h2>Picked for you</h2></div><button className="quiet-link" onClick={() => setScreen('Browse')}>All opportunities <Glyph className="glyph-compact">→</Glyph></button></div>
+          {deadlinesContainSaved && <DiscoverySection eyebrow="PLAN AHEAD" title="Deadlines coming up" description="Open calls with a confirmed or estimated deadline in the next 30 days." items={discoverySections.deadlines} actionLabel="See open calls" onAction={browseDeadlines} onOpen={openOpportunity} onSave={toggleSaved} savedIds={saved} interestCounts={interestCounts} />}
+          <div className={`section-heading${deadlinesContainSaved ? ' section-heading-after-deadlines' : ''}`}><div><div className="eyebrow small-eyebrow"><span className="eyebrow-line" /> {preferences.fields.length ? 'FOR YOUR FIELD' : 'ACROSS HERITAGE RESEARCH'}</div><h2>Picked for you</h2></div><button className="quiet-link" onClick={() => setScreen('Browse')}>All opportunities <Glyph className="glyph-compact">→</Glyph></button></div>
           {preferences.fields.length > 0 && <div className="match-note"><Glyph>✳</Glyph><span>Shaped around <b>{selectedFields.map(field => field.label.split(' &')[0]).join(' · ')}</b> and your interests</span><button onClick={editPreferences}>Adjust</button></div>}
           {pickedOpportunities.length > 0 ? <div className="opportunity-grid">{pickedOpportunities.map((item, index) => <OpportunityCard key={item.id} item={item} index={index} saved={saved.includes(item.id)} interestCount={interestCounts.get(item.id) ?? item.interestCount} onSave={toggleSaved} onOpen={openOpportunity} reason={matchingReason(item)} />)}</div> : catalogueMode !== 'loading' && <div className="explore-empty-state" role="status">
             <span className="explore-empty-mark" aria-hidden="true"><Glyph>✳</Glyph></span>
-            <div><h3>{deadlinesContainSaved && visibleOpportunities.length > 0 ? 'Your upcoming deadlines are shown above.' : catalogue.opportunities.length ? 'Nothing matches your current focus.' : catalogueMode === 'live' ? 'More opportunities are coming soon.' : catalogueMode === 'unavailable' ? 'The opportunity catalogue is unavailable.' : 'No listings are available in this saved view.'}</h3>
-              <p>{deadlinesContainSaved && visibleOpportunities.length > 0 ? 'Those listings are shown once to keep your homepage easy to scan.' : catalogue.opportunities.length ? 'Try broadening your opportunity types or interests to see more of the catalogue.' : catalogueMode === 'live' ? 'Listings appear here when source details are available. Funding and fee support shows as not available until supported by evidence.' : catalogueMode === 'unavailable' ? 'Try again when the catalogue is reachable. Fictional examples are kept out of this view.' : 'Refresh the public catalogue when you are online to see current opportunities.'}</p></div>
-            <button onClick={deadlinesContainSaved && visibleOpportunities.length > 0 ? browseDeadlines : catalogue.opportunities.length ? editPreferences : () => setScreen('Browse')}>{deadlinesContainSaved && visibleOpportunities.length > 0 ? 'See upcoming deadlines' : catalogue.opportunities.length ? 'Adjust my focus' : 'Browse the catalogue'} <Glyph className="glyph-compact">→</Glyph></button>
+            <div><h3>{picksAreShownInDeadlines ? 'Upcoming deadlines are listed in their section.' : catalogue.opportunities.length ? 'Nothing matches your current focus.' : catalogueMode === 'live' ? 'More opportunities are coming soon.' : catalogueMode === 'unavailable' ? 'The opportunity catalogue is unavailable.' : 'No listings are available in this saved view.'}</h3>
+              <p>{picksAreShownInDeadlines ? 'Each opportunity appears once on this page.' : catalogue.opportunities.length ? 'Try broadening your opportunity types or interests to see more of the catalogue.' : catalogueMode === 'live' ? 'Listings appear here when opportunity details are available.' : catalogueMode === 'unavailable' ? 'Try again when the catalogue is reachable. Fictional examples are kept out of this view.' : 'Refresh the public catalogue when you are online to see current opportunities.'}</p></div>
+            <button onClick={picksAreShownInDeadlines ? browseDeadlines : catalogue.opportunities.length ? editPreferences : () => setScreen('Browse')}>{picksAreShownInDeadlines ? 'See upcoming deadlines' : catalogue.opportunities.length ? 'Adjust my focus' : 'Browse the catalogue'} <Glyph className="glyph-compact">→</Glyph></button>
           </div>}
-          {!deadlinesContainSaved && <DiscoverySection eyebrow="PLAN AHEAD" title="Deadlines coming up" description="Open calls with a confirmed or estimated deadline in the next 60 days." items={discoverySections.deadlines} actionLabel="See open calls" onAction={browseDeadlines} onOpen={openOpportunity} onSave={toggleSaved} savedIds={saved} interestCounts={interestCounts} />}
+          {!deadlinesContainSaved && <DiscoverySection eyebrow="PLAN AHEAD" title="Deadlines coming up" description="Open calls with a confirmed or estimated deadline in the next 30 days." items={discoverySections.deadlines} actionLabel="See open calls" onAction={browseDeadlines} onOpen={openOpportunity} onSave={toggleSaved} savedIds={saved} interestCounts={interestCounts} />}
           <DiscoverySection eyebrow="SUPPORT FOR PARTICIPATION" title="Funding and fee support" description="Support is highlighted only when the source provides evidence for it." items={supportOpportunities} actionLabel="See available support" onAction={browseSupport} onOpen={openOpportunity} onSave={toggleSaved} savedIds={saved} interestCounts={interestCounts} />
         </>}
         {screen !== 'Explore' && <>
@@ -777,9 +803,9 @@ function App() {
         <footer className="page-footer"><span>OPPSERVE <b>·</b> EARLY PREVIEW</span><span>{catalogueMode === 'live' ? 'Listings include source evidence. Confirm current dates and terms with the organizer.' : catalogueMode === 'cached' ? 'Saved catalogue snapshot. Confirm current dates and terms with the organizer.' : catalogueMode === 'illustrative' ? 'Fictional examples; live listings are not connected.' : 'Catalogue records are not available right now.'}</span></footer>
       </div>
     </main>
-    {selected && <OpportunityDetail item={selected} saved={saved.includes(selected.id)} interestCount={interestCounts.get(selected.id) ?? selected.interestCount} onSave={() => toggleSaved(selected.id)} onShare={copyOpportunityLink} shareMessage={shareMessage} onClose={() => { setSelected(null); setSelectedId(null); setShareMessage('') }} />}
+    {selected && selected.id === selectedId && <OpportunityDetail item={selected} saved={saved.includes(selected.id)} interestCount={interestCounts.get(selected.id) ?? selected.interestCount} onSave={() => toggleSaved(selected.id)} onShare={copyOpportunityLink} shareMessage={shareMessage} onClose={() => { setSelected(null); setSelectedId(null); setShareMessage('') }} />}
     {showInterestConsent && <InterestSharingConsent sharing={interestSharing} hasPendingSave={pendingInterestSave !== null} onChoose={resolveInterestConsent} onClose={() => { setShowInterestConsent(false); setPendingInterestSave(null) }} />}
-    {showTelegramAlerts && <TelegramAlerts selected={preferences.alertCategories} onChange={updateAlertCategories} onClose={() => setShowTelegramAlerts(false)} />}
+    {showTelegramAlerts && <Suspense fallback={null}><TelegramAlerts selected={preferences.alertCategories} onChange={updateAlertCategories} onClose={() => setShowTelegramAlerts(false)} /></Suspense>}
     <nav className="mobile-nav" aria-label="Main navigation">{navigationItems.map(item => <button key={item.screen} onClick={() => { setScreen(item.screen); setSelected(null); setSelectedId(null); if (item.screen !== 'Browse') clearBrowseFilters() }} className={screen === item.screen ? 'active' : ''} aria-current={screen === item.screen ? 'page' : undefined}><Glyph>{item.icon}</Glyph><span>{item.label}</span></button>)}</nav>
   </div>
 }
@@ -818,23 +844,73 @@ function formatOpportunityDate(value: string) {
   return Number.isNaN(parsed.getTime()) ? value : new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' }).format(parsed)
 }
 
+function sameHomepageOpportunity(left: Opportunity, right: Opportunity) {
+  if (left.id === right.id) return true
+
+  const normalize = (value: string) => value.toLowerCase()
+    .replace(/\b\d{4}\b/g, ' ')
+    .replace(/\b(call for papers|call for abstracts|abstract submissions?|application|opportunity)\b/g, ' ')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim()
+    .replace(/\s+/g, ' ')
+  const leftTitle = normalize(left.title)
+  const rightTitle = normalize(right.title)
+  if (!leftTitle || !rightTitle) return false
+  const leftTokens = leftTitle.split(' ').filter(token => token.length > 1)
+  const rightTokens = rightTitle.split(' ').filter(token => token.length > 1)
+  const sharedTokens = new Set(leftTokens.filter(token => rightTokens.includes(token)))
+  const years = (title: string): string[] => title.match(/\b20\d{2}\b/g) ?? []
+  const leftYears = years(left.title)
+  const rightYears = years(right.title)
+  if (leftYears.length && rightYears.length && leftYears.some(year => !rightYears.includes(year))) return false
+  const titlesMatch = leftTitle === rightTitle || (Math.min(leftTokens.length, rightTokens.length) >= 3 &&
+    sharedTokens.size / Math.min(leftTokens.length, rightTokens.length) >= 0.8)
+  if (!titlesMatch) return false
+
+  const eventDate = (item: Opportunity) => item.date.match(/\b\d{4}-\d{2}-\d{2}\b/)?.[0] ?? null
+  const leftEventDate = eventDate(left)
+  const rightEventDate = eventDate(right)
+  const deadlinesConflict = Boolean(left.deadlineSort && right.deadlineSort && left.deadlineSort !== right.deadlineSort)
+  const eventsConflict = Boolean(leftEventDate && rightEventDate && leftEventDate !== rightEventDate)
+  if (deadlinesConflict || eventsConflict) return false
+  const sharedDate = Boolean(left.deadlineSort && left.deadlineSort === right.deadlineSort) ||
+    Boolean(leftEventDate && leftEventDate === rightEventDate)
+  const pagePaths = (item: Opportunity) => item.evidenceLinks.map(link => {
+    try {
+      const page = new URL(link.url)
+      return `${page.hostname.toLowerCase().replace(/^www\./, '')}${page.pathname.replace(/\/$/, '')}`
+    } catch { return '' }
+  }).filter(Boolean)
+  const leftPages = new Set(pagePaths(left))
+  const sharedPage = pagePaths(right).some(path => leftPages.has(path))
+  const domains = (item: Opportunity) => new Set(item.evidenceLinks.map(link => {
+    try { return new URL(link.url).hostname.toLowerCase().replace(/^www\./, '') } catch { return '' }
+  }).filter(Boolean))
+  const leftDomains = domains(left)
+  const sharedDomain = [...domains(right)].some(domain => leftDomains.has(domain))
+  const sameOrganizer = normalize(left.host) === normalize(right.host)
+  return sharedDate || sharedPage || (sharedDomain && sameOrganizer)
+}
+
 function OpportunityCard({ item, index, saved, interestCount, onSave, onOpen, compact = false, reason }: { item: Opportunity; index: number; saved: boolean; interestCount: number; onSave: (id: string) => void; onOpen: (item: Opportunity) => void; compact?: boolean; reason?: string }) {
   const openingDate = item.summary.match(/^Applications expected to open (\d{4}-\d{2}-\d{2})\b/)?.[1]
-  const today = new Date()
-  const todayLabel = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`
+  const [todayLabel] = useState(() => {
+    const today = new Date()
+    return `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`
+  })
   const opensLater = item.openState === 'unknown' && Boolean(openingDate && openingDate > todayLabel)
   const availabilityLabel = item.openState === 'open' ? 'Open' : item.openState === 'closed' ? 'Closed' : opensLater ? 'Opens later' : null
   const availabilityClass = opensLater ? 'opening-later' : item.openState
   const markedDate = item.deadline !== 'Not available'
     ? { value: item.deadline, kind: 'Submission deadline' }
     : item.date !== 'Not available' ? { value: item.date, kind: 'Event date' } : null
-  const sourceLogoUrl = item.sources.find(source => source.logoUrl)?.logoUrl
+  const sourceLogos = item.sources.filter(source => source.logoUrl)
   return <article className={`opportunity-card ${compact ? 'compact-card' : ''}`} style={{ animationDelay: `${index * 70}ms` }}>
     <div className="card-top"><div className="card-labels"><span className={`kind-tag kind-${item.kind.toLowerCase()}`}><i />{item.kind}</span>{availabilityLabel && <span className={`availability-tag availability-${availabilityClass}`}>{availabilityLabel}</span>}{item.recordMode === 'verified' && <span className={`source-trust-tag source-trust-${item.sourceTrust ?? 'community-shared'}`}>{item.sourceTrust === 'trusted' ? 'Trusted source' : 'Source not vetted'}</span>}</div><div className="save-control">{item.recordMode === 'verified' && <span className="interest-count" title={`${interestCount} shared saves`}>{interestCount} saved</span>}<button className={`save-button ${saved ? 'saved' : ''}`} aria-label={saved ? 'Remove from saved opportunities' : 'Save opportunity'} aria-pressed={saved} onClick={() => onSave(item.id)}><Glyph>{saved ? '♥' : '♡'}</Glyph></button></div></div>
-    <button className="card-main" onClick={() => onOpen(item)}><span className="card-source-line"><span className="card-host">{item.host}</span>{sourceLogoUrl && <img className="card-source-logo" src={sourceLogoUrl} alt="" loading="lazy" referrerPolicy="no-referrer" onError={event => { event.currentTarget.hidden = true }} />}</span><h3>{item.title}{item.adminVerified && <AdminVerifiedBadge />}</h3><p>{item.summary}</p></button>
+    <button className="card-main" onClick={() => onOpen(item)}><span className="card-source-line"><span className="card-host">{item.host}</span>{sourceLogos.length > 0 && <span className="card-source-logos">{sourceLogos.map(source => <img key={source.logoUrl} className="card-source-logo" src={source.logoUrl ?? undefined} alt="" title={source.name} loading="lazy" referrerPolicy="no-referrer" onError={event => { event.currentTarget.hidden = true }} />)}</span>}</span><h3>{item.title}{item.adminVerified && <AdminVerifiedBadge />}</h3><p>{item.summary}</p></button>
     {reason && <div className="card-match"><Glyph>✳</Glyph>{reason}</div>}
     <div className="card-tags">{item.tags.slice(0, compact ? 4 : 3).map(tag => <span key={tag}>{tag}</span>)}</div>
-    <div className="card-bottom"><div className="card-date"><span className="date-label">Mark the Date</span><b className="card-date-value">{markedDate && (item.adminVerified ? <span className="date-provenance date-provenance-confirmed" role="img" aria-label="Confirmed" title="Confirmed"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m4.5 10.2 3.4 3.4 7.6-7.6" /></svg></span> : <span className="date-provenance date-provenance-ai" role="img" aria-label="AI" title="AI suggested">AI</span>)}{formatOpportunityDate(markedDate?.value ?? 'Not available')}</b>{markedDate && <small className="card-date-kind">{markedDate.kind}</small>}</div><div className="funding-mini"><span className={`funding-dot funding-${item.funding.toLowerCase().replace(' ', '-')}`} />Funding {item.funding === 'Confirmed' ? 'confirmed' : 'not available'}</div></div>
+    <div className="card-bottom"><div className="card-date"><span className="date-label">Mark the Date</span><b className="card-date-value">{markedDate && (item.adminVerified ? <span className="date-provenance date-provenance-confirmed" role="img" aria-label="Confirmed" title="Confirmed"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m4.5 10.2 3.4 3.4 7.6-7.6" /></svg></span> : <span className="date-provenance date-provenance-ai" role="img" aria-label="AI" title="AI suggested">AI</span>)}{formatOpportunityDate(markedDate?.value ?? 'Not available')}</b>{markedDate && <small className="card-date-kind">{markedDate.kind}</small>}</div>{item.costSupportLabel && <div className="funding-mini cost-support-label"><span className="funding-dot funding-confirmed" />{item.costSupportLabel}</div>}</div>
   </article>
 }
 
@@ -848,7 +924,6 @@ function OpportunityDetail({ item, saved, interestCount, onSave, onShare, shareM
   }, [])
 
   const checkedDate = item.checkedAt ? new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' }).format(new Date(item.checkedAt)) : null
-  const fundingLabel = item.funding === 'Confirmed' ? 'Support reported' : 'Not available'
   const detailFacts = [
     ['WHEN', item.date],
     ['DEADLINE', item.deadline],
@@ -856,8 +931,8 @@ function OpportunityDetail({ item, saved, interestCount, onSave, onShare, shareM
     ['FORMAT', item.format],
   ].filter(([, value]) => value && value !== 'Not available')
   const hasEligibilityOrCost = item.eligibility !== 'Not available' || item.costLabel !== 'Not available' || item.costSummary !== 'Not available'
-  const hasFundingDetails = item.support !== 'Not available'
-  const sourceLogoUrl = item.sources.find(source => source.logoUrl)?.logoUrl
+  const hasFundingDetails = item.costSupportLabel !== null && item.support !== 'Not available'
+  const sourceLogos = item.sources.filter(source => source.logoUrl)
 
   return <div className="detail-backdrop" role="presentation" onMouseDown={event => { if (event.target === event.currentTarget) onClose() }}>
     <aside ref={dialogRef} className="detail-panel" role="dialog" tabIndex={-1} aria-modal="true" aria-labelledby="detail-title">
@@ -870,7 +945,7 @@ function OpportunityDetail({ item, saved, interestCount, onSave, onShare, shareM
         <div className="eyebrow detail-eyebrow"><span className="eyebrow-line" /> OPPORTUNITY DETAILS</div>
         <h2 id="detail-title">{item.title}{item.adminVerified && <AdminVerifiedBadge />}</h2>
         {item.recordMode === 'verified' && <p className={`source-trust-note source-trust-note-${item.sourceTrust ?? 'community-shared'}`}>{item.sourceTrust === 'trusted' ? 'The linked source is on Oppserve’s trusted-source list.' : 'This source is not on Oppserve’s trusted-source list. Check the linked announcement before acting.'}</p>}
-        <p className="detail-host"><span>{item.host}</span>{sourceLogoUrl && <img className="detail-source-logo" src={sourceLogoUrl} alt="" loading="lazy" referrerPolicy="no-referrer" onError={event => { event.currentTarget.hidden = true }} />}</p>
+        <p className="detail-host"><span>{item.host}</span>{sourceLogos.length > 0 && <span className="detail-source-logos">{sourceLogos.map(source => <img key={source.logoUrl} className="detail-source-logo" src={source.logoUrl ?? undefined} alt="" title={source.name} loading="lazy" referrerPolicy="no-referrer" onError={event => { event.currentTarget.hidden = true }} />)}</span>}</p>
         <p className="detail-summary">{item.summary}</p>
         {detailFacts.length > 0 && <div className="detail-facts">
           {detailFacts.map(([label, value]) => <div key={label}><span>{label}</span><b>{(label === 'WHEN' || label === 'DEADLINE') && value.startsWith('AI proposed ') && <span className="date-provenance date-provenance-ai" role="img" aria-label="AI" title="AI suggested">AI</span>}{formatOpportunityDate(value)}</b></div>)}
@@ -882,7 +957,7 @@ function OpportunityDetail({ item, saved, interestCount, onSave, onShare, shareM
         {hasFundingDetails && <section className="funding-panel" aria-label="Funding and participation support">
           <div className="funding-heading">
             <span className={`funding-dot funding-${item.funding.toLowerCase().replace(' ', '-')}`} />
-            <div><span>FUNDING & PARTICIPATION</span><b>{fundingLabel}</b></div>
+            <div><span>FUNDING & PARTICIPATION</span><b>{item.costSupportLabel}</b></div>
           </div>
           <p>{item.support}</p>
         </section>}

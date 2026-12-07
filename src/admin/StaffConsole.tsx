@@ -377,8 +377,6 @@ function SourceLogoControl({ sourceId, sourceName, logoUrl, onSaved }: { sourceI
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
 
-  useEffect(() => setUrl(logoUrl?.startsWith('/api/source-logos/') ? '' : logoUrl ?? ''), [logoUrl])
-
   async function upload(file: File) {
     setBusy(true)
     setError('')
@@ -541,13 +539,13 @@ export default function StaffConsole() {
     setOlderCandidateCount(queue.olderCount ?? 0)
   }, [showOlderCandidates])
 
-  const load = useCallback(async () => {
-    setLoading(true)
-    setError('')
-    setErrorHeading('Could not load the staff workspace')
+  const load = useCallback(async (showLoading = true) => {
+    if (showLoading) setLoading(true)
     try {
       const identity = await api<StaffSession>('/api/editorial/session')
       if (!identity.staffPrincipalId || (identity.role !== 'editor' && identity.role !== 'administrator')) throw new Error('invalid_staff_session')
+      setError('')
+      setErrorHeading('Could not load the staff workspace')
       setSession(identity)
       let legacyWorkflowError = ''
       try {
@@ -644,7 +642,8 @@ export default function StaffConsole() {
     void api<GoogleAuthConfiguration>('/api/auth/config').then(setAuthConfig).catch(() => setAuthConfig({ provider: null, googleClientId: null }))
   }, [])
 
-  useEffect(() => { void load() }, [load])
+  // eslint-disable-next-line react/set-state-in-effect -- start initial async staff/session loading; the callback updates state after network requests.
+  useEffect(() => { void load(false) }, [load])
 
   const onGoogleCredential = useCallback((token: string) => {
     googleStaffIdToken = token
@@ -1212,7 +1211,7 @@ export default function StaffConsole() {
     ? published.filter(opportunity => [opportunity.title, opportunity.organizer, opportunity.summary].some(value => value.toLowerCase().includes(publishedQuery)))
     : published
   const renderSourceCards = (items: SourceRecord[]) => <div className="staff-source-registry-list">{items.map(source => <article key={source.sourceId}>
-    <div className="staff-source-registry-main"><div className="staff-source-registry-copy"><b>{source.name}</b><small>{sourceCategoryLabels[source.sourceCategory]} · {source.sourceSpecialties.length ? source.sourceSpecialties.map(id => fields.find(field => field.id === id)?.label ?? id).join(', ') : 'No field tags'} · trust rating {source.trustRating}/5 · {source.trustState} · suggested by {source.addedBy.replace('_', ' ')} · added {when(source.createdAt)}</small>{source.homepageUrl && <a href={source.homepageUrl} target="_blank" rel="noopener noreferrer">Official homepage <ExternalLinkIcon /></a>}</div>{source.trustState === 'trusted' && session && <SourceLogoControl sourceId={source.sourceId} sourceName={source.name} logoUrl={source.logoUrl} onSaved={() => void load()} />}</div>
+    <div className="staff-source-registry-main"><div className="staff-source-registry-copy"><b>{source.name}</b><small>{sourceCategoryLabels[source.sourceCategory]} · {source.sourceSpecialties.length ? source.sourceSpecialties.map(id => fields.find(field => field.id === id)?.label ?? id).join(', ') : 'No field tags'} · trust rating {source.trustRating}/5 · {source.trustState} · suggested by {source.addedBy.replace('_', ' ')} · added {when(source.createdAt)}</small>{source.homepageUrl && <a href={source.homepageUrl} target="_blank" rel="noopener noreferrer">Official homepage <ExternalLinkIcon /></a>}</div>{source.trustState === 'trusted' && session && <SourceLogoControl key={`${source.sourceId}:${source.logoUrl ?? ''}`} sourceId={source.sourceId} sourceName={source.name} logoUrl={source.logoUrl} onSaved={() => void load()} />}</div>
     <div className="staff-source-registry-state"><span>{source.trustState === 'paused' ? 'Paused' : source.collectionEnabled ? 'Monitored' : 'Not monitored'}</span><span>{source.latestRunState ? `Latest run: ${source.latestRunState}` : source.lastCheckedAt ? `Last checked ${when(source.lastCheckedAt)}` : 'Not collected'}</span></div>
     {session?.role === 'administrator' && <div className="staff-source-registry-actions">
       <div className="staff-source-rating"><span>Source trust rating</span><div className="staff-source-rating-stars" role="group" aria-label={`Source trust rating for ${source.name}`}>{[1, 2, 3, 4, 5].map(rating => <button key={rating} type="button" className={rating <= source.trustRating ? 'is-filled' : undefined} aria-label={`Set trust rating to ${rating} of 5 for ${source.name}`} aria-pressed={rating === source.trustRating} onClick={() => { if (rating !== source.trustRating) void changeSourceTrustRating(source, rating) }} disabled={Boolean(busy)}>{rating <= source.trustRating ? '★' : '☆'}</button>)}</div><span className="staff-source-rating-value">{source.trustRating}/5</span></div>
@@ -1222,7 +1221,7 @@ export default function StaffConsole() {
       {source.trustState === 'trusted' && <button type="button" onClick={() => void setSourceMonitoring(source, !source.collectionEnabled)} disabled={Boolean(busy)}>{busy === `source-monitor:${source.sourceId}` ? 'Saving…' : source.collectionEnabled ? 'Stop monitoring' : 'Monitor source'}</button>}
       {source.collectionEnabled && <button type="button" onClick={() => void runSourceCheck(source)} disabled={Boolean(busy) || !operations?.sourceCollectionEnabled} title={!operations?.sourceCollectionEnabled ? 'Resume source collection in Operations first.' : 'Runs one safe, budgeted check of this approved source.'}>{busy === `source-check:${source.sourceId}` ? 'Checking…' : 'Check source now'}</button>}
     </div>}
-    {session?.role === 'administrator' && <details className="staff-source-policy"><summary>Edit source classification</summary><SourceProfileEditor sourceId={source.sourceId} sourceCategory={source.sourceCategory} sourceSpecialties={source.sourceSpecialties} profileVersion={source.sourceProfileVersion} onSaved={() => void load()} /></details>}
+    {session?.role === 'administrator' && <details className="staff-source-policy"><summary>Edit source classification</summary><SourceProfileEditor key={`${source.sourceId}:${source.sourceProfileVersion}`} sourceId={source.sourceId} sourceCategory={source.sourceCategory} sourceSpecialties={source.sourceSpecialties} profileVersion={source.sourceProfileVersion} onSaved={() => void load()} /></details>}
     {session?.role === 'administrator' && <details className="staff-source-policy"><summary>Collection settings</summary><SourcePolicyEditor sourceId={source.sourceId} homepageUrl={source.homepageUrl} authorizationToken={googleStaffIdToken} onSaved={() => void load()} /></details>}
   </article>)}</div>
   const currentSectionHeading = staffSectionHeadings[session ? activeSection : 'staff-signin'] ?? staffSectionHeadings['staff-signin']
@@ -1394,7 +1393,10 @@ export default function StaffConsole() {
             <label>Official HTTPS homepage<input required type="url" maxLength={2048} placeholder="https://example.org" value={sourceHomepage} onChange={event => setSourceHomepage(event.target.value)} /></label>
             <label>Source type<select value={sourceCategory} onChange={event => setSourceCategory(event.target.value as SourceCategory)}>{sourceCategories.map(category => <option key={category} value={category}>{sourceCategoryLabels[category]}</option>)}</select></label>
             <button type="submit" disabled={busy === 'source-form'}>{busy === 'source-form' ? 'Submitting…' : 'Suggest source'}</button>
-            <fieldset className="staff-source-specialties"><legend>Relevant fields <small>optional; choose more than one</small></legend><div>{fields.map(field => <label key={field.id}><input type="checkbox" checked={sourceSpecialties.includes(field.id)} onChange={() => setSourceSpecialties(current => current.includes(field.id) ? current.filter(id => id !== field.id) : [...current, field.id])} />{field.label}</label>)}</div></fieldset>
+            <details className="staff-disclosure staff-source-fields-disclosure">
+              <summary>Relevant fields <span className="staff-disclosure-meta">Optional</span></summary>
+              <fieldset className="staff-source-specialties"><legend>Choose one or more fields</legend><div>{fields.map(field => <label key={field.id}><input type="checkbox" checked={sourceSpecialties.includes(field.id)} onChange={() => setSourceSpecialties(current => current.includes(field.id) ? current.filter(id => id !== field.id) : [...current, field.id])} />{field.label}</label>)}</div></fieldset>
+            </details>
           </form>
           </details>
           <section className="staff-source-group staff-trusted-source-group" aria-labelledby="trusted-sources-title">

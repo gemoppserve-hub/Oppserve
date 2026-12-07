@@ -52,7 +52,9 @@ export async function authorizeStaffRequest(
   const providerKey = verification.identity.providerKey
   const subject = verification.identity.subject
   if (!/^[a-z][a-z0-9._-]{1,99}$/.test(providerKey) ||
-    subject.trim().length < 1 || subject.length > 255 || /[\u0000-\u001f\u007f]/.test(subject)) {
+    subject.trim().length < 1 || subject.length > 255 ||
+    // eslint-disable-next-line no-control-regex -- reject control characters in external identity subjects.
+    /[\u0000-\u001f\u007f]/.test(subject)) {
     return { ok: false, reason: 'unauthenticated' }
   }
   if (!env.CATALOGUE_DB) return { ok: false, reason: 'unavailable' }
