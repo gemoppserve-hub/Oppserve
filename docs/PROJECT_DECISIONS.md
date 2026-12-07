@@ -11,6 +11,7 @@ For orientation, read [the product brief](product/PRODUCT_BRIEF.md), [system ove
 - The public app is **https://oppserve.pages.dev/**.
 - Cloudflare Pages project `oppserve` is the public web frontend. GitHub owner account `gemoppserve-hub` owns the source repository `gemoppserve-hub/Oppserve`, production branch `main`. Use the repository-scoped SSH key `oppserve-repo-deploy` for Git writes; the general `MoazElgabry` credential does not have write access to this repository.
 - The Pages `_worker.js` sends `/api/*` through the `OPPSERVE_API` service binding to Cloudflare Worker service `app`. `app.gemoppserve.workers.dev` is a Worker endpoint, not the app address to share with researchers.
+- Production deploys are commit-driven on `main`: Cloudflare Pages Git integration builds the public site, and `.github/workflows/deploy-worker.yml` builds and deploys Worker `app`. The Worker workflow requires the repository Actions secret `CLOUDFLARE_API_TOKEN`, scoped to the Oppserve Cloudflare account with Cloudflare Workers edit permission. Never put this token in source or workflow YAML.
 - The brand is **Oppserve**. Do not use GEM branding or imply institutional affiliation. This is an independent project.
 - No custom domain is currently in use.
 

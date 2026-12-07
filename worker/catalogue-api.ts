@@ -304,11 +304,13 @@ export async function handleCatalogueRequest(request: Request, env: CatalogueApi
   const locationMode = params.get('location')
   const deadlineAfter = params.get('deadline_after')
   const deadlineBefore = params.get('deadline_before')
+  const includePastDeadlinesParam = params.get('include_past_deadlines')
+  const includePastDeadlines = includePastDeadlinesParam === '1'
   const checkedAfter = params.get('checked_after')
   const createdAfter = params.get('created_after')
   const sort = params.get('sort') ?? 'deadline'
   const queryKeys = [...params.keys()]
-  const acceptedParams = new Set(['limit', 'offset', 'id', 'q', 'kind', 'type', 'field', 'open', 'funding', 'location', 'deadline_after', 'deadline_before', 'checked_after', 'created_after', 'sort'])
+  const acceptedParams = new Set(['limit', 'offset', 'id', 'q', 'kind', 'type', 'field', 'open', 'funding', 'location', 'deadline_after', 'deadline_before', 'include_past_deadlines', 'checked_after', 'created_after', 'sort'])
   const unknownParams = queryKeys.some(key => !acceptedParams.has(key))
   const duplicateParams = new Set(queryKeys).size !== queryKeys.length
   const isDateOnly = (value: string | null) => value !== null && /^\d{4}-\d{2}-\d{2}$/.test(value) &&
@@ -323,7 +325,7 @@ export async function handleCatalogueRequest(request: Request, env: CatalogueApi
 
   if (unknownParams || duplicateParams || limit === null || limit < 1 || offset === null ||
     (opportunityId !== null && !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(opportunityId)) ||
-    (opportunityId !== null && (query.length > 0 || (kind && kind !== 'all') || (type && type !== 'all') || (field && field !== 'all') || (openState && openState !== 'all') || (funding && funding !== 'all') || (locationMode && locationMode !== 'all') || deadlineAfter !== null || deadlineBefore !== null || checkedAfter !== null || createdAfter !== null)) ||
+    (opportunityId !== null && (query.length > 0 || (kind && kind !== 'all') || (type && type !== 'all') || (field && field !== 'all') || (openState && openState !== 'all') || (funding && funding !== 'all') || (locationMode && locationMode !== 'all') || deadlineAfter !== null || deadlineBefore !== null || includePastDeadlines || checkedAfter !== null || createdAfter !== null)) ||
     query.length > 100 || (query.length === 1) ||
     (kind && kind !== 'all' && !allowedKinds.has(kind)) ||
     (type && type !== 'all' && !allowedTypes.has(type)) ||
@@ -332,7 +334,9 @@ export async function handleCatalogueRequest(request: Request, env: CatalogueApi
     (openState && openState !== 'all' && openState !== 'active' && !openStates.has(openState)) ||
     (funding && funding !== 'all' && !fundingStates.has(funding)) ||
     (locationMode && locationMode !== 'all' && !locationModes.has(locationMode)) ||
-    !deadlineRangeValid || (checkedAfter !== null && !isUtcTimestamp(checkedAfter)) || (createdAfter !== null && !isUtcTimestamp(createdAfter)) ||
+    !deadlineRangeValid || (includePastDeadlinesParam !== null && !includePastDeadlines) ||
+    (includePastDeadlines && (!deadlineAfter || !deadlineBefore)) ||
+    (checkedAfter !== null && !isUtcTimestamp(checkedAfter)) || (createdAfter !== null && !isUtcTimestamp(createdAfter)) ||
     !['deadline', 'freshness', 'newest', 'title'].includes(sort)) {
     return json({ error: 'invalid_catalogue_query' }, 400)
   }
@@ -340,7 +344,7 @@ export async function handleCatalogueRequest(request: Request, env: CatalogueApi
   const conditions = [
     "o.editorial_state = 'published'",
     "o.record_mode = 'verified'",
-    `NOT EXISTS (
+    ...(includePastDeadlines ? [] : [`NOT EXISTS (
       SELECT 1 FROM opportunity_claims expired_deadline
       WHERE expired_deadline.opportunity_id = o.opportunity_id
         AND expired_deadline.claim_kind = 'deadline'
@@ -353,7 +357,7 @@ export async function handleCatalogueRequest(request: Request, env: CatalogueApi
         AND past_event.claim_kind = 'event_date'
         AND past_event.state IN ('confirmed', 'estimated')
         AND COALESCE(past_event.ends_on, past_event.starts_on) < date('now')
-    )`,
+    )`]),
   ]
   const bindings: unknown[] = []
   if (opportunityId) { conditions.push('o.opportunity_id = ?'); bindings.push(opportunityId) }
@@ -381,6 +385,10 @@ export async function handleCatalogueRequest(request: Request, env: CatalogueApi
         AND dc.state IN ('confirmed', 'estimated') AND dc.starts_on >= ? AND dc.starts_on <= ?
     )`)
     bindings.push(deadlineAfter, deadlineBefore)
+    if (includePastDeadlines) {
+      conditions.push('? < date(\'now\')')
+      bindings.push(deadlineBefore)
+    }
   }
   if (checkedAfter) { conditions.push('o.checked_at >= ?'); bindings.push(checkedAfter) }
   if (createdAfter) { conditions.push('o.created_at >= ?'); bindings.push(createdAfter) }

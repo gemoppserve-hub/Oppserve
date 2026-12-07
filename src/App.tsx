@@ -184,6 +184,20 @@ function hasPassedDeadline(item: Pick<Opportunity, 'deadlineState' | 'deadlineSo
   return ['confirmed', 'estimated'].includes(item.deadlineState) && days !== null && days < 0
 }
 
+function pastDeadlineCatalogueUrl(now: Date, limit: number, offset: number): string {
+  const today = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate())
+  const lastPastDay = new Date(today - 86_400_000).toISOString().slice(0, 10)
+  const params = new URLSearchParams({
+    limit: String(limit),
+    offset: String(offset),
+    sort: 'deadline',
+    deadline_after: '0001-01-01',
+    deadline_before: lastPastDay,
+    include_past_deadlines: '1',
+  })
+  return `/api/catalogue?${params.toString()}`
+}
+
 function formatSnapshotTime(value: string): string {
   const date = new Date(value)
   return Number.isFinite(date.getTime()) ? date.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }) : 'an unknown time'
@@ -203,6 +217,10 @@ function App() {
   const [catalogue, setCatalogue] = useState<CatalogueBundle>(localCatalogueFallback)
   const [browseCatalogue, setBrowseCatalogue] = useState<CatalogueBundle | null>(null)
   const [pastDeadlineCatalogue, setPastDeadlineCatalogue] = useState<CatalogueBundle | null>(null)
+  const [pastDeadlinesAvailable, setPastDeadlinesAvailable] = useState<boolean | null>(null)
+  const [pastDeadlinesAvailabilityDate, setPastDeadlinesAvailabilityDate] = useState<string | null>(null)
+  const [pastDeadlineCatalogueComplete, setPastDeadlineCatalogueComplete] = useState(false)
+  const [pastDeadlineCatalogueDate, setPastDeadlineCatalogueDate] = useState<string | null>(null)
   const [pastDeadlinesOpen, setPastDeadlinesOpen] = useState(false)
   const [pastDeadlinesLoadError, setPastDeadlinesLoadError] = useState(false)
   const [pastDeadlinesTruncated, setPastDeadlinesTruncated] = useState(false)
@@ -531,8 +549,31 @@ function App() {
   }, [screen, saved, preferences, kindFilter, fieldFilter, fundingFilter, openFilter, locationFilter, sortFilter, query, catalogue, browseCatalogue, catalogueMode, discoveryClock])
 
   useEffect(() => {
-    if (!pastDeadlinesOpen || pastDeadlineCatalogue || catalogueMode === 'loading') return
-    if (catalogueMode !== 'live') return
+    const today = discoveryClock.toISOString().slice(0, 10)
+    if (catalogueMode !== 'live' || pastDeadlinesAvailabilityDate === today) return
+    const controller = new AbortController()
+    const checkPastDeadlines = async () => {
+      try {
+        const response = await fetch(pastDeadlineCatalogueUrl(discoveryClock, 1, 0), { signal: controller.signal })
+        if (!response.ok) throw new Error('Past deadlines could not be checked')
+        const payload: unknown = await response.json()
+        if (!payload || typeof payload !== 'object' || !('data' in payload)) throw new Error('Invalid catalogue response')
+        const bundle = validateCatalogueBundle(catalogueBundleSchema.parse(payload.data))
+        if (!controller.signal.aborted) {
+          setPastDeadlinesAvailable(bundle.opportunities.length > 0)
+          setPastDeadlinesAvailabilityDate(today)
+        }
+      } catch {
+        // Keep the result unknown so the next hourly date refresh can retry.
+      }
+    }
+    void checkPastDeadlines()
+    return () => controller.abort()
+  }, [catalogueMode, pastDeadlinesAvailabilityDate, discoveryClock])
+
+  useEffect(() => {
+    const today = discoveryClock.toISOString().slice(0, 10)
+    if (!pastDeadlinesOpen || (pastDeadlineCatalogueComplete && pastDeadlineCatalogueDate === today) || catalogueMode !== 'live') return
     const controller = new AbortController()
     const loadPastCatalogue = async () => {
       let allRecords = emptyCatalogue
@@ -541,7 +582,7 @@ function App() {
       let pages = 0
       try {
         while (hasMore && pages < 101) {
-          const response = await fetch(`/api/catalogue?limit=50&offset=${offset}&sort=deadline`, { signal: controller.signal })
+          const response = await fetch(pastDeadlineCatalogueUrl(discoveryClock, 50, offset), { signal: controller.signal })
           if (!response.ok) throw new Error('Past opportunities could not be loaded')
           const payload: unknown = await response.json()
           if (!payload || typeof payload !== 'object' || !('data' in payload)) throw new Error('Invalid catalogue response')
@@ -558,6 +599,10 @@ function App() {
         }
         if (controller.signal.aborted) return
         setPastDeadlineCatalogue(allRecords)
+        setPastDeadlineCatalogueComplete(true)
+        setPastDeadlinesAvailable(allRecords.opportunities.length > 0)
+        setPastDeadlinesAvailabilityDate(today)
+        setPastDeadlineCatalogueDate(today)
         setPastDeadlinesTruncated(hasMore)
       } catch {
         if (!controller.signal.aborted) setPastDeadlinesLoadError(true)
@@ -565,7 +610,7 @@ function App() {
     }
     void loadPastCatalogue()
     return () => controller.abort()
-  }, [pastDeadlinesOpen, pastDeadlineCatalogue, catalogueMode, pastDeadlinesRetry])
+  }, [pastDeadlinesOpen, pastDeadlineCatalogueComplete, pastDeadlineCatalogueDate, catalogueMode, pastDeadlinesRetry, discoveryClock])
 
   const currentOpportunities = useMemo(
     () => visibleOpportunities.filter(item => !hasPassedDeadline(item, discoveryClock)),
@@ -578,7 +623,12 @@ function App() {
       .filter(item => hasPassedDeadline(item, discoveryClock))
       .sort((a, b) => (b.deadlineSort ?? '').localeCompare(a.deadlineSort ?? '') || a.id.localeCompare(b.id))
   }, [pastDeadlineCatalogue, catalogue, discoveryClock])
-  const pastDeadlinesLoading = pastDeadlinesOpen && catalogueMode === 'live' && !pastDeadlineCatalogue && !pastDeadlinesLoadError
+  const todayDate = discoveryClock.toISOString().slice(0, 10)
+  const pastCatalogueIsCurrent = pastDeadlineCatalogueComplete && pastDeadlineCatalogueDate === todayDate
+  const pastDeadlinesLoading = pastDeadlinesOpen && catalogueMode === 'live' && !pastCatalogueIsCurrent && !pastDeadlinesLoadError
+  const showPastDeadlines = catalogueMode === 'live'
+    ? pastCatalogueIsCurrent ? pastDeadlineOpportunities.length > 0 : pastDeadlinesAvailabilityDate === todayDate && pastDeadlinesAvailable === true
+    : catalogueMode !== 'loading' && pastDeadlineOpportunities.length > 0
 
   const discoverySections = useMemo(() => {
     if (curatedOpportunities) {
@@ -759,10 +809,15 @@ function App() {
   const togglePastDeadlines = () => {
     const opening = !pastDeadlinesOpen
     setPastDeadlinesOpen(opening)
-    if (!opening || pastDeadlineCatalogue) return
+    const today = discoveryClock.toISOString().slice(0, 10)
+    if (!opening || (pastDeadlineCatalogueComplete && (catalogueMode !== 'live' || pastDeadlineCatalogueDate === today))) return
     setPastDeadlinesLoadError(false)
     setPastDeadlinesTruncated(false)
-    if (catalogueMode !== 'live' && catalogueMode !== 'loading') setPastDeadlineCatalogue(catalogue)
+    if (catalogueMode !== 'live' && catalogueMode !== 'loading') {
+      setPastDeadlineCatalogue(catalogue)
+      setPastDeadlineCatalogueComplete(true)
+      setPastDeadlinesAvailable(catalogue.opportunities.some(record => hasPassedDeadline(toOpportunityView(record, catalogue), discoveryClock)))
+    }
   }
   const browseDeadlines = () => { clearBrowseFilters(); setOpenFilter('open'); setScreen('Browse') }
   const browseSupport = () => { clearBrowseFilters(); setFundingFilter('confirmed'); setScreen('Browse') }
@@ -851,7 +906,7 @@ function App() {
           </div>}
           {!deadlinesContainSaved && <DiscoverySection eyebrow="PLAN AHEAD" title="Deadlines coming up" description="Open calls with a confirmed or estimated deadline in the next 30 days." items={discoverySections.deadlines} actionLabel="See open calls" onAction={browseDeadlines} onOpen={openOpportunity} onSave={toggleSaved} savedIds={saved} interestCounts={interestCounts} />}
           <DiscoverySection eyebrow="SUPPORT FOR PARTICIPATION" title="Funding and fee support" description="Support is highlighted only when the source provides evidence for it." items={supportOpportunities} actionLabel="See available support" onAction={browseSupport} onOpen={openOpportunity} onSave={toggleSaved} savedIds={saved} interestCounts={interestCounts} />
-          {catalogueMode !== 'loading' && <section className={`past-deadlines-section${pastDeadlinesOpen ? ' is-open' : ''}`} aria-label="Past deadlines reference">
+          {showPastDeadlines && <section className={`past-deadlines-section${pastDeadlinesOpen ? ' is-open' : ''}`} aria-label="Past deadlines reference">
             <button className="past-deadlines-toggle" type="button" aria-expanded={pastDeadlinesOpen} onClick={togglePastDeadlines}>
               <span className="past-deadlines-title">Past deadlines</span>
               <span className="past-deadlines-hint">Reference only</span>
