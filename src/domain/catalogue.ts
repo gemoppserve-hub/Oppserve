@@ -99,8 +99,10 @@ export function toOpportunityView(record: OpportunityRecord, bundle: CatalogueBu
     costSupportLabel,
     support: availableFundingSummary,
     evidence: record.recordMode === 'illustrative'
-      ? 'Illustrative record only. The source references are fictional and no live page has been reviewed.'
-      : `Evidence is attached to ${record.evidenceIds.length} source observation(s).`,
+      ? 'Example only. The source references are fictional; no live pages were reviewed.'
+      : record.evidenceIds.length
+        ? `${record.evidenceIds.length} source quote${record.evidenceIds.length === 1 ? '' : 's'} linked to specific details.`
+        : 'No source quotes are attached yet.',
     source: linkedSources.join(' · ') || 'Source not assigned',
     sources: sources.map(source => ({ name: source.name, url: source.homepageUrl, logoUrl: source.logoUrl ?? null })),
     evidenceLinks: record.evidenceIds.map(id => bundle.evidence.find(item => item.id === id)).filter((item): item is CatalogueBundle['evidence'][number] => Boolean(item)).map(item => ({

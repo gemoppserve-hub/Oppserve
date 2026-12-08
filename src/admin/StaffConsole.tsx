@@ -70,7 +70,7 @@ type StaffSectionHeading = { title: string; description: string }
 const staffSectionHeadings: Record<string, StaffSectionHeading> = {
   'staff-signin': { title: 'Staff workspace', description: 'Restricted tools for source review, publication, and administration.' },
   'staff-drafts': { title: 'Review & publish', description: 'Review each prepared opportunity once, then publish it when it is ready.' },
-  'staff-sources': { title: 'Sources', description: 'Review source authority and choose which trusted sources to monitor.' },
+  'staff-sources': { title: 'Sources', description: 'Review source details and choose which sources to monitor.' },
   'staff-published': { title: 'Published opportunities', description: 'Review public records and correct details when needed.' },
   'staff-archived': { title: 'Archived opportunities', description: 'Reopen records that need another round of review.' },
   'staff-operations': { title: 'System health', description: 'See what needs attention first, then open the resource and service details you need.' },
@@ -1384,7 +1384,7 @@ export default function StaffConsole() {
 
         {activeSection === 'staff-sources' && <section id="staff-sources" className="staff-section staff-source-registry" aria-labelledby="source-registry-title">
           <div className="staff-section-head"><div><div className="staff-eyebrow">TRUSTED SOURCE WORKSPACE</div><h2 id="source-registry-title" tabIndex={-1}>Source registry</h2></div><span className="staff-count">{sources.length}{sources.length >= 100 ? '+' : ''} shown · up to 100</span></div>
-          <p className="staff-section-intro">Ratings rank source authority, not opportunity quality. Monitoring checks official-site feeds and robots.txt; unreachable or disallowed sources stay off.</p>
+          <p className="staff-section-intro">Source ratings reflect reliability, not opportunity quality. Monitoring follows robots.txt; unreachable or disallowed sources stay off.</p>
           {sourceError && <div className="staff-inline-error" role="status">{sourceError}</div>}
           {sourceSuggestionHint && <p className="staff-admin-note" role="status">{sourceSuggestionHint}</p>}
           <details className="staff-disclosure staff-source-suggestion">

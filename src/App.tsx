@@ -1,6 +1,7 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import { catalogueBundleSchema, crossDisciplinaryInterests, defaultPreferences, fields, filterAndSortCatalogue, illustrativeCatalogue, readLocalPreferences, readLocalSavedIds, toOpportunityView, validateCatalogueBundle, type AlertCategory, type CatalogueBundle, type CatalogueFilters, type FieldId, type Opportunity, type Preferences } from './domain'
 import { readShareableView, writeShareableView } from './domain/shareUrl'
+import { evidenceFieldLabel, evidencePageTypeLabel } from './domain/evidence-language'
 import { Glyph } from './ui/Glyph'
 import { BrandMark } from './ui/BrandMark'
 import { SourceLogo } from './ui/SourceLogo'
@@ -822,8 +823,8 @@ function App() {
   }
   const browseDeadlines = () => { clearBrowseFilters(); setOpenFilter('open'); setScreen('Browse') }
   const browseSupport = () => { clearBrowseFilters(); setFundingFilter('confirmed'); setScreen('Browse') }
-  const deadlinesContainSaved = discoverySections.deadlines.some(item => saved.includes(item.id))
-  const appearsInDeadlines = (item: Opportunity) => discoverySections.deadlines.some(deadline => sameHomepageOpportunity(item, deadline))
+  const deadlineOpportunityIds = new Set(discoverySections.deadlines.map(item => item.id))
+  const appearsInDeadlines = (item: Opportunity) => deadlineOpportunityIds.has(item.id) || discoverySections.deadlines.some(deadline => sameHomepageOpportunity(item, deadline))
   const pickedOpportunities = currentOpportunities.filter(item => !appearsInDeadlines(item)).slice(0, 3)
   const supportOpportunities = discoverySections.support.filter(item => !appearsInDeadlines(item))
   const picksAreShownInDeadlines = currentOpportunities.length > 0 && pickedOpportunities.length === 0 && currentOpportunities.some(appearsInDeadlines)
@@ -896,8 +897,8 @@ function App() {
         {screen === 'Explore' && catalogueMode === 'cached' && <div className="discovery-feed-warning" role="status">{discoveryCachedAt ? `Saved discovery feed · last refreshed ${formatSnapshotTime(discoveryCachedAt)}.` : 'Showing discovery sections from the saved catalogue page.'}</div>}
         {screen === 'Explore' && <>
           <section className="welcome-hero"><div className="welcome-text"><div className="eyebrow"><span className="eyebrow-line" /> RESEARCH OPPORTUNITIES</div><h1 ref={screenHeadingRef} tabIndex={-1}>Find your next<br /><em>research opportunity.</em></h1><p>Conferences, calls to publish, funding and fee support for heritage research.</p><button className="hero-link" onClick={() => setScreen('Browse')}>View all opportunities <Glyph className="glyph-compact">↗</Glyph></button></div><div className="hero-illustration" aria-hidden="true"><div className="hero-arch"/><div className="hero-orbit orbit-one"/><div className="hero-orbit orbit-two"/><div className="hero-sun"/><div className="hero-pillar p-one"/><div className="hero-pillar p-two"/><div className="hero-pillar p-three"/><div className="hero-stone"/><span className="hero-mark mark-a">✳</span><span className="hero-mark mark-b">◈</span></div></section>
-          {deadlinesContainSaved && <DiscoverySection eyebrow="PLAN AHEAD" title="Deadlines coming up" description="Open calls with a confirmed or estimated deadline in the next 30 days." items={discoverySections.deadlines} actionLabel="See open calls" onAction={browseDeadlines} onOpen={openOpportunity} onSave={toggleSaved} savedIds={saved} interestCounts={interestCounts} />}
-          <div className={`section-heading${deadlinesContainSaved ? ' section-heading-after-deadlines' : ''}`}><div><div className="eyebrow small-eyebrow"><span className="eyebrow-line" /> {preferences.fields.length ? 'FOR YOUR FIELD' : 'ACROSS HERITAGE RESEARCH'}</div><h2>Picked for you</h2></div><button className="quiet-link" onClick={() => setScreen('Browse')}>All opportunities <Glyph className="glyph-compact">→</Glyph></button></div>
+          {discoverySections.deadlines.length > 0 && <DiscoverySection eyebrow="PLAN AHEAD" title="Deadlines coming up" description="Open calls with a confirmed or estimated deadline in the next 30 days." items={discoverySections.deadlines} actionLabel="See open calls" onAction={browseDeadlines} onOpen={openOpportunity} onSave={toggleSaved} savedIds={saved} interestCounts={interestCounts} />}
+          <div className={`section-heading${discoverySections.deadlines.length > 0 ? ' section-heading-after-deadlines' : ''}`}><div><div className="eyebrow small-eyebrow"><span className="eyebrow-line" /> {preferences.fields.length ? 'FOR YOUR FIELD' : 'ACROSS HERITAGE RESEARCH'}</div><h2>Picked for you</h2></div><button className="quiet-link" onClick={() => setScreen('Browse')}>All opportunities <Glyph className="glyph-compact">→</Glyph></button></div>
           {preferences.fields.length > 0 && <div className="match-note"><Glyph>✳</Glyph><span>Shaped around <b>{selectedFields.map(field => field.label.split(' &')[0]).join(' · ')}</b> and your interests</span><button onClick={editPreferences}>Adjust</button></div>}
           {pickedOpportunities.length > 0 ? <div className="opportunity-grid">{pickedOpportunities.map((item, index) => <OpportunityCard key={item.id} item={item} index={index} saved={saved.includes(item.id)} interestCount={interestCounts.get(item.id) ?? item.interestCount} onSave={toggleSaved} onOpen={openOpportunity} reason={matchingReason(item)} />)}</div> : catalogueMode !== 'loading' && <div className="explore-empty-state" role="status">
             <span className="explore-empty-mark" aria-hidden="true"><Glyph>✳</Glyph></span>
@@ -905,7 +906,6 @@ function App() {
               <p>{picksAreShownInDeadlines ? 'Each opportunity appears once on this page.' : currentOpportunities.length ? 'Try broadening your opportunity types or interests to see more of the catalogue.' : pastDeadlineOpportunities.length ? 'Past opportunities are kept in the reference section below.' : catalogue.opportunities.length ? 'Try broadening your opportunity types or interests to see more of the catalogue.' : catalogueMode === 'live' ? 'Listings appear here when opportunity details are available.' : catalogueMode === 'unavailable' ? 'Try again when the catalogue is reachable. Fictional examples are kept out of this view.' : 'Refresh the public catalogue when you are online to see current opportunities.'}</p></div>
             <button onClick={picksAreShownInDeadlines ? browseDeadlines : catalogue.opportunities.length ? editPreferences : () => setScreen('Browse')}>{picksAreShownInDeadlines ? 'See upcoming deadlines' : catalogue.opportunities.length ? 'Adjust my focus' : 'Browse the catalogue'} <Glyph className="glyph-compact">→</Glyph></button>
           </div>}
-          {!deadlinesContainSaved && <DiscoverySection eyebrow="PLAN AHEAD" title="Deadlines coming up" description="Open calls with a confirmed or estimated deadline in the next 30 days." items={discoverySections.deadlines} actionLabel="See open calls" onAction={browseDeadlines} onOpen={openOpportunity} onSave={toggleSaved} savedIds={saved} interestCounts={interestCounts} />}
           <DiscoverySection eyebrow="SUPPORT FOR PARTICIPATION" title="Funding and fee support" description="Support is highlighted only when the source provides evidence for it." items={supportOpportunities} actionLabel="See available support" onAction={browseSupport} onOpen={openOpportunity} onSave={toggleSaved} savedIds={saved} interestCounts={interestCounts} />
           {showPastDeadlines && <section className={`past-deadlines-section${pastDeadlinesOpen ? ' is-open' : ''}`} aria-label="Past deadlines reference">
             <button className="past-deadlines-toggle" type="button" aria-expanded={pastDeadlinesOpen} onClick={togglePastDeadlines}>
@@ -1078,12 +1078,16 @@ function OpportunityDetail({ item, saved, interestCount, onSave, onShare, shareM
   const hasEligibilityOrCost = item.eligibility !== 'Not available' || item.costLabel !== 'Not available' || item.costSummary !== 'Not available'
   const hasFundingDetails = item.costSupportLabel !== null && item.support !== 'Not available'
   const sourceLogos = item.sources.filter(source => source.logoUrl)
+  const mainSourceLink = item.evidenceLinks.find(link => link.fieldPath === 'title' && link.authorityRole === 'primary')
+    ?? item.evidenceLinks.find(link => link.authorityRole === 'primary')
+    ?? item.evidenceLinks.find(link => link.fieldPath === 'title')
+    ?? item.evidenceLinks[0]
 
   return <div className="detail-backdrop" role="presentation" onMouseDown={event => { if (event.target === event.currentTarget) onClose() }}>
     <aside ref={dialogRef} className="detail-panel" role="dialog" tabIndex={-1} aria-modal="true" aria-labelledby="detail-title">
       <header className="detail-header">
-        <Brand />
         <button className="close-button" type="button" onClick={onClose} aria-label="Close opportunity details"><Glyph className="glyph-compact">×</Glyph></button>
+        <Brand />
       </header>
       <div className="detail-content">
         <span className={`kind-tag kind-${item.kind.toLowerCase()}`}><i />{item.kind}</span>
@@ -1106,20 +1110,25 @@ function OpportunityDetail({ item, saved, interestCount, onSave, onShare, shareM
           </div>
           <p>{item.support}</p>
         </section>}
-        <section className="evidence-panel" aria-label="Source evidence">
-          <div className="evidence-title"><Glyph>◉</Glyph><span>WHAT WE KNOW</span></div>
+        <section className="evidence-panel" aria-label="Sources and evidence">
+          <div className="evidence-title"><Glyph>◉</Glyph><span>SOURCES AND EVIDENCE</span></div>
           <p>{item.evidence}</p>
           <small className="detail-source-check">
-            {checkedDate ? <>Sources last checked <time dateTime={item.checkedAt ?? undefined}>{checkedDate}</time>.</> : 'Synthetic example; no live source check.'}
+            {checkedDate ? <>Source pages last checked: <time dateTime={item.checkedAt ?? undefined}>{checkedDate}</time>.</> : item.recordMode === 'illustrative' ? 'No live source check was made for this example.' : 'No source-check date is available.'}
           </small>
           {item.recordMode === 'illustrative' ? <>
             <a href="#source-note" onClick={event => event.preventDefault()}>{item.source} <Glyph className="glyph-compact">↗</Glyph></a>
-            <small id="source-note">Fictional references only. These are not live source pages.</small>
-          </> : <div className="evidence-link-list">
+            <small id="source-note">Example only. These references are fictional, not live source pages.</small>
+          </> : <>
+            {mainSourceLink && <a className="source-open-link" href={mainSourceLink.url} target="_blank" rel="noopener noreferrer" aria-label={`Open source link: ${mainSourceLink.sourceName}`} title={mainSourceLink.sourceName}>
+              <span>Open Link</span><Glyph className="glyph-compact">↗</Glyph>
+            </a>}
+            <div className="evidence-link-list">
             {item.evidenceLinks.map(link => <a key={`${link.url}-${link.fieldPath}`} href={link.url} target="_blank" rel="noopener noreferrer">
-              {link.sourceName} · {link.fieldPath} · {link.authorityRole === 'primary' ? 'original authority' : link.authorityRole === 'discovery' ? 'discovery source' : 'authority not assessed'} <Glyph className="glyph-compact">↗</Glyph>
+              <span className="evidence-link-copy"><strong>{evidenceFieldLabel(link.fieldPath)}</strong><small>{link.sourceName} · {evidencePageTypeLabel(link.authorityRole)}</small></span><Glyph className="glyph-compact">↗</Glyph>
             </a>)}
-          </div>}
+            </div>
+          </>}
         </section>
         <div className="detail-tags">{item.tags.map(tag => <span key={tag}>{tag}</span>)}</div>
         <div className="detail-actions">
