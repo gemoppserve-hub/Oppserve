@@ -96,7 +96,7 @@ function parseApprovedItems(value: string): ReviewItem[] {
 
 function compactApprovedItems(items: ReviewItem[]): ReviewItem[] {
   return items.map(item => ({
-    title: item.title.slice(0, 240), organizer: item.organizer.slice(0, 180), sourceUrl: item.sourceUrl.slice(0, 2_048),
+    title: item.title.slice(0, 240), organizer: item.organizer.slice(0, 240), sourceUrl: item.sourceUrl.slice(0, 2_048),
     eventDate: typeof item.eventDate === 'string' ? item.eventDate.slice(0, 80) : null,
     deadline: typeof item.deadline === 'string' ? item.deadline.slice(0, 80) : null,
     eligibility: typeof item.eligibility === 'string' ? item.eligibility.slice(0, 240) : null,

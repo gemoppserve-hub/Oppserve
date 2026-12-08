@@ -278,7 +278,7 @@ export async function handleAdminResearchWorkflowRequest(
     const parsed = z.object({
       items: z.array(z.object({
         title: z.string().trim().min(4).max(240),
-        organizer: z.string().trim().min(2).max(180),
+        organizer: z.string().trim().min(2).max(240),
         opportunityType: z.enum(opportunityTypes).optional(),
         summary: z.string().trim().min(30).max(1_200),
         locationMode: z.enum(['in_person', 'online', 'hybrid', 'unknown']).optional(),
@@ -293,7 +293,7 @@ export async function handleAdminResearchWorkflowRequest(
           summary: z.string().trim().min(1).max(1_000),
         }).strict().optional(),
         fields: z.array(z.string().trim().min(2).max(70)).max(fields.length).optional(),
-        topics: z.array(z.string().trim().min(2).max(70)).max(12).optional(),
+        topics: z.array(z.string().trim().min(2).max(70)).max(36).optional(),
         formats: z.array(z.string().trim().min(2).max(70)).max(12).optional(),
         sourceUrl: z.string().url().max(2_048),
         excerpt: z.string().trim().min(1).max(2_000),
