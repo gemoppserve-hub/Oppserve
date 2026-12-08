@@ -9,6 +9,7 @@ import { fields, type FieldId } from '../domain/taxonomy.js'
 import { sourceCategories, sourceCategoryLabels, type SourceCategory } from '../domain/source.js'
 import { Glyph } from '../ui/Glyph.js'
 import { BrandMark } from '../ui/BrandMark.js'
+import { SourceLogo } from '../ui/SourceLogo.js'
 
 type StaffRole = 'editor' | 'administrator'
 type StaffSession = { staffPrincipalId: string; role: StaffRole; identityProvider: string }
@@ -418,7 +419,7 @@ function SourceLogoControl({ sourceId, sourceName, logoUrl, onSaved }: { sourceI
 
   return <div className="staff-source-logo-control">
     <button className={`staff-source-logo-slot ${logoUrl ? 'has-logo' : ''}`} type="button" aria-label={`${logoUrl ? 'Change' : 'Add'} logo for ${sourceName}`} aria-expanded={open} onClick={() => { setError(''); setOpen(value => !value) }}>
-      {logoUrl ? <img src={logoUrl} alt={`${sourceName} logo`} loading="lazy" referrerPolicy="no-referrer" onError={event => { event.currentTarget.hidden = true; event.currentTarget.closest('.staff-source-logo-slot')?.classList.add('is-broken') }} /> : <><span aria-hidden="true">＋</span><small>Add logo</small></>}
+      {logoUrl ? <SourceLogo src={logoUrl} alt={`${sourceName} logo`} loading="lazy" referrerPolicy="no-referrer" onError={event => { event.currentTarget.hidden = true; event.currentTarget.closest('.staff-source-logo-slot')?.classList.add('is-broken') }} /> : <><span aria-hidden="true">＋</span><small>Add logo</small></>}
     </button>
     {open && <div className="staff-source-logo-editor">
       <form onSubmit={saveUrl}>
