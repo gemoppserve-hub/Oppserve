@@ -255,7 +255,7 @@ const formattedItemSchema = z.object({
   opportunityType: z.enum(opportunityTypes).optional(), summary: z.string().trim().min(30).max(1_200),
   locationMode: z.enum(['in_person', 'online', 'hybrid', 'unknown']).optional(), locationLabel: z.string().trim().min(1).max(160).optional(),
   openState: z.enum(['open', 'closed', 'unknown']).optional(), leadStatus: z.enum(['open_now', 'opening_later', 'status_unconfirmed']).optional(), eventDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(), deadline: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
-  costSupport: z.object({ state: z.enum(['confirmed', 'not_found', 'unclear', 'conflicting', 'not_applicable']), coverage: z.enum(['full', 'partial', 'unknown']), summary: z.string().trim().min(1).max(1_000) }).strict().optional(),
+  costSupport: z.object({ state: z.enum(['confirmed', 'unknown', 'not_found', 'unclear', 'conflicting', 'not_applicable']), coverage: z.enum(['full', 'partial', 'unknown']), summary: z.string().trim().min(1).max(1_000) }).strict().optional(),
   fields: z.array(z.string().trim().min(2).max(70)).max(fields.length).optional(), topics: z.array(z.string().trim().min(2).max(70)).max(36).optional(),
   formats: z.array(z.string().trim().min(2).max(70)).max(12).optional(), sourceUrl: z.string().url().max(2_048), excerpt: z.string().trim().min(1).max(2_000),
   evidence: z.array(z.object({ field: z.string().max(80), quote: z.string().trim().min(1).max(2_000), url: z.string().url().max(2_048), authorityRole: z.enum(['primary', 'discovery', 'unknown']).optional() }).passthrough()).max(20),

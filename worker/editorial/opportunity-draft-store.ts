@@ -51,7 +51,7 @@ export type DraftStoreResult<T> = { ok: true; value: T } | { ok: false; reason: 
 export type PromptWorkflowLeadMergeInput = {
   sourceUrl: string
   sourceAuthority?: 'official' | 'aggregator' | 'unknown'
-  costSupport?: { state: 'confirmed' | 'not_found' | 'unclear' | 'conflicting' | 'not_applicable'; coverage: 'full' | 'partial' | 'unknown'; summary: string }
+  costSupport?: { state: 'confirmed' | 'unknown' | 'not_found' | 'unclear' | 'conflicting' | 'not_applicable'; coverage: 'full' | 'partial' | 'unknown'; summary: string }
   openState?: 'open' | 'closed' | 'unknown'
   locationMode?: 'in_person' | 'online' | 'hybrid' | 'unknown'
   locationLabel?: string | null

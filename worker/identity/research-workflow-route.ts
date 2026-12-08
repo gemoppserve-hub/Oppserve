@@ -288,7 +288,7 @@ export async function handleAdminResearchWorkflowRequest(
         eventDate: dateOnly.nullable().optional(),
         deadline: dateOnly.nullable().optional(),
         costSupport: z.object({
-          state: z.enum(['confirmed', 'not_found', 'unclear', 'conflicting', 'not_applicable']),
+          state: z.enum(['confirmed', 'unknown', 'not_found', 'unclear', 'conflicting', 'not_applicable']),
           coverage: z.enum(['full', 'partial', 'unknown']),
           summary: z.string().trim().min(1).max(1_000),
         }).strict().optional(),

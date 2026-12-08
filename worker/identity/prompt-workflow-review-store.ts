@@ -16,7 +16,7 @@ export type PromptWorkflowReviewItemInput = {
   leadStatus?: 'open_now' | 'opening_later' | 'status_unconfirmed'
   eventDate?: string | null
   deadline?: string | null
-  costSupport?: { state: 'confirmed' | 'not_found' | 'unclear' | 'conflicting' | 'not_applicable'; coverage: 'full' | 'partial' | 'unknown'; summary: string }
+  costSupport?: { state: 'confirmed' | 'unknown' | 'not_found' | 'unclear' | 'conflicting' | 'not_applicable'; coverage: 'full' | 'partial' | 'unknown'; summary: string }
   fields?: string[]
   topics?: string[]
   formats?: string[]
@@ -247,9 +247,12 @@ export async function acceptPromptWorkflowReviewItem(
       pageUrl: item.sourceUrl, excerpt: item.excerpt.slice(0, 2_000), confidence: 0.7,
     }
     const evidence = [leadEvidence, ...savedEvidence.filter(entry => !(entry.pageUrl === leadEvidence.pageUrl && entry.excerpt === leadEvidence.excerpt))]
-    const costSupport = item.costSupport?.state === 'confirmed' && !evidence.some(entry => entry.fieldPath === 'funding')
-      ? { state: 'unclear' as const, coverage: 'unknown' as const, summary: 'Participant cost support was not saved because no matching source quote was provided.' }
+    const suppliedCostSupport = item.costSupport?.state === 'unknown'
+      ? { ...item.costSupport, state: 'unclear' as const }
       : item.costSupport
+    const costSupport = suppliedCostSupport?.state === 'confirmed' && !evidence.some(entry => entry.fieldPath === 'funding')
+      ? { state: 'unclear' as const, coverage: 'unknown' as const, summary: 'Participant cost support was not saved because no matching source quote was provided.' }
+      : suppliedCostSupport
 
     const draft = await createManualEditorialDraft(env, {
       editorId: input.automated ? 'system:prompt-workflow' : input.editorId,
