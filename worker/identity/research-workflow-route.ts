@@ -4,6 +4,7 @@ import { authorizeStaffRequest } from './staff-access.js'
 import { applyResearchFollowUpUpdates } from '../editorial/opportunity-draft-store.js'
 import { acceptPromptWorkflowReviewItem, dismissPromptWorkflowReviewItem, draftPendingPromptWorkflowItems, draftPromptWorkflowItems, listPromptWorkflowReviewItems } from './prompt-workflow-review-store.js'
 import { fields, opportunityTypes, participationFormats } from '../../src/domain/taxonomy.js'
+import { compactOrganizerLabel } from '../../src/domain/organizer.js'
 
 export interface AdminResearchWorkflowEnv {
   CATALOGUE_DB?: D1Database
@@ -321,7 +322,12 @@ export async function handleAdminResearchWorkflowRequest(
       }
     }
     const taxonomyWarnings: Array<{ title: string; removedFields: string[]; removedTopics: string[]; removedFormats: string[] }> = []
+    const organizerWarnings: Array<{ title: string; originalOrganizer: string; savedOrganizer: string }> = []
+    let organizerTooLong: string | null = null
     const normalizedItems = parsed.data.items.map(item => {
+      const organizer = compactOrganizerLabel(item.organizer)
+      if (!organizer) organizerTooLong ??= item.title
+      if (organizer?.changed) organizerWarnings.push({ title: item.title, originalOrganizer: item.organizer, savedOrganizer: organizer.value })
       const knownFieldIds = new Set<string>(fields.map(field => field.id))
       const removedFields = (item.fields ?? []).filter(field => !knownFieldIds.has(field))
       const normalizedFields = [...new Set((item.fields ?? []).filter(field => knownFieldIds.has(field)))]
@@ -344,8 +350,9 @@ export async function handleAdminResearchWorkflowRequest(
       const removedTopics = (item.topics ?? []).filter((topic, index, all) => !allowedTopics.has(topic) || all.indexOf(topic) !== index)
       const removedFormats = (item.formats ?? []).filter((format, index, all) => !participationFormats.includes(format as typeof participationFormats[number]) || all.indexOf(format) !== index)
       if (removedFields.length || removedTopics.length || removedFormats.length) taxonomyWarnings.push({ title: item.title, removedFields, removedTopics, removedFormats })
-      return { ...item, fields: normalizedFields, topics: normalizedTopics, formats: normalizedFormats }
+      return { ...item, organizer: organizer?.value ?? item.organizer, fields: normalizedFields, topics: normalizedTopics, formats: normalizedFormats }
     })
+    if (organizerTooLong) return json({ error: 'organizer_too_long', title: organizerTooLong, maxLength: 180 }, 422)
     let runExists = false
     let formattedResponse: string | null = null
     try {
@@ -388,7 +395,7 @@ export async function handleAdminResearchWorkflowRequest(
     }
     const drafted = await draftPromptWorkflowItems(env, { runId, items: normalizedItems })
     await recordReviewQueueError(env, runId, drafted.ok ? drafted.failed.length ? 'draft_creation_incomplete' : null : drafted.reason)
-    return drafted.ok ? json({ ...drafted, taxonomyWarnings }) : json({ error: drafted.reason }, drafted.reason === 'database_unavailable' ? 503 : drafted.reason === 'review_item_storage_rejected' ? 422 : 500)
+    return drafted.ok ? json({ ...drafted, taxonomyWarnings, organizerWarnings }) : json({ error: drafted.reason }, drafted.reason === 'database_unavailable' ? 503 : drafted.reason === 'review_item_storage_rejected' ? 422 : 500)
 
 
   }

@@ -244,7 +244,7 @@ export default function EditorialDraftEditor({ opportunityId, suggestions, avail
         const text = typeof value === 'string' ? value.trim() : ''
         if (!text) continue
         if (item.field === 'title' && text.length <= 240 && (!next.title.trim() || next.title.trim() === text)) next.title = text
-        else if (item.field === 'organizer' && text.length <= 240 && (!next.organizer.trim() || next.organizer.trim() === text)) next.organizer = text
+        else if (item.field === 'organizer' && text.length <= 180 && (!next.organizer.trim() || next.organizer.trim() === text)) next.organizer = text
         else if (item.field === 'summary' && (!next.summary.trim() || next.summary.includes('requires editorial completion'))) next.summary = text
         else if (item.field === 'type' && next.type === 'other' && (opportunityTypes as readonly string[]).includes(text)) next.type = text as DraftData['type']
         else if (item.field === 'formats' && next.formats.length === 0 && (participationFormats as readonly string[]).includes(text)) next.formats = [text as DraftData['formats'][number]]

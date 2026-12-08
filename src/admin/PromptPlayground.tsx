@@ -96,7 +96,7 @@ function parseApprovedItems(value: string): ReviewItem[] {
 
 function compactApprovedItems(items: ReviewItem[]): ReviewItem[] {
   return items.map(item => ({
-    title: item.title.slice(0, 240), organizer: item.organizer.slice(0, 240), sourceUrl: item.sourceUrl.slice(0, 2_048),
+    title: item.title.slice(0, 240), organizer: item.organizer.slice(0, 180), sourceUrl: item.sourceUrl.slice(0, 2_048),
     eventDate: typeof item.eventDate === 'string' ? item.eventDate.slice(0, 80) : null,
     deadline: typeof item.deadline === 'string' ? item.deadline.slice(0, 80) : null,
     eligibility: typeof item.eligibility === 'string' ? item.eligibility.slice(0, 240) : null,
@@ -154,6 +154,7 @@ function describePromptError(error: unknown): string {
   if (code === 'source_evidence_required') return 'Stage 4 needs an exact source quote matching each item’s excerpt before it can be saved to Drafts. The saved result is unchanged.'
   if (code === 'invalid_source_url') return 'Stage 4 included a source address that cannot be used safely. The saved result is unchanged.'
   if (code === 'item_not_in_saved_format_output') return 'A draft item did not match the saved Stage 4 result. The saved result is unchanged.'
+  if (code === 'organizer_too_long') return 'A lead has an organizer label longer than the saved record allows. Oppserve could not shorten it without removing an organization name, so no lead was omitted silently.'
   if (code === 'workflow_stage_too_large') return 'This stage prompt or response is over Oppserve’s 1,000,000-character saved-text limit. Nothing was shortened; reduce the material deliberately or split it across stages before saving.'
   if (code === 'review_item_storage_rejected') return 'Oppserve could not create one of the Drafts because it exceeded a saved-data rule. The full Stage 4 response remains saved; correct the item before saving again.'
   if (code === 'database_unavailable' || code === 'database_error' || code === 'review_items_unavailable') return 'Drafts could not be reached after automatic retries. The Stage 4 result remains saved and Oppserve will retry the handoff when this run is opened again.'
@@ -238,7 +239,7 @@ export default function PromptPlayground({ apiCall }: { apiCall: ApiCall }) {
     let reviewItems: SavedReviewItem[] | undefined
     for (let attempt = 0; attempt < 3; attempt += 1) {
       try {
-        const result = await apiCall<{ drafts?: Array<{ itemId: string; title: string; sourceUrl: string; opportunityId: string }>; failed?: Array<{ itemId: string; title: string; reason: string }>; rejected?: Array<{ title: string; reason: string }>; merged?: Array<{ title: string; sourceUrl: string; opportunityId: string; updatedFields: string[] }>; taxonomyWarnings?: Array<{ title: string; removedFields: string[]; removedTopics: string[]; removedFormats: string[] }> }>(
+        const result = await apiCall<{ drafts?: Array<{ itemId: string; title: string; sourceUrl: string; opportunityId: string }>; failed?: Array<{ itemId: string; title: string; reason: string }>; rejected?: Array<{ title: string; reason: string }>; merged?: Array<{ title: string; sourceUrl: string; opportunityId: string; updatedFields: string[] }>; taxonomyWarnings?: Array<{ title: string; removedFields: string[]; removedTopics: string[]; removedFormats: string[] }>; organizerWarnings?: Array<{ title: string; originalOrganizer: string; savedOrganizer: string }> }>(
           `/api/admin/research-workflow/runs/${selectedRunId}/review-items`,
           { method: 'POST', body: JSON.stringify({ items }) },
         )
@@ -248,6 +249,7 @@ export default function PromptPlayground({ apiCall }: { apiCall: ApiCall }) {
           result.failed?.length ? `${result.failed.length} lead${result.failed.length === 1 ? '' : 's'} could not be added to Drafts (${result.failed.map(item => item.reason).join(', ')}).` : '',
           result.rejected?.length ? `${result.rejected.length} lead${result.rejected.length === 1 ? '' : 's'} already exist and were not duplicated (${result.rejected.map(item => item.reason).join(', ')}).` : '',
           result.taxonomyWarnings?.length ? `Some optional taxonomy labels were omitted because they do not belong to the selected fields: ${result.taxonomyWarnings.map(item => `${item.title}: ${[...item.removedFields, ...item.removedTopics, ...item.removedFormats].join(', ')}`).join('; ')}.` : '',
+          result.organizerWarnings?.length ? `Long organizer labels were compacted to fit saved records while keeping all organization names: ${result.organizerWarnings.map(item => `${item.title}: ${item.originalOrganizer} → ${item.savedOrganizer}`).join('; ')}.` : '',
         ].filter(Boolean)
         setEnrichmentStatus(messages.length
           ? `${result.drafts?.length ?? 0} private draft card${result.drafts?.length === 1 ? '' : 's'} ready. ${messages.join(' ')}`

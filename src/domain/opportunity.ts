@@ -100,7 +100,7 @@ const costClaimSchema = z.object({
 export const opportunityRecordSchema = z.object({
   id: slugSchema,
   title: z.string().trim().min(4).max(240),
-  organizer: z.string().trim().min(2).max(240),
+  organizer: z.string().trim().min(2).max(180),
   type: z.enum(opportunityTypes),
   formats: z.array(z.enum(participationFormats)).min(1).max(12),
   eventDate: dateClaimSchema,

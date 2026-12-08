@@ -53,7 +53,7 @@ export async function publishHighConfidenceCandidate(input: {
   if (Object.values(suggestion).some(claim => claim.state === 'conflicting')) {
     return { outcome: 'staff_review', reason: 'conflicting_source_claims' }
   }
-  if (!title || title.text.length > 240 || !organizer || organizer.text.length > 240 || !summary || summary.text.length < 30 ||
+  if (!title || title.text.length > 240 || !organizer || organizer.text.length > 180 || !summary || summary.text.length < 30 ||
     !type || !opportunityTypes.includes(type) ||
     actionability?.text !== 'actionable_opportunity' || !fields.length || !nextRelevantDate) {
     return { outcome: 'staff_review', reason: 'required_opportunity_facts_missing' }

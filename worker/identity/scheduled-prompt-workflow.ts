@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { fields, opportunityTypes, participationFormats } from '../../src/domain/taxonomy.js'
+import { compactOrganizerLabel } from '../../src/domain/organizer.js'
 import { researchWorkflowPrompt } from '../../src/domain/research-workflow-prompts.js'
 import { draftPromptWorkflowItems } from './prompt-workflow-review-store.js'
 
@@ -293,7 +294,12 @@ async function createFormattedDrafts(env: WorkflowEnv, runId: string, response: 
     if (item.leadStatus && item.openState !== (item.leadStatus === 'open_now' ? 'open' : 'unknown')) throw new Error('invalid_review_items_output')
     if (!item.evidence.some(entry => entry.url === item.sourceUrl && entry.quote.trim() === item.excerpt)) throw new Error('invalid_review_items_output')
   }
-  const result = await draftPromptWorkflowItems(env, { runId, items: parsed.data })
+  const items = parsed.data.map(item => {
+    const organizer = compactOrganizerLabel(item.organizer)
+    if (!organizer) throw new Error(`organizer_too_long:${item.title}`)
+    return { ...item, organizer: organizer.value }
+  })
+  const result = await draftPromptWorkflowItems(env, { runId, items })
   if (!result.ok) throw new Error(result.reason)
   if (result.failed.length) {
     const retryable = result.failed.some(item => ['acceptance_in_progress', 'database_error', 'database_unavailable'].includes(item.reason))
