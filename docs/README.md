@@ -15,6 +15,7 @@ This documentation is divided by purpose so a reader or coding assistant can loa
 - [Opportunity discovery quality plan](planning/OPPORTUNITY_DISCOVERY_QUALITY_PLAN.md) — staged Gemini search, exact-page qualification, taxonomy mapping, app routing, approved-item enrichment, and evaluation.
 - [Pipeline implementation review](PIPELINE_IMPLEMENTATION_REVIEW.md) — detailed collection, extraction, validation, publication, provider, and deployment behavior.
 - [AI provider usage and limits](AI_PROVIDER_USAGE_AND_LIMITS.md) — what usage data is provider-reported, what is unknown, and which technical limits remain.
+- [Weekly research automation](architecture/WEEKLY_RESEARCH_AUTOMATION.md) — editable task calendar, retries, provider fallbacks, record updates, duplicate consolidation, automatic publication, and validation boundaries.
 - The same provider guide records that real AI work and provider connectivity checks are online-only.
 
 ## Source of truth

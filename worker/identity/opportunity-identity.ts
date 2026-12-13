@@ -14,7 +14,10 @@ const normalize = (value: string) => value.toLowerCase()
   .trim()
   .replace(/\s+/g, ' ')
 
-/** Conservative identity match: a strong shared title core plus corroborating source, organizer, or dates. */
+/** Match the same opportunity round by title plus organizer or announcement page.
+ * Deadline and event dates are mutable facts, so a changed date must reach the
+ * evidence verifier instead of turning an extension into a new opportunity.
+ */
 export function likelySameOpportunity(left: OpportunityIdentity, right: OpportunityIdentity) {
   const leftTitle = normalize(left.title)
   const rightTitle = normalize(right.title)
@@ -31,9 +34,6 @@ export function likelySameOpportunity(left: OpportunityIdentity, right: Opportun
   const titleMatch = leftTitle === rightTitle || (Math.min(leftTokens.length, rightTokens.length) >= 3 &&
     sharedTokens.size / Math.min(leftTokens.length, rightTokens.length) >= 0.8)
   if (!titleMatch) return false
-  const dateConflict = Boolean((left.deadline && right.deadline && left.deadline !== right.deadline) ||
-    (left.eventDate && right.eventDate && left.eventDate !== right.eventDate))
-  if (dateConflict) return false
   const sameDate = Boolean((left.deadline && right.deadline && left.deadline === right.deadline) ||
     (left.eventDate && right.eventDate && left.eventDate === right.eventDate))
   const sameOrganizer = Boolean(normalize(left.organizer) && normalize(left.organizer) === normalize(right.organizer))
@@ -47,5 +47,5 @@ export function likelySameOpportunity(left: OpportunityIdentity, right: Opportun
   const rightSource = sourceParts(right.sourceUrl)
   const sameHost = Boolean(leftSource.host && leftSource.host === rightSource.host)
   const samePage = Boolean(leftSource.page && leftSource.page === rightSource.page)
-  return sameOrganizer || samePage || (sameHost && sameDate) || (sameDate && sameOrganizer)
+  return sameOrganizer || samePage || (sameHost && sameDate)
 }

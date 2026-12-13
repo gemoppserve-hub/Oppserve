@@ -74,6 +74,7 @@ const staffSectionHeadings: Record<string, StaffSectionHeading> = {
   'staff-published': { title: 'Published opportunities', description: 'Review public records and correct details when needed.' },
   'staff-archived': { title: 'Archived opportunities', description: 'Reopen records that need another round of review.' },
   'staff-operations': { title: 'System health', description: 'See what needs attention first, then open the resource and service details you need.' },
+  'staff-weekly-tasks': { title: 'Weekly AI tasks', description: 'Review scheduled research, progress, and retries.' },
   'staff-playground': { title: 'AI playground', description: 'Run prompt-led research, review prepared leads, and use pasted AI results when needed.' },
   'staff-access': { title: 'Staff access', description: 'Manage administrator and editor permissions.' },
 }
@@ -466,13 +467,72 @@ function cursorParam(cursor: CandidateCursor): string {
   return btoa(JSON.stringify(cursor)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '')
 }
 
+type WeeklyTask = { taskId: string; day: string; date?: string; taskType: string; status: string; runId: string | null; leadTitle: string | null; lastError: string | null; attempts: number; stage?: string; manualRequired?: boolean; scope?: string; prompt?: string | null; result?: string | null; citations?: unknown[]; nextRetryDate?: string | null }
+const weeklyDays = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']
+const defaultWeeklyCore: Record<string, string> = {
+  Sunday: 'discover', Monday: 'refine', Tuesday: 'verify', Wednesday: 'update',
+  Thursday: 'discover', Friday: 'refine', Saturday: 'publish',
+}
+function WeeklyTaskMonitor({ apiCall, onOpenPlayground }: { apiCall: typeof api; onOpenPlayground: (task: WeeklyTask) => void }) {
+  const [tasks, setTasks] = useState<WeeklyTask[]>([])
+  const [schedule, setSchedule] = useState<Record<string, string>>({})
+  const [secondarySchedule, setSecondarySchedule] = useState<Record<string, string>>({})
+  const [error, setError] = useState('')
+  const [loading, setLoading] = useState(true)
+  const [saving, setSaving] = useState(false)
+  type WeeklyTaskResponse = { schedule: Array<{ weekday: number; taskType: string; secondaryTaskType: string | null }>; tasks: Array<Omit<WeeklyTask, 'day'> & { day: number }> }
+  const loadData = useCallback(() => apiCall<WeeklyTaskResponse>('/api/admin/research-workflow/schedule'), [apiCall])
+  const applyLoadResult = useCallback((result: WeeklyTaskResponse) => {
+    setSchedule(Object.fromEntries((result.schedule ?? []).map(item => [weeklyDays[item.weekday], item.taskType])))
+    setSecondarySchedule(Object.fromEntries((result.schedule ?? []).flatMap(item => item.secondaryTaskType ? [[weeklyDays[item.weekday], item.secondaryTaskType]] : [])))
+    setTasks((result.tasks ?? []).map(item => ({ ...item, day: weeklyDays[item.day] ?? String(item.day) })))
+  }, [])
+  const load = useCallback(async () => {
+    try { applyLoadResult(await loadData()); setError('') }
+    catch (reason) {
+      setError(reason instanceof Error && /404|not found/i.test(reason.message)
+        ? 'Weekly task controls will appear when the scheduler API is available.'
+        : 'Weekly task status is temporarily unavailable.')
+    } finally { setLoading(false) }
+  }, [applyLoadResult, loadData])
+  useEffect(() => {
+    let active = true
+    void loadData().then(result => {
+      if (active) { applyLoadResult(result); setError('') }
+    }).catch(reason => {
+      if (active) setError(reason instanceof Error && /404|not found/i.test(reason.message)
+        ? 'Weekly task controls will appear when the scheduler API is available.'
+        : 'Weekly task status is temporarily unavailable.')
+    }).finally(() => { if (active) setLoading(false) })
+    return () => { active = false }
+  }, [applyLoadResult, loadData])
+  const updateDay = async (day: string, taskType: string, secondaryTaskType = secondarySchedule[day] ?? 'classify') => {
+    const next = { ...schedule, [day]: taskType }
+    const nextSecondary = { ...secondarySchedule, [day]: secondaryTaskType }
+    setSchedule(next); setSecondarySchedule(nextSecondary); setSaving(true)
+    try {
+      const schedulePayload = weeklyDays.map((weekday, index) => ({ weekday: index, taskType: next[weekday] ?? 'verify', secondaryTaskType: nextSecondary[weekday] || null }))
+      await apiCall('/api/admin/research-workflow/schedule', { method: 'PATCH', body: JSON.stringify({ schedule: schedulePayload }) })
+      setError('')
+    } catch { setError('The schedule could not be saved. Refresh to restore the saved schedule.') }
+    finally { setSaving(false) }
+  }
+  return <section id="staff-weekly-tasks" className="staff-section staff-admin-section" aria-labelledby="weekly-tasks-title">
+    <div className="staff-section-head"><div><div className="staff-eyebrow">AUTOMATED RESEARCH</div><h2 id="weekly-tasks-title" tabIndex={-1}>Weekly tasks</h2></div><button type="button" onClick={() => { setLoading(true); void load() }} disabled={loading}>Refresh</button></div>
+    <p className="staff-section-intro">Set a core task and an optional follow-up for each day. If a search task reaches a free-provider limit, the scheduler can continue with the follow-up while the core task waits for its next-day retry.</p>
+    {error && <div className="staff-inline-error" role="status">{error}</div>}
+    <div className="weekly-task-schedule"><h3>Daily focus</h3>{weeklyDays.map(day => <div className="weekly-task-day" key={day}><label>{day} · Core task<select value={schedule[day] ?? defaultWeeklyCore[day]} onChange={event => void updateDay(day, event.target.value)} disabled={saving}><option value="discover">Find new opportunities</option><option value="verify">Verify current details</option><option value="refine">Fill important gaps</option><option value="classify">Review classification</option><option value="update">Recheck older details and duplicates</option><option value="publish">Review eligible cards for publication</option></select></label><label>{day} · Optional follow-up<select value={secondarySchedule[day] ?? 'classify'} onChange={event => void updateDay(day, schedule[day] ?? defaultWeeklyCore[day], event.target.value)} disabled={saving}><option value="">No follow-up</option><option value="discover">Find new opportunities</option><option value="verify">Verify current details</option><option value="refine">Fill important gaps</option><option value="classify">Review classification</option><option value="update">Recheck older details and duplicates</option><option value="publish">Review eligible cards for publication</option></select></label></div>)}</div>
+    <h3>Task history</h3>{loading ? <p>Loading weekly tasks…</p> : tasks.length ? <div className="weekly-task-list">{tasks.map(task => <article key={task.taskId} className="weekly-task-row"><div><strong>{task.day} · {task.taskType}</strong><span>{task.leadTitle ?? 'Daily task'} · {task.status}</span>{task.lastError && <small>{task.lastError}</small>}{task.nextRetryDate && <small>Next retry: {task.nextRetryDate}</small>}<small>{task.attempts} retry days</small></div><button type="button" onClick={() => onOpenPlayground(task)}>{task.status === 'manual_required' ? 'Review saved task' : 'Open in AI playground'}</button></article>)}</div> : !error && <p>No scheduled tasks are recorded yet.</p>}
+  </section>
+}
+
 export default function StaffConsole() {
   const [session, setSession] = useState<StaffSession | null>(null)
   const [authConfig, setAuthConfig] = useState<GoogleAuthConfiguration | null>(null)
   const [, setAuthRevision] = useState(0)
   const [activeSection, setActiveSection] = useState(() => {
     const requested = window.location.hash.slice(1)
-    return ['staff-drafts', 'staff-sources', 'staff-published', 'staff-archived', 'staff-operations', 'staff-playground', 'staff-access'].includes(requested)
+    return ['staff-drafts', 'staff-sources', 'staff-published', 'staff-archived', 'staff-operations', 'staff-playground', 'staff-weekly-tasks', 'staff-access'].includes(requested)
       ? requested
       : 'staff-drafts'
   })
@@ -1234,6 +1294,7 @@ export default function StaffConsole() {
   ]
   const adminDestinations = [
     { id: 'staff-operations', label: 'System health' },
+    { id: 'staff-weekly-tasks', label: 'Weekly tasks' },
     { id: 'staff-playground', label: 'AI playground' },
     { id: 'staff-access', label: 'Staff access' },
   ]
@@ -1242,7 +1303,7 @@ export default function StaffConsole() {
     window.history.pushState(null, '', `${window.location.pathname}${window.location.search}#${destination}`)
     focusSectionHeading.current = true
     setActiveSection(destination)
-    setOpenOrganizer(['staff-operations', 'staff-playground', 'staff-access'].includes(destination) ? 'admin' : 'edit')
+    setOpenOrganizer(['staff-operations', 'staff-weekly-tasks', 'staff-playground', 'staff-access'].includes(destination) ? 'admin' : 'edit')
     const behavior: ScrollBehavior = window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth'
     window.scrollTo({ top: 0, behavior })
   }
@@ -1565,6 +1626,11 @@ export default function StaffConsole() {
           <div className="staff-section-head"><div><div className="staff-eyebrow">ADMINISTRATION</div><h2 id="playground-title" tabIndex={-1}>AI playground</h2></div></div>
           <PromptPlayground apiCall={api} />
         </section>}
+
+        {session.role === 'administrator' && activeSection === 'staff-weekly-tasks' && <WeeklyTaskMonitor apiCall={api} onOpenPlayground={(task) => {
+          sessionStorage.setItem('oppserve-weekly-playground-task', JSON.stringify(task))
+          navigateToSection('staff-playground')
+        }} />}
 
         {session.role === 'administrator' && activeSection === 'staff-access' && <section id="staff-access" className="staff-section staff-admin-section" aria-labelledby="staff-title">
           <div className="staff-section-head"><div><div className="staff-eyebrow">ADMINISTRATION</div><h2 id="staff-title" tabIndex={-1}>Account roster</h2></div><span className="staff-count">{staff.length} accounts</span></div>

@@ -1,0 +1,41 @@
+# Weekly research automation
+
+Updated 2026-12-13. This document describes the scheduled workflow implemented in the current source tree. It does not claim that these changes are deployed.
+
+## Calendar and task records
+
+- The administrator Weekly Tasks tab shows saved tasks, status, retry date and attempts, and opens the task's saved prompt/result/citations in the AI Playground.
+- Administrators can set one core task and one optional follow-up for each weekday. The initial calendar schedules discovery on Sunday and Thursday, refinement on Monday and Friday, verification on Tuesday, older-record updates on Wednesday, and publication on Saturday. Classification is the text-only optional follow-up each day. A follow-up waits for its core task to finish, except classification can proceed while a search core waits for quota. Publication also gets a task when an open draft has a deadline within seven days.
+- Each task is a durable D1 row. Its prompt, response, citations, provider/model, outcome and retry metadata survive closing the admin page or a Worker restart.
+- The current day's core task is selected before older queued work. A quota-blocked task is eligible again on the next Cairo date, with at most three additional retry days. Successful completed stages remain saved and are not repeated on retry.
+- Provider limits are not estimated from Oppserve counters. Search stages use Groq and then the free OpenRouter search route. Text-only stages use Gemini, Groq, OpenRouter's zero-cost route, then Cloudflare Workers AI. The provider's own response decides whether the next fallback is attempted.
+
+## Discovery and research updates
+
+- Discovery asks for at most 10 new leads and includes current draft, published, in-review and archived catalogue identities to reduce repeat results. Stage 4 rejects more than 10 records instead of silently dropping extras.
+- Verification, refinement and update tasks return strict JSON with stable opportunity IDs, exact provider-cited URLs, exact excerpts, and separately stated source authority. Before applying a change or resolving a promised-detail check, the worker safely fetches the exact HTTPS page on a host linked to that opportunity and confirms the quote appears in its extracted text. A finding must also be attributed to an official source. Exact official evidence may fill an unknown value or replace an outdated value; the previous evidence remains attached to the claim history. Page text is processed transiently and is not stored by this check.
+- Automated additions preserve source evidence. Draft additions remain visible as AI findings; published additions refresh the last-checked timestamp. Unparseable or unsupported results stay in the Playground as `manual_required`.
+- Stage 4 records a future detail only when an exact evidence quote explicitly says it will be announced, confirmed, published, released, or opened later. Due items are included in update-day prompts. A recheck resolves only after the supported field has been added; otherwise it remains queued for the next weekly pass.
+- Official `opening_later` records also get an application-status recheck on the stated opening date. If that date passes without confirmation, the public card remains visible as “Opening unconfirmed”; when an official check confirms the route is open or closed, the stale opening message is removed.
+- Classification tasks produce canonical taxonomy recommendations for Playground review. They do not change fields, topics or formats automatically.
+
+## Monitored sources
+
+- Administrator-started source-collection runs advance one source check or one extraction batch per minute tick and remain resumable after the staff page closes.
+- High-confidence monitored-source results are saved as private, unreviewed drafts. They do not go public during extraction; the same weekly and seven-day urgency publication gate evaluates them alongside prompt-discovery drafts. Lower-confidence results remain available for staff review, and suppression requires exact evidence that the page is not an opportunity.
+
+## Duplicate handling
+
+- New discovery results are deduplicated against review items and all catalogue states, and can enrich a matching existing card rather than creating another.
+- Update tasks investigate possible duplicates. A merge requires an official-source result cited by the provider and a second deterministic identity match. The records must have compatible editorial states, opportunity types and claims; neither may be Keep private. The canonical card retains both evidence sets, sources, taxonomy and summaries. The duplicate is archived and made private.
+- Conflicting dates, costs, eligibility, location, status, incompatible publication states, or waiting promised-detail checks stop the automatic merge and leave the pair for manual review. This favors retaining both records over discarding potentially distinct opportunities.
+
+## Scheduled publication
+
+- The weekly publication task applies a deterministic gate to private drafts. A card must not be Keep private, must have a current or future-opening signal, essential identity/taxonomy/format details, source-backed title and organizer, official status evidence, supported dates where dates are present, safe evidence URLs, and no possible duplicate or conflicting claim.
+- `open_now` and explicitly dated `opening_later` drafts can qualify. Unconfirmed status cannot. Source authority is separate from the registry's trust rating; an official announcement need not be on a trusted monitoring list. Paused or rejected sources and unsafe evidence still fail validation.
+- The seven-day urgency path evaluates eligible drafts sooner. The system records an audit event for each automatic publication; it does not mark the card administrator-verified.
+
+## Validation boundaries
+
+Local provider behavior is validated with synthetic responses only. The local scheduled smoke covers retry limits, task persistence, monitored-source draft handoff to the shared publication gate, official-source enrichment, promised-detail resolution and duplicate consolidation; editorial/operations smokes cover their existing local routes. These checks do not establish live provider quota, real source accuracy, or production deployment.

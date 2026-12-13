@@ -23,6 +23,7 @@ export type PromptWorkflowReviewItemInput = {
   sourceUrl: string
   excerpt: string
   evidence?: Array<{ field: string; quote: string; url: string; authorityRole?: 'primary' | 'discovery' | 'unknown' }>
+  followUps?: Array<{ field: 'eventDate' | 'deadline' | 'eligibility' | 'fee' | 'funding' | 'location' | 'applicationStatus' | 'other'; expectedDate: string | null; sourceUrl: string; quote: string }>
   sourceAuthority?: 'official' | 'aggregator' | 'unknown'
   reviewReason?: string
 }
@@ -135,7 +136,7 @@ export async function savePromptWorkflowReviewItems(
           COALESCE((SELECT starts_on FROM opportunity_claims c WHERE c.opportunity_id = o.opportunity_id AND c.claim_kind = 'deadline' LIMIT 1), '') AS deadline,
           COALESCE((SELECT starts_on FROM opportunity_claims c WHERE c.opportunity_id = o.opportunity_id AND c.claim_kind = 'event_date' LIMIT 1), '') AS event_date,
           COALESCE((SELECT page_url FROM evidence_observations e WHERE e.opportunity_id = o.opportunity_id ORDER BY e.observed_at DESC LIMIT 1), '') AS source_url
-        FROM opportunities o WHERE o.editorial_state IN ('draft', 'in_review', 'published', 'archived') LIMIT 500
+        FROM opportunities o WHERE o.editorial_state IN ('draft', 'in_review', 'published', 'archived')
       `).all<{ opportunity_id: string; title: string; organizer: string; opportunity_type: string; deadline: string; event_date: string; source_url: string }>()
       const matches = (duplicateOpportunities.results ?? []).filter(row => likelySameOpportunity({
         title: row.title, organizer: row.organizer, sourceUrl: row.source_url, opportunityType: row.opportunity_type,

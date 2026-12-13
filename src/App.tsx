@@ -176,9 +176,14 @@ function daysUntilDate(date: string | null, now: Date): number | null {
   return Math.floor((dateValue - today) / 86_400_000)
 }
 
-function hasUpcomingDeadline(item: Pick<Opportunity, 'openState' | 'deadlineState' | 'deadlineSort'>, now: Date): boolean {
+function hasUnconfirmedOpening(item: Pick<Opportunity, 'openState' | 'summary'>, now: Date): boolean {
+  const openingDate = item.summary.match(/^Applications expected to open (\d{4}-\d{2}-\d{2})\b/)?.[1]
+  return item.openState === 'unknown' && Boolean(openingDate && openingDate <= now.toISOString().slice(0, 10))
+}
+
+function hasUpcomingDeadline(item: Pick<Opportunity, 'openState' | 'deadlineState' | 'deadlineSort' | 'summary'>, now: Date): boolean {
   const days = daysUntilDate(item.deadlineSort, now)
-  return ['open', 'unknown'].includes(item.openState) && ['confirmed', 'estimated'].includes(item.deadlineState) && days !== null && days >= 0 && days <= upcomingDeadlineWindowDays
+  return !hasUnconfirmedOpening(item, now) && ['open', 'unknown'].includes(item.openState) && ['confirmed', 'estimated'].includes(item.deadlineState) && days !== null && days >= 0 && days <= upcomingDeadlineWindowDays
 }
 
 function hasPassedDeadline(item: Pick<Opportunity, 'deadlineState' | 'deadlineSort'>, now: Date): boolean {
@@ -528,7 +533,7 @@ function App() {
         activeCatalogue.sources.find(source => source.id === sourceId)?.trustState === 'trusted')
       const isDeadlinePriority = (record: typeof records[number]) => {
         const days = daysUntilDate(record.deadline.startsOn, discoveryClock)
-        return ['open', 'unknown'].includes(record.openState) && ['confirmed', 'estimated'].includes(record.deadline.state) && days !== null && days >= 0 && days <= upcomingDeadlineWindowDays
+        return !hasUnconfirmedOpening(record, discoveryClock) && ['open', 'unknown'].includes(record.openState) && ['confirmed', 'estimated'].includes(record.deadline.state) && days !== null && days >= 0 && days <= upcomingDeadlineWindowDays
       }
       const availability = (record: typeof records[number]) => screen === 'Explore' && preferences.completed
         ? record.openState === 'open' ? 0 : record.openState === 'unknown' ? 1 : 2
@@ -1044,8 +1049,9 @@ function OpportunityCard({ item, index, saved, interestCount, onSave, onOpen, co
     return `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`
   })
   const opensLater = item.openState === 'unknown' && Boolean(openingDate && openingDate > todayLabel)
-  const availabilityLabel = historical ? 'Deadline passed' : item.openState === 'open' ? 'Open' : item.openState === 'closed' ? 'Closed' : opensLater ? 'Opens later' : null
-  const availabilityClass = historical ? 'deadline-passed' : opensLater ? 'opening-later' : item.openState
+  const openingUnconfirmed = item.openState === 'unknown' && Boolean(openingDate && openingDate <= todayLabel)
+  const availabilityLabel = historical ? 'Deadline passed' : openingUnconfirmed ? 'Opening unconfirmed' : item.openState === 'open' ? 'Open' : item.openState === 'closed' ? 'Closed' : opensLater ? 'Opens later' : null
+  const availabilityClass = historical ? 'deadline-passed' : openingUnconfirmed ? 'opening-unconfirmed' : opensLater ? 'opening-later' : item.openState
   const markedDate = item.deadline !== 'Not available'
     ? { value: item.deadline, kind: 'Submission deadline' }
     : item.date !== 'Not available' ? { value: item.date, kind: 'Event date' } : null

@@ -14,7 +14,7 @@ type DraftData = {
   fields: string[]; topics: string[]; summary: string; eligibility: TextClaim; cost: FinancialClaim; funding: FinancialClaim
   openState: 'open' | 'closed' | 'unknown'; featured: boolean; evidence: Evidence[]
 }
-type DraftDetail = { opportunityId: string; updatedAt: string; editorialState: 'draft' | 'in_review' | 'published'; candidateItemUrl: string | null; sources: Array<{ id: string; name: string; homepageUrl: string | null; allowedHosts: string[] }>; data: DraftData }
+type DraftDetail = { opportunityId: string; updatedAt: string; editorialState: 'draft' | 'in_review' | 'published'; keepPrivate?: boolean; candidateItemUrl: string | null; sources: Array<{ id: string; name: string; homepageUrl: string | null; allowedHosts: string[] }>; data: DraftData }
 type AvailableSource = { sourceId: string; name: string; homepageUrl: string | null; sourceCategory: SourceCategory }
 type DraftSuggestions = { model: string; extraction: { sourceId: string; sourcePageUrl: string; observedAt: string; evidenceCheck: string; claims: Record<string, { state: string; values: Array<{ text: string; quote: string }> }> } }
 
@@ -47,6 +47,7 @@ function editorialErrorMessage(reason: unknown): string | null {
 export default function EditorialDraftEditor({ opportunityId, suggestions, availableSources, apiCall, onClose, onChanged }: { opportunityId: string; suggestions?: DraftSuggestions; availableSources: AvailableSource[]; apiCall: ApiCall; onClose: () => void; onChanged: () => void }) {
   const [draft, setDraft] = useState<DraftDetail | null>(null)
   const [data, setData] = useState<DraftData | null>(null)
+  const [keepPrivate, setKeepPrivate] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
@@ -54,7 +55,7 @@ export default function EditorialDraftEditor({ opportunityId, suggestions, avail
 
   const load = useCallback(async () => {
     setError('')
-    try { const value = await apiCall<DraftDetail>(`/api/editorial/drafts/${opportunityId}`); setError(''); setDraft(value); setData(value.data) }
+    try { const value = await apiCall<DraftDetail>(`/api/editorial/drafts/${opportunityId}`); setError(''); setDraft(value); setData(value.data); setKeepPrivate(value.keepPrivate ?? false) }
     catch { setError('This draft could not be loaded. Refresh the staff workspace and try again.') }
     finally { setBusy(false) }
   }, [apiCall, opportunityId])
@@ -288,8 +289,8 @@ export default function EditorialDraftEditor({ opportunityId, suggestions, avail
     setBusy(true); setError(''); setNotice('')
     try {
       const evidence = data.evidence.map(item => ({ id: item.id, sourceId: item.sourceId, fieldPath: item.fieldPath, authorityRole: item.authorityRole, pageUrl: item.pageUrl, excerpt: item.excerpt, confidence: item.confidence }))
-      const result = await apiCall<{ updatedAt: string }>(`/api/editorial/drafts/${opportunityId}`, { method: 'PUT', body: JSON.stringify({ expectedUpdatedAt: draft.updatedAt, editorialState, ...data, evidence }) })
-      setDraft({ ...draft, updatedAt: result.updatedAt, editorialState, data })
+      const result = await apiCall<{ updatedAt: string }>(`/api/editorial/drafts/${opportunityId}`, { method: 'PUT', body: JSON.stringify({ expectedUpdatedAt: draft.updatedAt, editorialState, keepPrivate, ...data, evidence }) })
+      setDraft({ ...draft, updatedAt: result.updatedAt, editorialState, keepPrivate, data })
       setNotice(editorialState === 'published' ? 'Published opportunity updated. It remains public.' : editorialState === 'in_review' ? 'Saved and marked ready for publication review.' : 'Private draft saved.')
       onChanged()
     } catch (reason) {
@@ -303,7 +304,7 @@ export default function EditorialDraftEditor({ opportunityId, suggestions, avail
     setBusy(true); setError(''); setNotice('')
     try {
       const evidence = data.evidence.map(item => ({ id: item.id, sourceId: item.sourceId, fieldPath: item.fieldPath, authorityRole: item.authorityRole, pageUrl: item.pageUrl, excerpt: item.excerpt, confidence: item.confidence }))
-      const saved = await apiCall<{ updatedAt: string }>(`/api/editorial/drafts/${opportunityId}`, { method: 'PUT', body: JSON.stringify({ expectedUpdatedAt: draft.updatedAt, editorialState: 'in_review', ...data, evidence }) })
+      const saved = await apiCall<{ updatedAt: string }>(`/api/editorial/drafts/${opportunityId}`, { method: 'PUT', body: JSON.stringify({ expectedUpdatedAt: draft.updatedAt, editorialState: 'in_review', keepPrivate, ...data, evidence }) })
       await apiCall(`/api/editorial/drafts/${opportunityId}/publish`, { method: 'POST', body: JSON.stringify({ expectedUpdatedAt: saved.updatedAt }) })
       setNotice('Opportunity published to the public catalogue.')
       onChanged(); onClose()
@@ -389,6 +390,7 @@ export default function EditorialDraftEditor({ opportunityId, suggestions, avail
       <div><span className="staff-eyebrow">BEFORE PUBLISHING</span><h3 id="draft-publication-checklist-title">Publication checklist</h3><p>Source quotes stay available for optional spot-checks. Missing detail quotes do not block publication.</p></div>
       <ul>{publicationChecklist.map(item => <li key={item.targetId ?? item.label} className={item.complete ? 'complete' : item.targetId ? 'warning' : 'incomplete'}><span aria-hidden="true">{item.complete ? '✓' : item.targetId ? '!' : '○'}</span>{item.targetId ? <a href={`#${item.targetId}`} onClick={event => { event.preventDefault(); focusChecklistField(item.targetId!) }}>{item.label}</a> : item.label}</li>)}</ul>
     </section>
+    <label className="draft-keep-private"><input type="checkbox" checked={keepPrivate} onChange={event => setKeepPrivate(event.target.checked)} /> <span><strong>Keep private</strong><small>AI can continue improving this card, but automatic publication will wait until you turn this off.</small></span></label>
     <details className="draft-review-group">
       <summary><strong>Sources attached to this draft</strong><span>{draft.sources.length} source{draft.sources.length === 1 ? '' : 's'}</span></summary>
       <section className="draft-linked-sources" aria-labelledby="draft-linked-sources-title">

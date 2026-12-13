@@ -1,6 +1,7 @@
 import { evidenceRecordSchema, opportunityRecordSchema, validateCatalogueBundle, type CatalogueBundle, type EvidenceRecord, type OpportunityRecord, type SourceRecord } from '../../src/domain/opportunity.js'
 import { fields, participationFormats } from '../../src/domain/taxonomy.js'
 import type { SourceCategory } from '../../src/domain/source.js'
+import { likelySameOpportunity } from '../identity/opportunity-identity.js'
 import { z } from 'zod'
 
 export interface OpportunityDraftEnv { CATALOGUE_DB?: D1Database }
@@ -24,6 +25,7 @@ const draftEditSchema = z.object({
   funding: opportunityRecordSchema.shape.funding,
   openState: opportunityRecordSchema.shape.openState,
   featured: opportunityRecordSchema.shape.featured,
+  keepPrivate: z.boolean().optional(),
   evidence: z.array(evidenceEditSchema).max(100),
 }).strict().superRefine((value, context) => {
   const ids = value.evidence.map(item => item.id)
@@ -39,6 +41,7 @@ export type EditorialDraftDetail = {
   createdAt: string
   candidateItemUrl: string | null
   editorialState: 'draft' | 'in_review' | 'published'
+  keepPrivate: boolean
   sourceIds: string[]
   sources: Array<SourceRecord & { allowedHosts: string[] }>
   data: Omit<OpportunityRecord, 'id' | 'sourceIds' | 'evidenceIds' | 'recordMode' | 'editorialState' | 'createdAt' | 'updatedAt' | 'checkedAt' | 'adminVerified' | 'interestCount'> & {
@@ -84,7 +87,7 @@ type OpportunityRow = {
   opportunity_id: string; title: string; organizer: string; opportunity_type: OpportunityRecord['type']
   summary: string; location_mode: OpportunityRecord['location']['mode']; location_label: string
   open_state: OpportunityRecord['openState']; editorial_state: string; record_mode: string
-  featured: number; created_at: string; updated_at: string; checked_at: string | null; published_at: string | null
+  featured: number; keep_private: number; created_at: string; updated_at: string; checked_at: string | null; published_at: string | null
 }
 type SourceRow = {
   source_id: string; name: string; homepage_url: string | null; trust_state: SourceRecord['trustState']
@@ -619,12 +622,12 @@ export async function applyResearchFollowUpUpdates(
     for (const group of grouped.values()) {
       const lead = group[0]
       const found = await db.prepare(`
-        SELECT DISTINCT o.opportunity_id, o.updated_at, o.location_mode, o.location_label, o.open_state
+        SELECT DISTINCT o.opportunity_id, o.updated_at, o.location_mode, o.location_label, o.open_state, o.summary
         FROM opportunities o JOIN evidence_observations e ON e.opportunity_id = o.opportunity_id
         WHERE o.title = ? AND lower(e.page_url) = lower(?)
           AND o.editorial_state = 'draft' AND o.record_mode = 'illustrative'
         LIMIT 2
-      `).bind(lead.title, lead.sourceUrl).all<{ opportunity_id: string; updated_at: string; location_mode: string; location_label: string; open_state: string }>()
+      `).bind(lead.title, lead.sourceUrl).all<{ opportunity_id: string; updated_at: string; location_mode: string; location_label: string; open_state: string; summary: string }>()
       const matches = found.results ?? []
       if (matches.length !== 1) { unmatched += group.length; continue }
       const opportunity = matches[0]
@@ -640,6 +643,7 @@ export async function applyResearchFollowUpUpdates(
       let nextLocationMode = opportunity.location_mode
       let nextLocationLabel = opportunity.location_label
       let nextOpenState = opportunity.open_state
+      let nextSummary = opportunity.summary
       for (const update of group) {
         if (seenFields.has(update.field)) { skipped++; continue }
         seenFields.add(update.field)
@@ -688,6 +692,7 @@ export async function applyResearchFollowUpUpdates(
         if (update.field === 'openState') {
           if (opportunity.open_state !== 'unknown' || !['open', 'closed'].includes(String(update.value))) { skipped++; continue }
           nextOpenState = String(update.value)
+          nextSummary = nextSummary.replace(/^Applications expected to open \d{4}-\d{2}-\d{2} — this opportunity is not open yet\.\s*/i, '').trim() || nextSummary
           accepted.push({ update, sourceId: source.source_id, fieldPath: 'other' })
         }
       }
@@ -696,9 +701,9 @@ export async function applyResearchFollowUpUpdates(
       const updatedAt = nextTimestampAfter(opportunity.updated_at)
       const guard = `EXISTS (SELECT 1 FROM opportunities WHERE opportunity_id = ? AND updated_at = ? AND editorial_state = 'draft' AND record_mode = 'illustrative')`
       const staffGuard = `EXISTS (SELECT 1 FROM staff_access WHERE staff_principal_id = ? AND active = 1 AND role IN ('editor', 'administrator'))`
-      const statements: D1PreparedStatement[] = [db.prepare(`UPDATE opportunities SET location_mode = ?, location_label = ?, open_state = ?, updated_at = ?
+      const statements: D1PreparedStatement[] = [db.prepare(`UPDATE opportunities SET location_mode = ?, location_label = ?, open_state = ?, summary = ?, updated_at = ?
         WHERE opportunity_id = ? AND updated_at = ? AND editorial_state = 'draft' AND record_mode = 'illustrative' AND ${staffGuard}`)
-        .bind(nextLocationMode, nextLocationLabel, nextOpenState, updatedAt, opportunity.opportunity_id, opportunity.updated_at, input.editorId)]
+        .bind(nextLocationMode, nextLocationLabel, nextOpenState, nextSummary, updatedAt, opportunity.opportunity_id, opportunity.updated_at, input.editorId)]
       for (const item of accepted) {
         const evidenceId = `ev-${crypto.randomUUID().replaceAll('-', '')}`
         const unverifiedLabel = typeof item.update.value === 'object' ? item.update.value.label : String(item.update.value)
@@ -752,15 +757,17 @@ export async function mergePromptWorkflowLeadIntoExisting(
     const fieldPathByInput: Record<string, EvidenceRecord['fieldPath']> = {
       eventdate: 'eventDate', event_date: 'eventDate', deadline: 'deadline', applicationdeadline: 'deadline', application_deadline: 'deadline',
       funding: 'funding', fundingsupport: 'funding', travelsupport: 'funding',
-      location: 'location', applicationstatus: 'other', application_status: 'other', openstatus: 'other', open_status: 'other',
+      location: 'location', applicationstatus: 'other', application_status: 'other', openstate: 'other', openstatus: 'other', open_status: 'other',
     }
     const neededEvidenceFields = new Set<string>()
     const locationLabel = input.lead.locationLabel?.trim()
-    if (!current.eventDate.startsOn && ['unclear', 'not_announced'].includes(current.eventDate.state) && input.lead.eventDate) neededEvidenceFields.add('eventDate')
-    if (!current.deadline.startsOn && ['unclear', 'not_announced'].includes(current.deadline.state) && input.lead.deadline) neededEvidenceFields.add('deadline')
-    if (current.location.mode === 'unknown' && input.lead.locationMode && input.lead.locationMode !== 'unknown' && locationLabel && !['unknown', 'not found', 'not available'].includes(locationLabel.toLowerCase())) neededEvidenceFields.add('location')
-    if (current.openState === 'unknown' && ['open', 'closed'].includes(input.lead.openState ?? 'unknown')) neededEvidenceFields.add('openState')
-    if (current.funding.state !== 'confirmed' && input.lead.costSupport?.state === 'confirmed') neededEvidenceFields.add('costSupport')
+    if (input.lead.eventDate && input.lead.eventDate !== current.eventDate.startsOn && current.eventDate.state !== 'conflicting') neededEvidenceFields.add('eventDate')
+    if (input.lead.deadline && input.lead.deadline !== current.deadline.startsOn && current.deadline.state !== 'conflicting') neededEvidenceFields.add('deadline')
+    if (input.lead.locationMode && input.lead.locationMode !== 'unknown' && locationLabel && !['unknown', 'not found', 'not available'].includes(locationLabel.toLowerCase()) &&
+      (current.location.mode === 'unknown' || current.location.mode !== input.lead.locationMode || current.location.label !== locationLabel)) neededEvidenceFields.add('location')
+    if (['open', 'closed'].includes(input.lead.openState ?? 'unknown') && input.lead.openState !== current.openState) neededEvidenceFields.add('openState')
+    if (input.lead.costSupport?.state === 'confirmed' && current.funding.state !== 'conflicting' &&
+      (current.funding.state !== 'confirmed' || current.funding.summary !== input.lead.costSupport.summary)) neededEvidenceFields.add('costSupport')
 
     const availableSources = loaded.bundle.sources
     const allowedHostRows = availableSources.length
@@ -798,7 +805,7 @@ export async function mergePromptWorkflowLeadIntoExisting(
       const evidence: EvidenceRecord = {
         id: `ev-${crypto.randomUUID().replaceAll('-', '')}`, opportunityId: input.opportunityId, sourceId: linkedSource.id,
         fieldPath, authorityRole: entry.authorityRole ?? sourceAuthorityRole, pageUrl: entry.url,
-        excerpt: entry.quote.trim(), observedAt: nowSeconds(), extractionMethod: 'ai', confidence: 0.7,
+        excerpt: entry.quote.trim(), observedAt: nowSeconds(), extractionMethod: 'ai', confidence: 0.9,
         reviewState: loaded.row.editorial_state === 'published' ? 'accepted' : 'unreviewed',
       }
       evidenceByField.set(targetField, evidence)
@@ -811,41 +818,47 @@ export async function mergePromptWorkflowLeadIntoExisting(
     let location = current.location
     let funding = current.funding
     let openState = current.openState
+    let nextSummary = current.summary
     const eventEvidence = evidenceByField.get('eventDate')
     if (eventEvidence && input.lead.eventDate) {
-      eventDate = { ...eventDate, state: 'estimated', displayLabel: `AI found ${input.lead.eventDate}`, startsOn: input.lead.eventDate, endsOn: null, evidenceIds: [...new Set([...eventDate.evidenceIds, eventEvidence.id])], competingClaims: [] }
-      updatedFields.push('event date')
+      eventDate = { ...eventDate, state: 'confirmed', displayLabel: input.lead.eventDate, startsOn: input.lead.eventDate, endsOn: null, evidenceIds: [...new Set([...eventDate.evidenceIds, eventEvidence.id])], competingClaims: [] }
+      updatedFields.push(current.eventDate.startsOn ? 'event date updated' : 'event date')
     }
     const deadlineEvidence = evidenceByField.get('deadline')
     if (deadlineEvidence && input.lead.deadline) {
-      deadline = { ...deadline, state: 'estimated', displayLabel: `AI found ${input.lead.deadline}`, startsOn: input.lead.deadline, endsOn: null, evidenceIds: [...new Set([...deadline.evidenceIds, deadlineEvidence.id])], competingClaims: [] }
-      updatedFields.push('deadline')
+      deadline = { ...deadline, state: 'confirmed', displayLabel: input.lead.deadline, startsOn: input.lead.deadline, endsOn: null, evidenceIds: [...new Set([...deadline.evidenceIds, deadlineEvidence.id])], competingClaims: [] }
+      updatedFields.push(current.deadline.startsOn ? 'deadline updated' : 'deadline')
     }
     const locationEvidence = evidenceByField.get('location')
-    if (locationEvidence && location.mode === 'unknown' && input.lead.locationMode && input.lead.locationMode !== 'unknown' && locationLabel && !['unknown', 'not found', 'not available'].includes(locationLabel.toLowerCase())) {
+    if (locationEvidence && input.lead.locationMode && input.lead.locationMode !== 'unknown' && locationLabel && !['unknown', 'not found', 'not available'].includes(locationLabel.toLowerCase()) &&
+      (location.mode !== input.lead.locationMode || location.label !== locationLabel)) {
       location = { mode: input.lead.locationMode, label: locationLabel.slice(0, 160) }
-      updatedFields.push('location')
+      updatedFields.push(current.location.mode === 'unknown' ? 'location' : 'location updated')
     }
     const statusEvidence = evidenceByField.get('openState')
-    if (statusEvidence && openState === 'unknown' && ['open', 'closed'].includes(input.lead.openState ?? 'unknown')) {
+    if (statusEvidence && ['open', 'closed'].includes(input.lead.openState ?? 'unknown') && input.lead.openState !== openState) {
       openState = input.lead.openState!
-      updatedFields.push('application status')
+      nextSummary = nextSummary.replace(/^Applications expected to open \d{4}-\d{2}-\d{2} — this opportunity is not open yet\.\s*/i, '').trim() || nextSummary
+      updatedFields.push(current.openState === 'unknown' ? 'application status' : 'application status updated')
     }
     const fundingEvidence = evidenceByField.get('costSupport')
-    if (fundingEvidence && input.lead.costSupport?.state === 'confirmed' && funding.state !== 'confirmed') {
+    if (fundingEvidence && input.lead.costSupport?.state === 'confirmed' && funding.state !== 'conflicting' &&
+      (funding.state !== 'confirmed' || funding.summary !== input.lead.costSupport.summary)) {
       funding = {
         ...funding, state: 'confirmed',
         displayLabel: input.lead.costSupport.coverage === 'full' ? 'Cost supported' : input.lead.costSupport.coverage === 'partial' ? 'Cost partially supported' : 'Participant cost support confirmed',
         summary: input.lead.costSupport.summary.slice(0, 1_000),
         evidenceIds: [...new Set([...funding.evidenceIds, fundingEvidence.id])], competingClaims: [],
       }
-      updatedFields.push('participant cost support')
+      updatedFields.push(current.funding.state === 'confirmed' ? 'participant cost support updated' : 'participant cost support')
     }
     if (!updatedFields.length) return { ok: true, updatedFields }
 
     const updatedAt = nextTimestampAfter(loaded.row.updated_at)
     const finalizedEvidence = evidenceToInsert.map(item => ({ ...item, observedAt: updatedAt }))
-    const record: OpportunityRecord = { ...current, eventDate, deadline, location, funding, openState, updatedAt, evidenceIds: [...new Set([...current.evidenceIds, ...finalizedEvidence.map(item => item.id)])] }
+    const record: OpportunityRecord = { ...current, eventDate, deadline, location, funding, openState, summary: nextSummary, updatedAt,
+      checkedAt: loaded.row.editorial_state === 'published' ? updatedAt : current.checkedAt,
+      evidenceIds: [...new Set([...current.evidenceIds, ...finalizedEvidence.map(item => item.id)])] }
     const allEvidence = [...loaded.bundle.evidence, ...finalizedEvidence]
     try { validateCatalogueBundle({ ...loaded.bundle, evidence: allEvidence, opportunities: [record] }) }
     catch { return { ok: false, reason: 'invalid_record' } }
@@ -856,9 +869,10 @@ export async function mergePromptWorkflowLeadIntoExisting(
     ].filter((item): item is { kind: 'event_date' | 'deadline'; claim: OpportunityRecord['eventDate'] | OpportunityRecord['deadline'] } => item !== null)
     const guardState = loaded.row.editorial_state
     const guardMode = loaded.row.record_mode
-    const statements: D1PreparedStatement[] = [db.prepare(`UPDATE opportunities SET location_mode = ?, location_label = ?, open_state = ?, updated_at = ?
+    const statements: D1PreparedStatement[] = [db.prepare(`UPDATE opportunities SET location_mode = ?, location_label = ?, open_state = ?, summary = ?, updated_at = ?, checked_at = CASE WHEN editorial_state = 'published' THEN ? ELSE checked_at END
       WHERE opportunity_id = ? AND updated_at = ? AND editorial_state = ? AND record_mode = ?`)
-      .bind(location.mode, location.label, openState, updatedAt, input.opportunityId, loaded.row.updated_at, guardState, guardMode)]
+      .bind(location.mode, location.label, openState, nextSummary, updatedAt, updatedAt, input.opportunityId, loaded.row.updated_at, guardState, guardMode)]
+    const claimEvidenceStatements: D1PreparedStatement[] = []
     const requiredChanges = [0]
     for (const item of dateClaims) {
       requiredChanges.push(statements.length)
@@ -866,7 +880,7 @@ export async function mergePromptWorkflowLeadIntoExisting(
         WHERE opportunity_id = ? AND claim_kind = ? AND EXISTS (SELECT 1 FROM opportunities WHERE opportunity_id = ? AND updated_at = ? AND editorial_state = ? AND record_mode = ?)`)
         .bind(item.claim.state, item.claim.displayLabel, item.claim.startsOn, input.opportunityId, item.kind, input.opportunityId, updatedAt, guardState, guardMode))
       const evidenceId = item.kind === 'event_date' ? eventEvidence!.id : deadlineEvidence!.id
-      statements.push(db.prepare(`INSERT OR IGNORE INTO claim_evidence (claim_id, opportunity_id, evidence_id)
+      claimEvidenceStatements.push(db.prepare(`INSERT OR IGNORE INTO claim_evidence (claim_id, opportunity_id, evidence_id)
         SELECT ?, ?, ? WHERE EXISTS (SELECT 1 FROM opportunities WHERE opportunity_id = ? AND updated_at = ? AND editorial_state = ? AND record_mode = ?)`)
         .bind(`claim-${input.opportunityId}-${item.kind}`, input.opportunityId, evidenceId, input.opportunityId, updatedAt, guardState, guardMode))
     }
@@ -877,7 +891,7 @@ export async function mergePromptWorkflowLeadIntoExisting(
           SELECT 1 FROM opportunities WHERE opportunity_id = ? AND updated_at = ? AND editorial_state = ? AND record_mode = ?
         )`)
         .bind(funding.displayLabel, funding.summary, input.opportunityId, input.opportunityId, updatedAt, guardState, guardMode))
-      statements.push(db.prepare(`INSERT OR IGNORE INTO claim_evidence (claim_id, opportunity_id, evidence_id)
+      claimEvidenceStatements.push(db.prepare(`INSERT OR IGNORE INTO claim_evidence (claim_id, opportunity_id, evidence_id)
         SELECT ?, ?, ? WHERE EXISTS (SELECT 1 FROM opportunities WHERE opportunity_id = ? AND updated_at = ? AND editorial_state = ? AND record_mode = ?)`)
         .bind(`claim-${input.opportunityId}-funding`, input.opportunityId, fundingEvidence.id, input.opportunityId, updatedAt, guardState, guardMode))
     }
@@ -891,6 +905,10 @@ export async function mergePromptWorkflowLeadIntoExisting(
         .bind(evidence.id, evidence.opportunityId, evidence.sourceId, evidence.fieldPath, evidence.authorityRole, evidence.pageUrl, evidence.excerpt,
           updatedAt, evidence.confidence, evidence.reviewState, input.opportunityId, updatedAt, guardState, guardMode, evidence.sourceId, input.opportunityId))
     }
+    for (const statement of claimEvidenceStatements) {
+      requiredChanges.push(statements.length)
+      statements.push(statement)
+    }
     statements.push(db.prepare(`INSERT INTO administrative_audit (event_id, actor_staff_principal_id, action, target_type, target_id, details_json, occurred_at)
       SELECT ?, NULL, 'prompt_workflow_duplicate_enriched', 'opportunity', ?, json_object('run_id', ?, 'fields', ?), ?
       WHERE EXISTS (SELECT 1 FROM opportunities WHERE opportunity_id = ? AND updated_at = ?)`)
@@ -899,6 +917,150 @@ export async function mergePromptWorkflowLeadIntoExisting(
     if (results[0]?.meta.changes !== 1) return { ok: false, reason: 'stale_draft' }
     if (requiredChanges.slice(1).some(index => results[index]?.meta.changes !== 1) || results.at(-1)?.meta.changes !== 1) return { ok: false, reason: 'database_error' }
     return { ok: true, updatedFields }
+  } catch { return { ok: false, reason: 'database_error' } }
+}
+
+/** Merges only a confirmed, deterministically matched duplicate with compatible facts. */
+export async function mergeConfirmedScheduledDuplicate(
+  env: OpportunityDraftEnv,
+  input: { primaryOpportunityId: string; duplicateOpportunityId: string; runId: string },
+): Promise<{ ok: true; primaryOpportunityId: string } | { ok: false; reason: 'database_unavailable' | 'not_found' | 'not_duplicate' | 'incompatible_records' | 'stale_draft' | 'database_error' }> {
+  if (!env.CATALOGUE_DB) return { ok: false, reason: 'database_unavailable' }
+  if (input.primaryOpportunityId === input.duplicateOpportunityId) return { ok: false, reason: 'not_duplicate' }
+  const db = env.CATALOGUE_DB
+  try {
+    const [primary, duplicate] = await Promise.all([
+      loadDraftBundle(db, input.primaryOpportunityId), loadDraftBundle(db, input.duplicateOpportunityId),
+    ])
+    if (!primary || !duplicate) return { ok: false, reason: 'not_found' }
+    const current = primary.bundle.opportunities[0]
+    const extra = duplicate.bundle.opportunities[0]
+    if (!['draft', 'published'].includes(current.editorialState) || current.editorialState !== extra.editorialState ||
+      current.recordMode !== extra.recordMode || primary.row.keep_private === 1 || duplicate.row.keep_private === 1) return { ok: false, reason: 'incompatible_records' }
+    const identity = (record: OpportunityRecord, evidence: EvidenceRecord[]) => ({
+      title: record.title, organizer: record.organizer, opportunityType: record.type,
+      deadline: record.deadline.startsOn, eventDate: record.eventDate.startsOn,
+      sourceUrl: evidence[0]?.pageUrl ?? '',
+    })
+    if (!likelySameOpportunity(identity(current, primary.bundle.evidence), identity(extra, duplicate.bundle.evidence))) return { ok: false, reason: 'not_duplicate' }
+    if (current.type !== extra.type) return { ok: false, reason: 'incompatible_records' }
+    const dueRechecks = await db.prepare(`SELECT 1 FROM opportunity_rechecks WHERE opportunity_id = ? AND status = 'waiting' LIMIT 1`)
+      .bind(input.duplicateOpportunityId).first()
+    if (dueRechecks) return { ok: false, reason: 'incompatible_records' }
+    if ([current.deadline, current.eventDate, current.eligibility, current.cost, current.funding,
+      extra.deadline, extra.eventDate, extra.eligibility, extra.cost, extra.funding].some(claim => claim.state === 'conflicting')) return { ok: false, reason: 'incompatible_records' }
+
+    const now = nextTimestampAfter(primary.row.updated_at)
+    const remappedEvidence = new Map<string, string>()
+    const addedEvidence = duplicate.bundle.evidence.map(item => {
+      const id = `ev-${crypto.randomUUID().replaceAll('-', '')}`
+      remappedEvidence.set(item.id, id)
+      return { ...item, id, opportunityId: input.primaryOpportunityId, reviewState: current.recordMode === 'verified' ? 'accepted' as const : item.reviewState, observedAt: now }
+    })
+    const remapIds = (ids: string[]) => ids.map(id => remappedEvidence.get(id) ?? id)
+    const mergeDate = (left: OpportunityRecord['deadline'], right: OpportunityRecord['deadline']) => {
+      const leftHasValue = Boolean(left.startsOn || left.endsOn || left.state === 'rolling')
+      const rightHasValue = Boolean(right.startsOn || right.endsOn || right.state === 'rolling')
+      if (leftHasValue && rightHasValue && (left.startsOn !== right.startsOn || left.endsOn !== right.endsOn || (left.state === 'rolling') !== (right.state === 'rolling'))) return null
+      if (!leftHasValue && rightHasValue) return { ...right, evidenceIds: [...new Set([...left.evidenceIds, ...remapIds(right.evidenceIds)])], competingClaims: [] }
+      return { ...left, evidenceIds: [...new Set([...left.evidenceIds, ...remapIds(right.evidenceIds)])], competingClaims: [] }
+    }
+    const mergeClaim = <T extends { state: string; displayLabel: string; evidenceIds: string[]; summary?: string; competingClaims?: unknown[] }>(
+      left: T, right: T, emptyStates: string[],
+    ): T | null => {
+      const leftHasValue = !emptyStates.includes(left.state)
+      const rightHasValue = !emptyStates.includes(right.state)
+      if (leftHasValue && rightHasValue && (left.state !== right.state || left.displayLabel !== right.displayLabel)) return null
+      if (leftHasValue && rightHasValue && left.summary && right.summary && left.summary.trim() !== right.summary.trim()) return null
+      const chosen = !leftHasValue && rightHasValue ? right : left
+      return { ...chosen, evidenceIds: [...new Set([...left.evidenceIds, ...remapIds(right.evidenceIds)])], competingClaims: [] } as T
+    }
+    const deadline = mergeDate(current.deadline, extra.deadline)
+    const eventDate = mergeDate(current.eventDate, extra.eventDate)
+    const eligibility = mergeClaim(current.eligibility, extra.eligibility, ['not_stated', 'unclear'])
+    const cost = mergeClaim(current.cost, extra.cost, ['not_found', 'unclear'])
+    const funding = mergeClaim(current.funding, extra.funding, ['not_found', 'unclear'])
+    if (!deadline || !eventDate || !eligibility || !cost || !funding) return { ok: false, reason: 'incompatible_records' }
+    if (current.openState !== 'unknown' && extra.openState !== 'unknown' && current.openState !== extra.openState) return { ok: false, reason: 'incompatible_records' }
+    if (current.location.mode !== 'unknown' && extra.location.mode !== 'unknown' &&
+      (current.location.mode !== extra.location.mode || current.location.label !== extra.location.label)) return { ok: false, reason: 'incompatible_records' }
+    const location = current.location.mode === 'unknown' && extra.location.mode !== 'unknown' ? extra.location : current.location
+    const sources = [...primary.bundle.sources]
+    for (const source of duplicate.bundle.sources) if (!sources.some(item => item.id === source.id)) sources.push(source)
+    const evidence = [...primary.bundle.evidence, ...addedEvidence]
+    const mergedRecord: OpportunityRecord = {
+      ...current,
+      title: extra.title.length > current.title.length ? extra.title : current.title,
+      organizer: extra.organizer.length > current.organizer.length ? extra.organizer : current.organizer,
+      summary: [...new Set([current.summary, extra.summary])].sort((a, b) => b.length - a.length).join(' ').slice(0, 1_200),
+      location,
+      openState: current.openState === 'unknown' ? extra.openState : current.openState,
+      deadline, eventDate, eligibility, cost, funding,
+      fields: [...new Set([...current.fields, ...extra.fields])],
+      topics: [...new Set([...current.topics, ...extra.topics])].slice(0, 36),
+      formats: [...new Set([...current.formats, ...extra.formats])].slice(0, 12),
+      sourceIds: [...new Set([...current.sourceIds, ...extra.sourceIds])],
+      evidenceIds: [...new Set([...current.evidenceIds, ...addedEvidence.map(item => item.id)])],
+      updatedAt: now,
+      checkedAt: current.recordMode === 'verified' ? now : current.checkedAt,
+    }
+    try { validateCatalogueBundle({ sources, evidence, opportunities: [mergedRecord] }) }
+    catch { return { ok: false, reason: 'incompatible_records' } }
+
+    const claimRows = [
+      ['event_date', eventDate], ['deadline', deadline], ['eligibility', eligibility], ['fee', cost], ['funding', funding],
+    ] as const
+    const statements: D1PreparedStatement[] = [db.prepare(`UPDATE opportunities SET title = ?, organizer = ?, summary = ?, location_mode = ?, location_label = ?, open_state = ?, updated_at = ?, checked_at = ?
+      WHERE opportunity_id = ? AND updated_at = ? AND editorial_state = ? AND record_mode = ? AND keep_private = 0`)
+      .bind(mergedRecord.title, mergedRecord.organizer, mergedRecord.summary, mergedRecord.location.mode, mergedRecord.location.label,
+        mergedRecord.openState, now, mergedRecord.checkedAt, input.primaryOpportunityId, primary.row.updated_at, current.editorialState, current.recordMode)]
+    for (const sourceId of extra.sourceIds) statements.push(db.prepare(`INSERT OR IGNORE INTO source_opportunities (source_id, opportunity_id)
+      SELECT ?, ? WHERE EXISTS (SELECT 1 FROM opportunities WHERE opportunity_id = ? AND updated_at = ?)`)
+      .bind(sourceId, input.primaryOpportunityId, input.primaryOpportunityId, now))
+    for (const item of addedEvidence) statements.push(db.prepare(`INSERT INTO evidence_observations (
+      evidence_id, opportunity_id, source_id, field_path, authority_role, page_url, excerpt, observed_at, extraction_method, confidence, review_state
+    ) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (
+      SELECT 1 FROM opportunities WHERE opportunity_id = ? AND updated_at = ?
+    ) AND EXISTS (SELECT 1 FROM source_opportunities WHERE source_id = ? AND opportunity_id = ?)`)
+      .bind(item.id, input.primaryOpportunityId, item.sourceId, item.fieldPath, item.authorityRole, item.pageUrl, item.excerpt,
+        now, item.extractionMethod, item.confidence, item.reviewState, input.primaryOpportunityId, now, item.sourceId, input.primaryOpportunityId))
+    for (const [kind, claim] of claimRows) {
+      statements.push(db.prepare(`UPDATE opportunity_claims SET state = ?, display_label = ?, starts_on = ?, ends_on = ?, amount = ?, currency = ?, summary = ?
+        WHERE opportunity_id = ? AND claim_kind = ? AND EXISTS (SELECT 1 FROM opportunities WHERE opportunity_id = ? AND updated_at = ?)`)
+        .bind(claim.state, claim.displayLabel, 'startsOn' in claim ? claim.startsOn : null, 'endsOn' in claim ? claim.endsOn : null,
+          'amount' in claim ? claim.amount : null, 'currency' in claim ? claim.currency : null, 'summary' in claim ? claim.summary : null,
+          input.primaryOpportunityId, kind, input.primaryOpportunityId, now))
+      for (const evidenceId of claim.evidenceIds) statements.push(db.prepare(`INSERT OR IGNORE INTO claim_evidence (claim_id, opportunity_id, evidence_id)
+        SELECT ?, ?, ? WHERE EXISTS (SELECT 1 FROM opportunities WHERE opportunity_id = ? AND updated_at = ?)`)
+        .bind(`claim-${input.primaryOpportunityId}-${kind}`, input.primaryOpportunityId, evidenceId, input.primaryOpportunityId, now))
+    }
+    for (const fieldId of mergedRecord.fields) {
+      const field = fields.find(item => item.id === fieldId)
+      if (field) statements.push(db.prepare(`INSERT INTO specialties (specialty_id, label, active) VALUES (?, ?, 1)
+        ON CONFLICT(specialty_id) DO UPDATE SET label = excluded.label, active = excluded.active`).bind(field.id, field.label))
+      statements.push(db.prepare(`INSERT OR IGNORE INTO opportunity_specialties (opportunity_id, specialty_id)
+        SELECT ?, ? WHERE EXISTS (SELECT 1 FROM opportunities WHERE opportunity_id = ? AND updated_at = ?)`)
+        .bind(input.primaryOpportunityId, fieldId, input.primaryOpportunityId, now))
+    }
+    for (const format of mergedRecord.formats) statements.push(db.prepare(`INSERT OR IGNORE INTO opportunity_formats (opportunity_id, format_id)
+      SELECT ?, ? WHERE EXISTS (SELECT 1 FROM opportunities WHERE opportunity_id = ? AND updated_at = ?)`)
+      .bind(input.primaryOpportunityId, format, input.primaryOpportunityId, now))
+    for (const topic of mergedRecord.topics) statements.push(db.prepare(`INSERT OR IGNORE INTO opportunity_topics (opportunity_id, topic)
+      SELECT ?, ? WHERE EXISTS (SELECT 1 FROM opportunities WHERE opportunity_id = ? AND updated_at = ?)`)
+      .bind(input.primaryOpportunityId, topic, input.primaryOpportunityId, now))
+    statements.push(db.prepare(`UPDATE opportunities SET editorial_state = 'archived', record_mode = 'illustrative', keep_private = 1, updated_at = ?
+      WHERE opportunity_id = ? AND updated_at = ? AND editorial_state = ? AND record_mode = ? AND keep_private = 0`)
+      .bind(now, input.duplicateOpportunityId, duplicate.row.updated_at, extra.editorialState, extra.recordMode))
+    statements.push(db.prepare(`INSERT INTO administrative_audit (event_id, actor_staff_principal_id, action, target_type, target_id, details_json, occurred_at)
+      SELECT ?, NULL, 'scheduled_duplicate_merged', 'opportunity', ?, json_object('duplicate_opportunity_id', ?, 'run_id', ?), ?
+      WHERE EXISTS (SELECT 1 FROM opportunities WHERE opportunity_id = ? AND updated_at = ? AND editorial_state = ?)`)
+      .bind(crypto.randomUUID(), input.primaryOpportunityId, input.duplicateOpportunityId, input.runId, now,
+        input.primaryOpportunityId, now, current.editorialState))
+    const results = await db.batch(statements)
+    if (results[0]?.meta.changes !== 1) return { ok: false, reason: 'stale_draft' }
+    const duplicateArchiveIndex = statements.length - 2
+    if (results[duplicateArchiveIndex]?.meta.changes !== 1 || results.at(-1)?.meta.changes !== 1) return { ok: false, reason: 'database_error' }
+    return { ok: true, primaryOpportunityId: input.primaryOpportunityId }
   } catch { return { ok: false, reason: 'database_error' } }
 }
 
@@ -942,6 +1104,7 @@ export async function getEditorialDraft(env: OpportunityDraftEnv, opportunityId:
       opportunityId, updatedAt: loaded.row.updated_at, createdAt: loaded.row.created_at,
       candidateItemUrl: safeCandidateItemUrl(candidate?.item_url ?? null),
       editorialState: record.editorialState as 'draft' | 'in_review' | 'published', sourceIds: record.sourceIds,
+      keepPrivate: loaded.row.keep_private === 1,
       sources: loaded.bundle.sources.map(source => ({
         ...source,
         allowedHosts: [...(allowedHostsBySource.get(source.id) ?? new Set<string>())],
@@ -965,6 +1128,7 @@ export async function saveEditorialDraft(
     const isPublishedEdit = loaded.row.editorial_state === 'published' && parsed.data.editorialState === 'published'
     if ((loaded.row.editorial_state === 'published') !== (parsed.data.editorialState === 'published')) return { ok: false, reason: 'invalid_record', details: [{ path: 'editorialState', message: 'The saved card state changed. Reload the card before publishing.' }] }
     const recordMode: OpportunityRecord['recordMode'] = isPublishedEdit ? 'verified' : 'illustrative'
+    const keepPrivate = parsed.data.keepPrivate ?? loaded.row.keep_private === 1
     const sourceIds = loaded.bundle.opportunities[0].sourceIds
     if (parsed.data.evidence.some(item => !sourceIds.includes(item.sourceId))) return { ok: false, reason: 'invalid_record', details: [{ path: 'evidence.sourceId', message: 'Every evidence item must belong to a source attached to this card.' }] }
     if (isPublishedEdit && !evidencePagesAreSafe(parsed.data.evidence)) return { ok: false, reason: 'invalid_record', details: [{ path: 'evidence.pageUrl', message: 'Evidence links must use a secure HTTPS page without embedded credentials or a nonstandard port.' }] }
@@ -979,7 +1143,7 @@ export async function saveEditorialDraft(
         extractionMethod: unchanged ? previous.extractionMethod : 'editor', reviewState: unchanged ? previous.reviewState : 'unreviewed',
       }
     })
-    const { expectedUpdatedAt: _expectedUpdatedAt, editorialState: _editorialState, evidence: _evidence, ...recordFields } = parsed.data
+    const { expectedUpdatedAt: _expectedUpdatedAt, editorialState: _editorialState, evidence: _evidence, keepPrivate: _keepPrivate, ...recordFields } = parsed.data
     const record: OpportunityRecord = {
       id: input.opportunityId, ...recordFields, editorialState: parsed.data.editorialState,
       sourceIds, evidenceIds: evidence.map(item => item.id), recordMode,
@@ -1003,9 +1167,9 @@ export async function saveEditorialDraft(
     const actorGuard = `EXISTS (SELECT 1 FROM staff_access WHERE staff_principal_id = ? AND active = 1 AND role IN ('editor', 'administrator'))`
     const specialtyRows = fields.map(field => [field.id, field.label, 1])
     const statements: D1PreparedStatement[] = [
-      db.prepare(`UPDATE opportunities SET title = ?, organizer = ?, opportunity_type = ?, summary = ?, location_mode = ?, location_label = ?, open_state = ?, editorial_state = ?, record_mode = ?, featured = ?, updated_at = ?, checked_at = CASE WHEN ? = 'published' THEN checked_at ELSE NULL END, published_at = CASE WHEN ? = 'published' THEN published_at ELSE NULL END
+      db.prepare(`UPDATE opportunities SET title = ?, organizer = ?, opportunity_type = ?, summary = ?, location_mode = ?, location_label = ?, open_state = ?, editorial_state = ?, record_mode = ?, featured = ?, keep_private = ?, updated_at = ?, checked_at = CASE WHEN ? = 'published' THEN checked_at ELSE NULL END, published_at = CASE WHEN ? = 'published' THEN published_at ELSE NULL END
         WHERE opportunity_id = ? AND updated_at = ? AND ((editorial_state IN ('draft', 'in_review') AND record_mode = 'illustrative') OR (editorial_state = 'published' AND record_mode = 'verified' AND ? = 'published')) AND ${actorGuard}`)
-        .bind(record.title, record.organizer, record.type, record.summary, record.location.mode, record.location.label, record.openState, parsed.data.editorialState, recordMode, Number(record.featured), updatedAt, parsed.data.editorialState, parsed.data.editorialState, input.opportunityId, parsed.data.expectedUpdatedAt, parsed.data.editorialState, input.editorId),
+        .bind(record.title, record.organizer, record.type, record.summary, record.location.mode, record.location.label, record.openState, parsed.data.editorialState, recordMode, Number(record.featured), Number(keepPrivate), updatedAt, parsed.data.editorialState, parsed.data.editorialState, input.opportunityId, parsed.data.expectedUpdatedAt, parsed.data.editorialState, input.editorId),
        db.prepare(`DELETE FROM opportunity_claims WHERE opportunity_id = ? AND ${guard}`).bind(input.opportunityId, input.opportunityId, updatedAt),
        db.prepare(`DELETE FROM evidence_observations WHERE opportunity_id = ? AND ${guard}`).bind(input.opportunityId, input.opportunityId, updatedAt),
        db.prepare(`DELETE FROM opportunity_specialties WHERE opportunity_id = ? AND ${guard}`).bind(input.opportunityId, input.opportunityId, updatedAt),
@@ -1048,6 +1212,7 @@ export async function publishEditorialDraft(
     const loaded = await loadDraftBundle(db, input.opportunityId)
     if (!loaded || !['draft', 'in_review'].includes(loaded.row.editorial_state)) return { ok: false, reason: 'not_found' }
     if (loaded.row.updated_at !== input.expectedUpdatedAt) return { ok: false, reason: 'stale_draft' }
+    if (loaded.row.keep_private === 1) return { ok: false, reason: 'invalid_record', details: [{ path: 'keepPrivate', message: 'Turn off Keep private before publishing this card.' }] }
     if (loaded.bundle.sources.some(source => !['trusted', 'suggested', 'pending'].includes(source.trustState))) return { ok: false, reason: 'invalid_record', details: [{ path: 'source', message: 'A source attached to this card is paused or rejected. Replace it with an available source to publish.' }] }
     if (!evidencePagesAreSafe(loaded.bundle.evidence)) return { ok: false, reason: 'invalid_record', details: [{ path: 'evidence.pageUrl', message: 'Evidence links must use a secure HTTPS page without embedded credentials or a nonstandard port.' }] }
     const current = loaded.bundle.opportunities[0]
@@ -1078,6 +1243,97 @@ export async function publishEditorialDraft(
     if (results[0].meta.changes !== 1) return { ok: false, reason: 'stale_draft' }
     if (results[1].meta.changes !== acceptedEvidence.length || results[2].meta.changes !== 1) return { ok: false, reason: 'database_error' }
     return { ok: true, value: { opportunityId: input.opportunityId, publishedAt } }
+  } catch { return { ok: false, reason: 'database_error' } }
+}
+
+/** Weekly deterministic publication gate for complete, source-backed drafts. */
+export async function publishScheduledEligibleDrafts(
+  env: OpportunityDraftEnv,
+  input: { asOfDate: string; limit?: number },
+): Promise<{ ok: true; published: string[]; skipped: number; reasons: Record<string, number> } | { ok: false; reason: 'database_unavailable' | 'database_error' }> {
+  if (!env.CATALOGUE_DB) return { ok: false, reason: 'database_unavailable' }
+  const db = env.CATALOGUE_DB
+  const limit = Math.max(1, Math.min(100, Math.trunc(input.limit ?? 40)))
+  const published: string[] = []
+  let skipped = 0
+  const reasons: Record<string, number> = {}
+  const reason = (key: string) => { reasons[key] = (reasons[key] ?? 0) + 1; skipped++ }
+  try {
+    const drafts = await db.prepare(`SELECT opportunity_id FROM opportunities
+      WHERE editorial_state = 'draft' AND record_mode = 'illustrative' AND keep_private = 0
+      ORDER BY updated_at DESC, opportunity_id LIMIT ?`).bind(limit).all<{ opportunity_id: string }>()
+    const existingRows = await db.prepare(`SELECT o.opportunity_id, o.title, o.organizer, o.opportunity_type,
+        COALESCE((SELECT starts_on FROM opportunity_claims c WHERE c.opportunity_id = o.opportunity_id AND c.claim_kind = 'deadline'), '') AS deadline,
+        COALESCE((SELECT starts_on FROM opportunity_claims c WHERE c.opportunity_id = o.opportunity_id AND c.claim_kind = 'event_date'), '') AS event_date,
+        COALESCE((SELECT page_url FROM evidence_observations e WHERE e.opportunity_id = o.opportunity_id ORDER BY e.observed_at DESC LIMIT 1), '') AS source_url
+      FROM opportunities o WHERE o.editorial_state IN ('draft', 'in_review', 'published', 'archived')`).all<{
+        opportunity_id: string; title: string; organizer: string; opportunity_type: string; deadline: string; event_date: string; source_url: string
+      }>()
+    const identities = (existingRows.results ?? []).map(row => ({ row, identity: {
+      title: row.title, organizer: row.organizer, sourceUrl: row.source_url, opportunityType: row.opportunity_type,
+      deadline: row.deadline || null, eventDate: row.event_date || null,
+    } }))
+    for (const draft of drafts.results ?? []) {
+      const loaded = await loadDraftBundle(db, draft.opportunity_id)
+      if (!loaded || loaded.row.editorial_state !== 'draft' || loaded.row.record_mode !== 'illustrative') { reason('card_changed'); continue }
+      const current = loaded.bundle.opportunities[0]
+      if (loaded.row.keep_private === 1) { reason('keep_private'); continue }
+      const openingLater = current.summary.match(/Applications expected to open (\d{4}-\d{2}-\d{2}) — this opportunity is not open yet\./)
+      const openingDate = openingLater?.[1] ?? null
+      const availabilityEligible = current.openState === 'open' || Boolean(openingDate && openingDate > input.asOfDate)
+      if (!availabilityEligible) { reason('application_status_not_confirmed'); continue }
+      if (current.deadline.state === 'conflicting' || current.eventDate.state === 'conflicting' || current.eligibility.state === 'conflicting' || current.cost.state === 'conflicting' || current.funding.state === 'conflicting') { reason('conflicting_claims'); continue }
+      if (current.deadline.startsOn && current.deadline.startsOn < input.asOfDate) { reason('deadline_passed'); continue }
+      if (current.eventDate.endsOn && current.eventDate.endsOn < input.asOfDate) { reason('event_completed'); continue }
+      if (!current.fields.length || !current.formats.length || current.title.length < 4 || current.organizer.length < 2 || current.summary.length < 30) { reason('essential_details_missing'); continue }
+      if (!evidencePagesAreSafe(loaded.bundle.evidence)) { reason('unsafe_evidence_url'); continue }
+      const evidenceById = new Map(loaded.bundle.evidence.map(item => [item.id, item]))
+      const sourceById = new Map(loaded.bundle.sources.map(item => [item.id, item]))
+      const officialEvidence = loaded.bundle.evidence.filter(item => item.authorityRole === 'primary')
+      const supportedField = (path: EvidenceRecord['fieldPath']) => officialEvidence.some(item => item.fieldPath === path && item.excerpt.trim().length > 0)
+      const officialPageAttached = officialEvidence.some(item => {
+        const source = sourceById.get(item.sourceId)
+        if (!source?.homepageUrl) return false
+        try { return new URL(source.homepageUrl).hostname.toLowerCase().replace(/^www\./, '') === new URL(item.pageUrl).hostname.toLowerCase().replace(/^www\./, '') }
+        catch { return false }
+      })
+      const openEvidence = officialEvidence.some(item => item.fieldPath === 'other' && /\b(open|accepting|rolling|applications? open)\b/i.test(item.excerpt))
+      const futureOpeningEvidence = Boolean(openingDate && officialEvidence.some(item => item.fieldPath === 'other' && item.excerpt.includes(openingDate)))
+      if (!supportedField('title') || !supportedField('organizer') || !officialPageAttached || !(current.openState === 'open' ? openEvidence : futureOpeningEvidence)) {
+        reason('official_status_evidence_missing'); continue
+      }
+      const datesHaveEvidence = [current.deadline, current.eventDate].every(claim => !claim.startsOn || claim.evidenceIds.some(id => {
+        const evidence = evidenceById.get(id)
+        return Boolean(evidence && evidence.authorityRole === 'primary' && evidence.excerpt.trim())
+      }))
+      if (!datesHaveEvidence) { reason('date_evidence_missing'); continue }
+      const sourceUrl = loaded.bundle.evidence.find(item => item.authorityRole === 'primary')?.pageUrl ?? ''
+      const duplicate = identities.some(({ row, identity }) => row.opportunity_id !== draft.opportunity_id && likelySameOpportunity(identity, {
+        title: current.title, organizer: current.organizer, sourceUrl, opportunityType: current.type,
+        deadline: current.deadline.startsOn, eventDate: current.eventDate.startsOn,
+      }))
+      if (duplicate) { reason('possible_duplicate'); continue }
+      const publishedAt = nextTimestampAfter(loaded.row.updated_at)
+      const record: OpportunityRecord = { ...current, editorialState: 'published', recordMode: 'verified', checkedAt: publishedAt, updatedAt: publishedAt }
+      const acceptedEvidence = loaded.bundle.evidence.map(item => ({ ...item, reviewState: 'accepted' as const, observedAt: publishedAt }))
+      try { validateCatalogueBundle({ sources: loaded.bundle.sources, evidence: acceptedEvidence, opportunities: [record] }) }
+      catch { reason('catalogue_validation_failed'); continue }
+      const results = await db.batch([
+        db.prepare(`UPDATE opportunities SET editorial_state = 'published', record_mode = 'verified', checked_at = ?, published_at = ?, updated_at = ?
+          WHERE opportunity_id = ? AND editorial_state = 'draft' AND record_mode = 'illustrative' AND keep_private = 0 AND updated_at = ?`)
+          .bind(publishedAt, publishedAt, publishedAt, draft.opportunity_id, loaded.row.updated_at),
+        db.prepare(`UPDATE evidence_observations SET review_state = 'accepted', observed_at = ? WHERE opportunity_id = ?
+          AND EXISTS (SELECT 1 FROM opportunities WHERE opportunity_id = ? AND editorial_state = 'published' AND updated_at = ?)`)
+          .bind(publishedAt, draft.opportunity_id, draft.opportunity_id, publishedAt),
+        db.prepare(`INSERT INTO administrative_audit (event_id, actor_staff_principal_id, action, target_type, target_id, details_json, occurred_at)
+          SELECT ?, NULL, 'scheduled_opportunity_published', 'opportunity', ?, json_object('as_of_date', ?, 'source_authority', 'official'), ?
+          WHERE EXISTS (SELECT 1 FROM opportunities WHERE opportunity_id = ? AND editorial_state = 'published' AND updated_at = ?)`)
+          .bind(crypto.randomUUID(), draft.opportunity_id, input.asOfDate, publishedAt, draft.opportunity_id, publishedAt),
+      ])
+      if (results[0]?.meta.changes !== 1 || results[1]?.meta.changes !== acceptedEvidence.length || results[2]?.meta.changes !== 1) return { ok: false, reason: 'database_error' }
+      published.push(draft.opportunity_id)
+    }
+    return { ok: true, published, skipped, reasons }
   } catch { return { ok: false, reason: 'database_error' } }
 }
 

@@ -118,7 +118,7 @@ async function main() {
       { title: 'RCH 2027 Joint Transnational Call', organizer: 'Heritage Research Hub', sourceUrl: 'https://heritage.example.test/call/rch', opportunityType: 'grant', deadline: '2027-01-11' },
       { title: 'RCH 2027 Joint Transnational Call', organizer: 'Heritage Research Hub', sourceUrl: 'https://heritage.example.test/call/rch', opportunityType: 'grant', deadline: '2027-02-11' },
     )
-    assert.equal(differentDeadline, false, 'conflicting deadlines prevent merging')
+    assert.equal(differentDeadline, true, 'a changed deadline for the same opportunity round is verified as an update, not treated as a separate card')
     assert.equal(likelySameOpportunity(
       { title: 'RCH 2027 Joint Transnational Call', organizer: 'Heritage Research Hub', sourceUrl: 'https://heritage.example.test/call/rch', opportunityType: 'grant', deadline: '2027-01-11' },
       { title: 'RCH 2027 Joint Transnational Call', organizer: 'Heritage Research Hub', sourceUrl: 'https://heritage.example.test/call/rch', opportunityType: 'other', deadline: '2027-01-11' },
@@ -350,10 +350,22 @@ async function main() {
 
     const saved = await expectStatus(await handleEditorialCandidatesRequest(
       makeRequest(`/api/editorial/drafts/${opportunityId}`, {
-        method: 'PUT', body: { expectedUpdatedAt: detail.updatedAt, editorialState: 'in_review', ...data },
+        method: 'PUT', body: { expectedUpdatedAt: detail.updatedAt, editorialState: 'in_review', keepPrivate: true, ...data },
       }), env, editorAccess,
     ), 200, 'save draft for review')
     assert.equal(saved.editorialState, 'in_review')
+
+    await expectStatus(await handleEditorialCandidatesRequest(
+      makeRequest(`/api/editorial/drafts/${opportunityId}/publish`, {
+        method: 'POST', body: { expectedUpdatedAt: saved.updatedAt },
+      }), env, editorAccess,
+    ), 422, 'keep-private draft cannot publish')
+
+    const released = await expectStatus(await handleEditorialCandidatesRequest(
+      makeRequest(`/api/editorial/drafts/${opportunityId}`, {
+        method: 'PUT', body: { expectedUpdatedAt: saved.updatedAt, editorialState: 'in_review', keepPrivate: false, ...data },
+      }), env, editorAccess,
+    ), 200, 'release private draft')
 
     await expectStatus(await handleEditorialCandidatesRequest(
       makeRequest(`/api/editorial/drafts/${opportunityId}/publish`, {
@@ -363,7 +375,7 @@ async function main() {
 
     await expectStatus(await handleEditorialCandidatesRequest(
       makeRequest(`/api/editorial/drafts/${opportunityId}/publish`, {
-        method: 'POST', body: { expectedUpdatedAt: saved.updatedAt },
+        method: 'POST', body: { expectedUpdatedAt: released.updatedAt },
       }), env, editorAccess,
     ), 200, 'publish reviewed draft')
     const publicAfterPublication = await expectStatus(

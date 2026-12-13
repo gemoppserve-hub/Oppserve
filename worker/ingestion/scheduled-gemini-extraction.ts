@@ -8,7 +8,7 @@ export interface ScheduledGeminiExtractionEnv extends GeminiUrlBatchEnv { GEMINI
 
 export type ScheduledGeminiExtractionResult =
   | { state: 'disabled' | 'unavailable' | 'idle' }
-  | { state: 'completed'; candidates: number; autoPublished?: number; staffReview?: number; suppressed?: number }
+  | { state: 'completed'; candidates: number; draftCreated?: number; autoPublished?: number; staffReview?: number; suppressed?: number }
   | { state: 'deferred'; candidates: number; reason: string }
   | { state: 'retry_scheduled' | 'failed'; candidates: number; reason: string }
 
@@ -75,7 +75,7 @@ export async function runScheduledGeminiExtraction(
       const triage = await triageGeminiResults(env, pendingResults, now)
       if (triage.state === 'completed') return {
         state: 'completed', candidates: pendingResults.length,
-        autoPublished: triage.autoPublished, staffReview: triage.staffReview, suppressed: triage.suppressed,
+        draftCreated: triage.draftCreated, autoPublished: triage.autoPublished, staffReview: triage.staffReview, suppressed: triage.suppressed,
       }
       return { state: 'deferred', candidates: pendingResults.length, reason: `triage_${triage.reason}` }
     }
@@ -205,7 +205,7 @@ export async function runScheduledGeminiExtraction(
       if (triage.state === 'completed') {
         return {
           state: 'completed', candidates: result.results.length,
-          autoPublished: triage.autoPublished, staffReview: triage.staffReview, suppressed: triage.suppressed,
+          draftCreated: triage.draftCreated, autoPublished: triage.autoPublished, staffReview: triage.staffReview, suppressed: triage.suppressed,
         }
       }
       return { state: 'deferred', candidates: result.results.length, reason: `triage_${triage.reason}` }

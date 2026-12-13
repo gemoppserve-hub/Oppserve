@@ -22,6 +22,7 @@ import { runScheduledTelegramDigests, type TelegramDeliveryEnv } from './notific
 import { handleInterestRequest } from './interest-route.js'
 import { handleOpportunityVerificationRequest } from './identity/opportunity-verification.js'
 import { handleAdminResearchWorkflowRequest } from './identity/research-workflow-route.js'
+import { processManualDiscoveryRun } from './ingestion/manual-discovery-run.js'
 
 type AppEnv = CatalogueApiEnv & SourceSchedulerEnv & TelegramOptInEnv & TelegramDeliveryEnv & {
   AI?: Ai
@@ -94,6 +95,7 @@ export default {
   async scheduled(controller, env: AppEnv) {
     if (controller.cron === '* * * * *') {
       await advanceScheduledPromptWorkflow(env)
+      await processManualDiscoveryRun(env)
       return
     }
     if (controller.cron === '0 1 * * *') {

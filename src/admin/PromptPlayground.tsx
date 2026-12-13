@@ -108,19 +108,36 @@ function compactApprovedItems(items: ReviewItem[]): ReviewItem[] {
   }))
 }
 
-function readWorkflowSession(): { activeStage: StageId; runId: string | null; provider: 'groq' | 'openrouter' | 'gemini'; asOfDate: string; prompts: Partial<Record<StageId, string>>; results: Partial<Record<StageId, PromptWorkflowResult>>; approvedItems: string; manualOutput: string; manualSourceLabel: string } | null {
+function readWorkflowSession(): { activeStage: StageId; runId: string | null; provider: 'groq' | 'openrouter' | 'gemini'; asOfDate: string; prompts: Partial<Record<StageId, string>>; results: Partial<Record<StageId, PromptWorkflowResult>>; approvedItems: string; manualOutput: string; manualSourceLabel: string; taskContext?: { taskId: string; taskType: string; leadTitle: string | null; stage: StageId; manualRequired: boolean; scope: string | null; prompt: string | null; result: string | null; citations: unknown[] } } | null {
   if (typeof window === 'undefined') return null
   try {
     const stored = window.sessionStorage.getItem(workflowSessionKey)
-    if (!stored) return null
-    const value = JSON.parse(stored) as Record<string, unknown>
+    const value = stored ? JSON.parse(stored) as Record<string, unknown> : {}
     const validStages: StageId[] = ['discover', 'qualify', 'classify', 'format', 'enrich']
-    if (!validStages.includes(value.activeStage as StageId)) return null
+    if (!validStages.includes(value.activeStage as StageId) && !window.sessionStorage.getItem('oppserve-weekly-playground-task')) return null
     const prompts = typeof value.prompts === 'object' && value.prompts !== null ? value.prompts as Partial<Record<StageId, string>> : {}
     const results = typeof value.results === 'object' && value.results !== null ? value.results as Partial<Record<StageId, PromptWorkflowResult>> : {}
+    let taskContext: { taskId: string; taskType: string; leadTitle: string | null; stage: StageId; manualRequired: boolean; scope: string | null; prompt: string | null; result: string | null; citations: unknown[] } | undefined
+    let taskRunId: string | null = null
+    try {
+      const pending = window.sessionStorage.getItem('oppserve-weekly-playground-task')
+      if (pending) {
+        const task = JSON.parse(pending) as Record<string, unknown>
+        const taskType = typeof task.taskType === 'string' ? task.taskType : ''
+        const validStage = validStages.includes(task.stage as StageId) ? task.stage as StageId : null
+        const inferredStage: StageId = validStage ?? (taskType === 'discover' ? 'discover' : taskType === 'verify' ? 'qualify' : taskType === 'classify' ? 'classify' : taskType === 'enrich' ? 'enrich' : 'format')
+        if (typeof task.taskId === 'string') {
+          taskRunId = typeof task.runId === 'string' ? task.runId : null
+          taskContext = { taskId: task.taskId, taskType, leadTitle: typeof task.leadTitle === 'string' ? task.leadTitle : null, stage: inferredStage, manualRequired: task.manualRequired === true, scope: typeof task.scope === 'string' ? task.scope : null,
+            prompt: typeof task.prompt === 'string' ? task.prompt : null, result: typeof task.result === 'string' ? task.result : null,
+            citations: Array.isArray(task.citations) ? task.citations : [] }
+        }
+        window.sessionStorage.removeItem('oppserve-weekly-playground-task')
+      }
+    } catch { /* Ignore an invalid pending weekly task and restore the saved session. */ }
     return {
-      activeStage: value.activeStage as StageId,
-      runId: typeof value.runId === 'string' ? value.runId : null,
+      activeStage: taskContext?.stage ?? value.activeStage as StageId,
+      runId: taskRunId ?? (typeof value.runId === 'string' ? value.runId : null),
       provider: value.provider === 'gemini' || value.provider === 'openrouter' ? value.provider : 'groq',
       asOfDate: typeof value.asOfDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value.asOfDate) ? value.asOfDate : asOfDate(),
       prompts: Object.fromEntries(validStages.flatMap(id => typeof prompts[id] === 'string' ? [[id, prompts[id]!]] : [])),
@@ -128,6 +145,7 @@ function readWorkflowSession(): { activeStage: StageId; runId: string | null; pr
       approvedItems: typeof value.approvedItems === 'string' ? value.approvedItems : '',
       manualOutput: typeof value.manualOutput === 'string' ? value.manualOutput : '',
       manualSourceLabel: typeof value.manualSourceLabel === 'string' ? value.manualSourceLabel.slice(0, 160) : '',
+      taskContext,
     }
   } catch { return null }
 }
@@ -209,6 +227,9 @@ export default function PromptPlayground({ apiCall }: { apiCall: ApiCall }) {
   const [activeStage, setActiveStage] = useState<StageId>(savedSession?.activeStage ?? 'discover')
   const [selectedProvider, setSelectedProvider] = useState<'groq' | 'openrouter' | 'gemini'>(savedSession?.provider ?? 'groq')
   const [runId, setRunId] = useState<string | null>(savedSession?.runId ?? null)
+  const [taskContext] = useState(savedSession?.taskContext ?? null)
+  const [taskCompletion, setTaskCompletion] = useState('')
+  const [taskManualResult, setTaskManualResult] = useState('')
   const [runAsOfDate, setRunAsOfDate] = useState(savedSession?.asOfDate ?? asOfDate())
   const [workflowRuns, setWorkflowRuns] = useState<Array<{ runId: string; asOfDate: string; createdAt: string; updatedAt: string; completedStages: StageId[]; trigger_type?: 'manual' | 'scheduled'; workflow_status?: string; last_error_code?: string | null }>>([])
   const [prompts, setPrompts] = useState<Record<StageId, string>>(() => ({
@@ -591,6 +612,23 @@ export default function PromptPlayground({ apiCall }: { apiCall: ApiCall }) {
       <div className="staff-workflow-title-actions"><span>Scheduled runs use Groq · openai/gpt-oss-120b</span><button type="button" onClick={clearWorkflow} disabled={busy}>Close current run</button></div>
     </div>
     <p className="staff-prompt-playground-intro">Run all four preparation stages with one click, or run a stage separately. Each completed stage is saved before the next begins. Stage 4 sends prepared items directly to Drafts; nothing is published automatically.</p>
+    {taskContext && <div className="staff-prompt-task-context" role="status"><strong>{taskContext.manualRequired ? 'Research ready for review' : 'Weekly task'}</strong><span>{taskContext.leadTitle ?? taskContext.taskType} · {taskContext.scope ?? `Continue at ${taskContext.stage}`}</span>
+      {taskContext.prompt && <details><summary>Task prompt</summary><pre>{taskContext.prompt}</pre></details>}
+      {taskContext.result && <><h4>Saved research result</h4><pre>{taskContext.result}</pre></>}
+      {taskContext.citations.length > 0 && <ul>{taskContext.citations.map((citation, index) => {
+        const item = typeof citation === 'object' && citation !== null ? citation as Record<string, unknown> : {}
+        return typeof item.url === 'string' && item.url.startsWith('https:') ? <li key={`${item.url}-${index}`}><a href={item.url} target="_blank" rel="noreferrer">{typeof item.title === 'string' ? item.title : item.url}</a></li> : null
+      })}</ul>}
+      {taskContext.prompt && <><p>Review the saved findings and their cited pages. Completing this task records that the findings were reviewed; it does not apply unsupported changes to cards.</p>
+        {!taskContext.result && <label>Manual result<textarea value={taskManualResult} onChange={event => setTaskManualResult(event.target.value)} rows={8} placeholder="Paste the complete result from another AI, or leave blank to mark the research reviewed." /></label>}
+        <button type="button" disabled={busy || !!taskCompletion} onClick={() => {
+        setBusy(true); setTaskCompletion('Saving…')
+        void apiCall(`/api/admin/research-workflow/schedule/tasks/${encodeURIComponent(taskContext.taskId)}/complete`, { method: 'POST', body: JSON.stringify(taskManualResult.trim() ? { result: taskManualResult } : {}) })
+          .then(() => setTaskCompletion('Task marked complete.'))
+          .catch(() => setTaskCompletion('The task could not be completed. Refresh Weekly Tasks and try again.'))
+          .finally(() => setBusy(false))
+      }}>{taskContext.result ? 'Mark reviewed and complete' : taskManualResult.trim() ? 'Save manual result and complete' : 'Mark reviewed and complete'}</button>{taskCompletion && <span role="status">{taskCompletion}</span>}</>}
+    </div>}
     <div className="staff-workflow-run-controls">
       <div><label htmlFor="staff-workflow-run">Saved research run</label>
         <select id="staff-workflow-run" value={runId ?? ''} onChange={event => void loadRun(event.target.value)} disabled={busy}>

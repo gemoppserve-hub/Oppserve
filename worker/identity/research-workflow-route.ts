@@ -87,8 +87,8 @@ export async function handleAdminResearchWorkflowRequest(
   if (!url.pathname.startsWith(`${basePath}/`) && url.pathname !== basePath) return json({ error: 'not_found' }, 404)
   if (!env.CATALOGUE_DB) return json({ error: 'database_unavailable' }, 503)
   const method = request.method
-  const write = method === 'POST'
-  if (!['GET', 'POST'].includes(method)) return json({ error: 'method_not_allowed' }, 405)
+  const write = method === 'POST' || method === 'PATCH'
+  if (!['GET', 'POST', 'PATCH'].includes(method)) return json({ error: 'method_not_allowed' }, 405)
   if (write && !sameOrigin(request)) return json({ error: 'invalid_request' }, 400)
   const editorialReviewRequest = url.pathname === `${basePath}/review-items` ||
     /^\/api\/admin\/research-workflow\/runs\/[a-f0-9-]{36}\/review-items$/i.test(url.pathname) ||
@@ -97,6 +97,52 @@ export async function handleAdminResearchWorkflowRequest(
   if (!auth.ok) {
     const status = auth.reason === 'unauthenticated' ? 401 : auth.reason === 'forbidden' ? 403 : 503
     return json({ error: auth.reason === 'unauthenticated' ? 'authentication_required' : auth.reason }, status)
+  }
+
+  if (url.pathname === `${basePath}/schedule`) {
+    if (method === 'PATCH') {
+      const payload = await readJson(request, 8_000)
+      const updates = z.object({ schedule: z.array(z.object({ weekday: z.number().int().min(0).max(6), taskType: z.enum(['discover', 'verify', 'refine', 'classify', 'update', 'publish']), secondaryTaskType: z.enum(['discover', 'verify', 'refine', 'classify', 'update', 'publish']).nullable().optional() }).strict()).length(7) }).strict().safeParse(payload)
+      if (!updates.success || new Set(updates.data.schedule.map(item => item.weekday)).size !== 7) return json({ error: 'invalid_schedule' }, 400)
+      const now = new Date().toISOString()
+      try {
+        await env.CATALOGUE_DB.batch(updates.data.schedule.map(item => env.CATALOGUE_DB!.prepare(`
+          INSERT INTO weekly_research_schedule(weekday, task_type, secondary_task_type, updated_at) VALUES (?, ?, ?, ?)
+          ON CONFLICT(weekday) DO UPDATE SET task_type = excluded.task_type, secondary_task_type = excluded.secondary_task_type, updated_at = excluded.updated_at
+        `).bind(item.weekday, item.taskType, item.secondaryTaskType ?? null, now)))
+      } catch { return json({ error: 'database_error' }, 500) }
+    }
+    if (method !== 'GET' && method !== 'PATCH') return json({ error: 'method_not_allowed' }, 405)
+    try {
+      const [schedule, taskRows] = await Promise.all([
+        env.CATALOGUE_DB.prepare('SELECT weekday, task_type, secondary_task_type FROM weekly_research_schedule ORDER BY weekday').all<{ weekday: number; task_type: string; secondary_task_type: string | null }>(),
+        env.CATALOGUE_DB.prepare(`SELECT task_id, task_date, weekday, task_order, task_type, status, run_id, last_error, retry_attempts, playground_path,
+          task_prompt, task_result, task_citations_json, next_retry_date FROM weekly_research_tasks ORDER BY task_date DESC LIMIT 14`).all<{
+            task_id: string; task_date: string; weekday: number; task_order: number; task_type: string; status: string; run_id: string | null;
+            last_error: string | null; retry_attempts: number; playground_path: string; task_prompt: string | null;
+            task_result: string | null; task_citations_json: string; next_retry_date: string | null
+          }>(),
+      ])
+      const taskNames: Record<string, string> = { discover: 'discover', verify: 'verify', refine: 'refine', classify: 'classify', update: 'update', publish: 'publish' }
+      const tasks = (taskRows.results ?? []).map(task => ({ taskId: task.task_id, day: task.weekday, date: task.task_date, taskOrder: task.task_order, taskType: taskNames[task.task_type] ?? task.task_type, status: task.status, runId: task.run_id, leadTitle: null, lastError: task.last_error, attempts: task.retry_attempts, playgroundPath: task.playground_path, stage: task.task_type === 'discover' ? 'discover' : 'enrich', manualRequired: task.status === 'manual_required', scope: task.task_type === 'discover' ? 'Find and qualify up to 10 new leads' : `Review saved ${task.task_type} research for existing opportunities`, prompt: task.task_prompt, result: task.task_result, citations: JSON.parse(task.task_citations_json || '[]') as unknown, nextRetryDate: task.next_retry_date }))
+      return json({ schedule: (schedule.results ?? []).map(item => ({ weekday: item.weekday, taskType: taskNames[item.task_type] ?? item.task_type, secondaryTaskType: item.secondary_task_type ? taskNames[item.secondary_task_type] ?? item.secondary_task_type : null })), tasks })
+    } catch { return json({ error: 'database_error' }, 500) }
+  }
+
+  const taskCompleteMatch = url.pathname.match(/^\/api\/admin\/research-workflow\/schedule\/tasks\/([a-z0-9:_-]{1,120})\/complete$/i)
+  if (taskCompleteMatch && method === 'POST') {
+    const payload = await readJson(request, 1_010_000)
+    const parsed = z.object({ result: z.string().max(1_000_000).optional() }).strict().safeParse(payload ?? {})
+    if (!parsed.success) return json({ error: 'invalid_request' }, 400)
+    const now = new Date().toISOString()
+    try {
+      const result = await env.CATALOGUE_DB.prepare(`UPDATE weekly_research_tasks SET status = 'complete',
+        task_result = COALESCE(?, task_result), completed_at = ?, lease_until = NULL, next_retry_date = NULL,
+        last_error = NULL, updated_at = ? WHERE task_id = ? AND status IN ('manual_required', 'waiting_quota', 'failed', 'queued')`)
+        .bind(parsed.data.result ?? null, now, now, taskCompleteMatch[1]).run()
+      if (result.meta.changes !== 1) return json({ error: 'task_not_ready_for_completion' }, 409)
+      return json({ taskId: taskCompleteMatch[1], status: 'complete', completedAt: now })
+    } catch { return json({ error: 'database_error' }, 500) }
   }
 
   if (url.pathname === `${basePath}/runs` && method === 'GET') {

@@ -8,6 +8,7 @@ export interface AutoPublishEnv {
 }
 
 export type AutoPublishResult =
+  | { outcome: 'draft_created'; opportunityId: string }
   | { outcome: 'auto_published'; opportunityId: string }
   | { outcome: 'staff_review'; reason: string }
   | { outcome: 'suppressed'; reason: string }
@@ -15,8 +16,8 @@ export type AutoPublishResult =
 const MIN_RELEVANCE = 0.9
 const MIN_CONFIDENCE = 0.9
 
-/** Publish only when the separate Gemini triage and deterministic evidence gates agree. */
-export async function publishHighConfidenceCandidate(input: {
+/** Prepare high-confidence monitored-source candidates as drafts for the shared publication schedule. */
+export async function prepareHighConfidenceCandidateDraft(input: {
   env: AutoPublishEnv
   candidateId: string
   sourceTrustRating: number
@@ -38,15 +39,12 @@ export async function publishHighConfidenceCandidate(input: {
   const summary = supportedValue(suggestion.summary)
   const typeText = supportedValue(suggestion.opportunityType)
   const actionability = supportedValue(suggestion.actionability)
-  const type = typeText as OpportunityType | null
+  const type = typeText?.text as OpportunityType | null
   const fields = suggestion.fields.state === 'supported' ? uniqueValues(suggestion.fields.values.map(value => value.text)) : []
   const date = supportedValue(suggestion.eventDate)
   const deadline = supportedValue(suggestion.deadline)
   const eventDate = result.dates.eventDate === 'iso_date' ? date : null
   const submissionDeadline = result.dates.deadline === 'iso_date' ? deadline : null
-  const today = (input.now ?? new Date()).toISOString().slice(0, 10)
-  const nextRelevantDate = [eventDate?.text, submissionDeadline?.text].filter((value): value is string => Boolean(value)).some(value => value >= today)
-
   if (result.retrievalStatus !== 'URL_RETRIEVAL_STATUS_SUCCESS' || result.evidenceCheck !== 'all_quotes_matched' || !result.retrievedUrl) {
     return { outcome: 'staff_review', reason: 'source_evidence_not_fully_confirmed' }
   }
@@ -55,7 +53,7 @@ export async function publishHighConfidenceCandidate(input: {
   }
   if (!title || title.text.length > 240 || !organizer || organizer.text.length > 180 || !summary || summary.text.length < 30 ||
     !type || !opportunityTypes.includes(type) ||
-    actionability?.text !== 'actionable_opportunity' || !fields.length || !nextRelevantDate) {
+    actionability?.text !== 'actionable_opportunity' || !fields.length) {
     return { outcome: 'staff_review', reason: 'required_opportunity_facts_missing' }
   }
 
@@ -64,9 +62,11 @@ export async function publishHighConfidenceCandidate(input: {
   if (!itemUrl) return { outcome: 'staff_review', reason: 'invalid_source_url' }
   const hash = candidateId.slice('candidate-'.length)
   const opportunityId = `opp-${hash.slice(0, 32)}`
-  const alreadyPublished = await db.prepare(`SELECT opportunity_id FROM opportunities WHERE opportunity_id = ? AND publication_origin = 'ai' AND editorial_state = 'published'`)
-    .bind(opportunityId).first<{ opportunity_id: string }>()
-  if (alreadyPublished) return { outcome: 'auto_published', opportunityId: alreadyPublished.opportunity_id }
+  const existingRecord = await db.prepare(`SELECT opportunity_id, editorial_state FROM opportunities WHERE opportunity_id = ? AND publication_origin = 'ai'`)
+    .bind(opportunityId).first<{ opportunity_id: string; editorial_state: string }>()
+  if (existingRecord) return existingRecord.editorial_state === 'published'
+    ? { outcome: 'auto_published', opportunityId: existingRecord.opportunity_id }
+    : { outcome: 'draft_created', opportunityId: existingRecord.opportunity_id }
   const source = await db.prepare(`
     SELECT s.source_category, s.trust_state, s.enabled, c.title, c.item_url
     FROM source_candidates c JOIN sources s ON s.source_id = c.source_id
@@ -81,7 +81,7 @@ export async function publishHighConfidenceCandidate(input: {
       COALESCE((SELECT starts_on FROM opportunity_claims c WHERE c.opportunity_id = o.opportunity_id AND c.claim_kind = 'deadline' LIMIT 1), '') AS deadline,
       COALESCE((SELECT starts_on FROM opportunity_claims c WHERE c.opportunity_id = o.opportunity_id AND c.claim_kind = 'event_date' LIMIT 1), '') AS event_date,
       COALESCE((SELECT page_url FROM evidence_observations e WHERE e.opportunity_id = o.opportunity_id ORDER BY e.observed_at DESC LIMIT 1), '') AS source_url
-    FROM opportunities o WHERE o.editorial_state IN ('published', 'in_review', 'draft', 'archived') LIMIT 500
+    FROM opportunities o WHERE o.editorial_state IN ('published', 'in_review', 'draft', 'archived')
   `).all<{ opportunity_id: string; title: string; organizer: string; opportunity_type: string; deadline: string; event_date: string; source_url: string }>()
   const duplicate = (existingOpportunities.results ?? []).some(existing => likelySameOpportunity({
     title: existing.title, organizer: existing.organizer, sourceUrl: existing.source_url,
@@ -132,37 +132,41 @@ export async function publishHighConfidenceCandidate(input: {
   const funding = supportedValue(suggestion.funding)
   const fundingStatus = supportedValue(suggestion.fundingStatus)
   const costs = supportedValue(suggestion.participationCosts)
-  const formats = mapFormats(suggestion.participationFormat.values.map(value => value.text))
+  const formats = suggestion.participationFormat.state === 'supported'
+    ? mapFormats(suggestion.participationFormat.values.map(value => value.text)) : []
   const locationText = supportedValue(suggestion.location)?.text ?? ''
   const locationMode = /\b(hybrid|online|virtual|remote)\b/i.test(locationText)
     ? (/\b(in person|in-person|hybrid)\b/i.test(locationText) ? 'hybrid' : 'online')
     : locationText ? 'in_person' : 'unknown'
   const locationLabel = locationText.slice(0, 160) || 'Location not stated'
-  const deadlineIsFuture = Boolean(submissionDeadline && submissionDeadline.text >= today)
-  const openState = deadlineIsFuture ? 'open' : 'unknown'
+  const openingStatusQuote = evidenceRows.find(item => explicitlySignalsOpenRoute(item.excerpt))?.excerpt
+  if (openingStatusQuote && !evidenceRows.some(item => item.field === 'other' && item.excerpt === openingStatusQuote)) {
+    evidenceRows.push({ id: `evidence-${hash.slice(0, 24)}-${evidenceRows.length.toString(36)}`, field: 'other', excerpt: openingStatusQuote, confidence: decision.confidence })
+  }
+  const openState = openingStatusQuote ? 'open' : 'unknown'
   const topics = uniqueValues(suggestion.interestTags.values.map(value => value.text)).slice(0, 12)
 
   const statements: D1PreparedStatement[] = [
     db.prepare(`INSERT OR IGNORE INTO opportunities (
       opportunity_id, title, organizer, opportunity_type, summary, location_mode, location_label,
       open_state, editorial_state, record_mode, featured, created_at, updated_at, checked_at, published_at, publication_origin
-    ) SELECT ?, ?, ?, ?, ?, ?, ?, ?, 'published', 'verified', 0, ?, ?, ?, ?, 'ai'
+    ) SELECT ?, ?, ?, ?, ?, ?, ?, ?, 'draft', 'illustrative', 0, ?, ?, NULL, NULL, 'ai'
       WHERE EXISTS (SELECT 1 FROM source_candidates c JOIN sources s ON s.source_id = c.source_id
         WHERE c.candidate_id = ? AND c.review_state = 'needs_review' AND s.trust_state = 'trusted' AND s.enabled = 1)`)
       .bind(opportunityId, title.text, organizer.text, type, summary.text.slice(0, 1200), locationMode, locationLabel,
-        openState, now, now, now, now, candidateId),
+        openState, now, now, candidateId),
     ...evidenceRows.map(row => db.prepare(`INSERT OR IGNORE INTO evidence_observations (
       evidence_id, opportunity_id, source_id, field_path, authority_role, page_url, excerpt, observed_at,
       extraction_method, confidence, review_state
-    ) SELECT ?, ?, c.source_id, ?, ?, ?, ?, ?, 'ai', ?, 'accepted'
+    ) SELECT ?, ?, c.source_id, ?, ?, ?, ?, ?, 'ai', ?, 'unreviewed'
       FROM source_candidates c JOIN sources s ON s.source_id = c.source_id
       WHERE c.candidate_id = ? AND c.review_state = 'needs_review' AND s.trust_state = 'trusted' AND s.enabled = 1
-        AND EXISTS (SELECT 1 FROM opportunities o WHERE o.opportunity_id = ? AND o.publication_origin = 'ai')`)
+        AND EXISTS (SELECT 1 FROM opportunities o WHERE o.opportunity_id = ? AND o.publication_origin = 'ai' AND o.editorial_state = 'draft')`)
       .bind(row.id, opportunityId, row.field, source.source_category === 'aggregator_newsletter' ? 'discovery' : 'primary',
         itemUrl, row.excerpt.slice(0, 500), now, row.confidence, candidateId, opportunityId)),
     db.prepare(`INSERT OR IGNORE INTO source_opportunities (source_id, opportunity_id)
-      SELECT c.source_id, ? FROM source_candidates c WHERE c.candidate_id = ?
-        AND EXISTS (SELECT 1 FROM opportunities o WHERE o.opportunity_id = ? AND o.publication_origin = 'ai')`)
+        SELECT c.source_id, ? FROM source_candidates c WHERE c.candidate_id = ?
+        AND EXISTS (SELECT 1 FROM opportunities o WHERE o.opportunity_id = ? AND o.publication_origin = 'ai' AND o.editorial_state = 'draft')`)
       .bind(opportunityId, candidateId, opportunityId),
     ...(['event_date', 'deadline', 'eligibility', 'fee', 'funding'] as const).map(kind => {
       const claimId = `claim-opp-${hash.slice(0, 32)}-${kind.replace('_', '-')}`
@@ -190,7 +194,7 @@ export async function publishHighConfidenceCandidate(input: {
       return db.prepare(`INSERT OR IGNORE INTO opportunity_claims (
         claim_id, opportunity_id, claim_kind, state, display_label, starts_on, ends_on, amount, currency, summary
       ) SELECT ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?
-        WHERE EXISTS (SELECT 1 FROM opportunities WHERE opportunity_id = ? AND publication_origin = 'ai')`)
+        WHERE EXISTS (SELECT 1 FROM opportunities WHERE opportunity_id = ? AND publication_origin = 'ai' AND editorial_state = 'draft')`)
         .bind(claimId, opportunityId, kind, state, displayLabel, startsOn, claimSummary, opportunityId)
     }),
     ...evidenceClaims.map(item => {
@@ -202,13 +206,13 @@ export async function publishHighConfidenceCandidate(input: {
     }),
     ...uniqueValues(fields).map(field => db.prepare(`INSERT OR IGNORE INTO opportunity_specialties (opportunity_id, specialty_id)
       SELECT ?, ? WHERE EXISTS (SELECT 1 FROM specialties WHERE specialty_id = ? AND active = 1)
-        AND EXISTS (SELECT 1 FROM opportunities WHERE opportunity_id = ? AND publication_origin = 'ai')`)
+        AND EXISTS (SELECT 1 FROM opportunities WHERE opportunity_id = ? AND publication_origin = 'ai' AND editorial_state = 'draft')`)
       .bind(opportunityId, field, field, opportunityId)),
     ...topics.map(topic => db.prepare(`INSERT OR IGNORE INTO opportunity_topics (opportunity_id, topic)
-      SELECT ?, ? WHERE EXISTS (SELECT 1 FROM opportunities WHERE opportunity_id = ? AND publication_origin = 'ai')`)
+      SELECT ?, ? WHERE EXISTS (SELECT 1 FROM opportunities WHERE opportunity_id = ? AND publication_origin = 'ai' AND editorial_state = 'draft')`)
       .bind(opportunityId, topic, opportunityId)),
     ...formats.map(format => db.prepare(`INSERT OR IGNORE INTO opportunity_formats (opportunity_id, format_id)
-      SELECT ?, ? WHERE EXISTS (SELECT 1 FROM opportunities WHERE opportunity_id = ? AND publication_origin = 'ai')`)
+      SELECT ?, ? WHERE EXISTS (SELECT 1 FROM opportunities WHERE opportunity_id = ? AND publication_origin = 'ai' AND editorial_state = 'draft')`)
       .bind(opportunityId, format, opportunityId)),
   ]
 
@@ -217,7 +221,7 @@ export async function publishHighConfidenceCandidate(input: {
     if (writes[0]?.meta.changes !== 1 || writes.slice(1).some(write => !write.success)) {
       return { outcome: 'staff_review', reason: 'publication_write_incomplete' }
     }
-    return { outcome: 'auto_published', opportunityId }
+    return { outcome: 'draft_created', opportunityId }
   } catch {
     return { outcome: 'staff_review', reason: 'publication_write_failed' }
   }
@@ -261,4 +265,8 @@ function mapFormats(values: string[]): ParticipationFormat[] {
     return 'other'
   })
   return uniqueValues(mapped).length ? uniqueValues(mapped) : ['other']
+}
+
+function explicitlySignalsOpenRoute(quote: string): boolean {
+  return /\b(?:now\s+open|is\s+open|are\s+open|applications?\s+(?:are\s+)?(?:open|being accepted)|accepting\s+(?:applications?|submissions?|abstracts?|registrations?)|rolling\s+applications?|registration\s+(?:is\s+)?open|submissions?\s+(?:are\s+)?open)\b/i.test(quote)
 }

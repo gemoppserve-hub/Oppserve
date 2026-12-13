@@ -205,7 +205,7 @@ export async function listSourceCandidatesForReview(
       JOIN sources s ON s.source_id = c.source_id
       LEFT JOIN source_candidate_ai_jobs ai ON ai.candidate_id = c.candidate_id
       WHERE c.review_state = 'needs_review' AND NOT (${freshCandidateSql})
-        AND NOT EXISTS (SELECT 1 FROM source_candidate_ai_triage hidden WHERE hidden.candidate_id = c.candidate_id AND hidden.outcome IN ('auto_published', 'suppressed'))
+        AND NOT EXISTS (SELECT 1 FROM source_candidate_ai_triage hidden WHERE hidden.candidate_id = c.candidate_id AND hidden.outcome IN ('auto_published', 'draft_created', 'suppressed'))
     `).bind(...freshnessBindings).first<{ count: number }>())?.count ?? 0
     const freshnessClause = input.includeOlder ? '' : `AND (${freshCandidateSql})`
     const queueFreshnessBindings = input.includeOlder ? [] : freshnessBindings
@@ -222,7 +222,7 @@ export async function listSourceCandidatesForReview(
       LEFT JOIN source_candidate_ai_jobs ai ON ai.candidate_id = c.candidate_id
       LEFT JOIN source_candidate_ai_triage triage ON triage.candidate_id = c.candidate_id
       WHERE c.review_state = 'needs_review'
-        AND NOT EXISTS (SELECT 1 FROM source_candidate_ai_triage hidden WHERE hidden.candidate_id = c.candidate_id AND hidden.outcome IN ('auto_published', 'suppressed'))
+        AND NOT EXISTS (SELECT 1 FROM source_candidate_ai_triage hidden WHERE hidden.candidate_id = c.candidate_id AND hidden.outcome IN ('auto_published', 'draft_created', 'suppressed'))
         ${freshnessClause}
         AND (? IS NULL OR s.trust_rating < ? OR (s.trust_rating = ? AND (c.observed_at < ? OR (c.observed_at = ? AND c.candidate_id < ?))))
       ORDER BY s.trust_rating DESC, c.observed_at DESC, c.candidate_id DESC

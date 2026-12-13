@@ -162,7 +162,7 @@ export async function handleEditorialCandidatesRequest(
       provider: result.provider,
       model: result.model,
       triage: triage.state === 'completed'
-        ? { state: triage.state, autoPublished: triage.autoPublished, staffReview: triage.staffReview, suppressed: triage.suppressed }
+        ? { state: triage.state, draftCreated: triage.draftCreated, autoPublished: triage.autoPublished, staffReview: triage.staffReview, suppressed: triage.suppressed }
         : { state: triage.state, reason: triage.reason },
       results: result.results,
     })

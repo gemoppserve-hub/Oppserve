@@ -129,9 +129,9 @@ async function advanceExtraction(env: ManualDiscoveryRunEnv, runId: string, leas
   const result = await runScheduledGeminiExtraction(env, now)
   if (result.state === 'completed') {
     await db.prepare(`UPDATE manual_discovery_runs SET ai_batches = ai_batches + 1, ai_candidates = ai_candidates + ?,
-      ai_auto_published = ai_auto_published + ?, ai_staff_review = ai_staff_review + ?, ai_suppressed = ai_suppressed + ?, updated_at = ?
+      ai_draft_created = ai_draft_created + ?, ai_auto_published = ai_auto_published + ?, ai_staff_review = ai_staff_review + ?, ai_suppressed = ai_suppressed + ?, updated_at = ?
       WHERE run_id = ? AND lease_token = ?`)
-      .bind(result.candidates, result.autoPublished ?? 0, result.staffReview ?? 0, result.suppressed ?? 0, now.toISOString(), runId, leaseToken).run()
+      .bind(result.candidates, result.draftCreated ?? 0, result.autoPublished ?? 0, result.staffReview ?? 0, result.suppressed ?? 0, now.toISOString(), runId, leaseToken).run()
     return
   }
   if (result.state === 'idle') {

@@ -1,4 +1,4 @@
-import { useEffect, useState, type ImgHTMLAttributes, type SyntheticEvent } from 'react'
+import { useState, type ImgHTMLAttributes, type SyntheticEvent } from 'react'
 
 type SourceLogoProps = Omit<ImgHTMLAttributes<HTMLImageElement>, 'src'> & { src: string }
 
@@ -45,12 +45,13 @@ function inspectLogo(image: HTMLImageElement, onResult: (isLight: boolean) => vo
 }
 
 export function SourceLogo({ className = '', onLoad, ...props }: SourceLogoProps) {
-  const [lightBackground, setLightBackground] = useState(true)
-  useEffect(() => setLightBackground(true), [props.src])
+  const [inspection, setInspection] = useState({ src: props.src, lightBackground: true })
+  const lightBackground = inspection.src === props.src ? inspection.lightBackground : true
 
   const handleLoad = (event: SyntheticEvent<HTMLImageElement>) => {
     onLoad?.(event)
-    inspectLogo(event.currentTarget, setLightBackground)
+    const src = props.src
+    inspectLogo(event.currentTarget, isLight => setInspection({ src, lightBackground: isLight }))
   }
 
   return <img {...props} className={`${className}${lightBackground ? ' source-logo-light-background' : ''}`.trim()} onLoad={handleLoad} />

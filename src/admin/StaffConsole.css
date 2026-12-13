@@ -185,6 +185,17 @@
 .staff-existing-match { gap: 10px; }
 .staff-existing-match a { color: #365f43; }
 .staff-admin-section { margin-top: 24px; }
+.weekly-task-schedule { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 12px; padding: 16px; margin: 18px 0 26px; border: 1px solid #d9e2d8; border-radius: 18px; background: #f7f8f4; }
+.weekly-task-schedule h3 { grid-column: 1 / -1; margin: 0 0 4px; }
+.weekly-task-schedule label { display: grid; gap: 6px; color: #506655; font-weight: 650; }
+.weekly-task-schedule select { width: 100%; min-width: 0; }
+.weekly-task-day { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 10px; padding: 10px 0; border-bottom: 1px solid #d9e2d8; }
+.weekly-task-day label { min-width: 0; }
+.weekly-task-list { display: grid; gap: 10px; }
+.weekly-task-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 14px 16px; border: 1px solid #d9e2d8; border-radius: 14px; background: #fffefa; }
+.weekly-task-row > div { display: grid; gap: 4px; }
+.weekly-task-row span, .weekly-task-row small { color: #637267; }
+@media(max-width:560px){.weekly-task-schedule{grid-template-columns:1fr}.weekly-task-day{grid-template-columns:1fr}.weekly-task-row{align-items:stretch;flex-direction:column}}
 .staff-add-form { gap: 13px; padding: 19px; border: 1px solid #d8e0d6; border-radius: 14px; background: #f7f8f4; }
 .staff-add-form button { min-height: 46px; border-radius: 10px; padding-inline: 15px; font-size: 13px; }
 .staff-roster { overflow: hidden; border: 1px solid #d8e0d6; border-radius: 13px; background: #fff; }

@@ -38,9 +38,9 @@ export async function handleManualDiscoveryRunRequest(request: Request, env: Man
   if (request.method === 'GET') {
     const requestedId = path === '/api/admin/discovery-run' ? null : path.slice('/api/admin/discovery-run/'.length)
     const run = requestedId
-      ? await db.prepare(`SELECT run_id, state, sources_total, ai_batches, ai_candidates, ai_auto_published, ai_staff_review, ai_suppressed,
+      ? await db.prepare(`SELECT run_id, state, sources_total, ai_batches, ai_candidates, ai_draft_created, ai_auto_published, ai_staff_review, ai_suppressed,
           last_error, created_at, started_at, updated_at, finished_at FROM manual_discovery_runs WHERE run_id = ? LIMIT 1`).bind(requestedId).first<ManualRunRow>()
-      : await db.prepare(`SELECT run_id, state, sources_total, ai_batches, ai_candidates, ai_auto_published, ai_staff_review, ai_suppressed,
+      : await db.prepare(`SELECT run_id, state, sources_total, ai_batches, ai_candidates, ai_draft_created, ai_auto_published, ai_staff_review, ai_suppressed,
           last_error, created_at, started_at, updated_at, finished_at FROM manual_discovery_runs ORDER BY created_at DESC LIMIT 1`).first<ManualRunRow>()
     if (!run) return json({ run: null })
     const sources = await db.prepare(`SELECT state, COUNT(*) AS total FROM manual_discovery_run_sources WHERE run_id = ? GROUP BY state`)
@@ -102,6 +102,7 @@ interface ManualRunRow {
   sources_total: number
   ai_batches: number
   ai_candidates: number
+  ai_draft_created: number
   ai_auto_published: number
   ai_staff_review: number
   ai_suppressed: number

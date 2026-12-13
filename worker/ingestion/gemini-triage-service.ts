@@ -1,6 +1,6 @@
 import { GeminiTriageAdapter, GeminiTriageError, OpenRouterFreeTriageAdapter, OpenRouterTriageError, type GeminiTriageItem, type GeminiTriageResult } from './gemini-triage.js'
 import type { UrlInferenceResult } from './batch-url-inference.js'
-import { publishHighConfidenceCandidate, type AutoPublishEnv } from './auto-publish-opportunity.js'
+import { prepareHighConfidenceCandidateDraft, type AutoPublishEnv } from './auto-publish-opportunity.js'
 import { recordAiProviderUsage } from './provider-usage.js'
 
 export interface GeminiTriageServiceEnv extends AutoPublishEnv {
@@ -13,7 +13,7 @@ export interface GeminiTriageServiceEnv extends AutoPublishEnv {
 }
 
 export type GeminiTriageServiceResult =
-  | { state: 'completed'; candidates: number; autoPublished: number; staffReview: number; suppressed: number; reportedTokens: number }
+  | { state: 'completed'; candidates: number; draftCreated: number; autoPublished: number; staffReview: number; suppressed: number; reportedTokens: number }
   | { state: 'deferred' | 'unavailable' | 'failed'; candidates: number; reason: string }
 
 /** Runs the separate semantic triage stage and persists its disposition after deterministic gates. */
@@ -95,7 +95,7 @@ export async function triageGeminiResults(
       outcome: 'succeeded', observedAt: now, ...response.reportedUsage })
 
     const decisions = new Map(response.results.map(item => [item.candidateId, item]))
-    const writes: Array<{ candidateId: string; outcome: 'auto_published' | 'staff_review' | 'suppressed'; opportunityId: string | null; decision: GeminiTriageResult & { appliedOutcome: string; appliedReason: string } }> = []
+    const writes: Array<{ candidateId: string; outcome: 'draft_created' | 'auto_published' | 'staff_review' | 'suppressed'; opportunityId: string | null; decision: GeminiTriageResult & { appliedOutcome: string; appliedReason: string } }> = []
     for (const item of items) {
       const decision = decisions.get(item.candidateId)
       const extraction = resultMap.get(item.candidateId)
@@ -107,12 +107,13 @@ export async function triageGeminiResults(
         ? { outcome: 'suppressed' as const, reason: decision.reasonCode }
         : decision.disposition === 'suppress'
           ? { outcome: 'staff_review' as const, reason: 'suppression_not_evidence_backed' }
-          : await publishHighConfidenceCandidate({ env, candidateId: item.candidateId, sourceTrustRating: item.sourceTrustRating, result: extraction, decision, now })
+          : await prepareHighConfidenceCandidateDraft({ env, candidateId: item.candidateId, sourceTrustRating: item.sourceTrustRating, result: extraction, decision, now })
       writes.push({
         candidateId: item.candidateId,
         outcome: applied.outcome,
-        opportunityId: applied.outcome === 'auto_published' ? applied.opportunityId : null,
-        decision: { ...decision, appliedOutcome: applied.outcome, appliedReason: applied.outcome === 'auto_published' ? 'evidence_gates_passed' : applied.reason },
+        opportunityId: applied.outcome === 'auto_published' || applied.outcome === 'draft_created' ? applied.opportunityId : null,
+        decision: { ...decision, appliedOutcome: applied.outcome,
+          appliedReason: applied.outcome === 'auto_published' || applied.outcome === 'draft_created' ? 'evidence_gates_passed' : applied.reason },
       })
     }
     if (writes.length !== items.length) return { state: 'failed', candidates: items.length, reason: 'triage_result_incomplete' }
@@ -128,6 +129,7 @@ export async function triageGeminiResults(
     if (persisted.some(item => !item.success)) return { state: 'unavailable', candidates: writes.length, reason: 'triage_persistence_failed' }
     return {
       state: 'completed', candidates: writes.length,
+      draftCreated: writes.filter(item => item.outcome === 'draft_created').length,
       autoPublished: writes.filter(item => item.outcome === 'auto_published').length,
       staffReview: writes.filter(item => item.outcome === 'staff_review').length,
       suppressed: writes.filter(item => item.outcome === 'suppressed').length,
