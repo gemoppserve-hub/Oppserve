@@ -48,13 +48,23 @@
 .staff-weekly-task-workspace>label{color:#405b49;font-size:13px;font-weight:650}
 .staff-weekly-task-workspace>select,.staff-weekly-task-workspace>textarea{box-sizing:border-box;width:100%;min-height:46px;padding:10px 12px;border:1px solid #cad7c9;border-radius:10px;background:#fff;color:#263b2e;font:inherit;font-size:14px}
 .staff-weekly-task-workspace>textarea{min-height:250px;resize:vertical;font:13px/1.55 ui-monospace,SFMono-Regular,Consolas,monospace}
-.staff-weekly-task-run{justify-self:start}
+.staff-weekly-task-run{justify-self:start;display:inline-flex;align-items:center;justify-content:center;gap:9px;min-height:48px;padding:0 18px;border:1px solid #b9cbb9;border-radius:11px;background:linear-gradient(180deg,#f4f7f1 0%,#e9f0e7 100%);box-shadow:0 2px 5px #2946310d;color:#365943;font:650 14px/1.2 'DM Sans',sans-serif;cursor:pointer;transition:background .16s ease,border-color .16s ease,box-shadow .16s ease,transform .16s ease}
+.staff-weekly-task-run svg,.staff-weekly-task-apply svg{width:18px;height:18px;flex:0 0 18px;fill:none;stroke:currentColor;stroke-linecap:round;stroke-linejoin:round;stroke-width:1.8}
+.staff-weekly-task-run svg path:first-child{fill:currentColor;stroke:none}
+.staff-weekly-task-run:hover:not(:disabled){border-color:#8eaa92;background:linear-gradient(180deg,#edf4eb 0%,#dfeade 100%);box-shadow:0 4px 10px #29463115;transform:translateY(-1px)}
+.staff-weekly-task-run:focus-visible,.staff-weekly-task-apply:focus-visible,.staff-weekly-task-drafts-link:focus-visible{outline:3px solid #b58b48;outline-offset:3px}
+.staff-weekly-task-run:disabled{border-color:#d9e1d6;background:#f1f3ef;box-shadow:none;color:#89958b;cursor:not-allowed}
 .staff-weekly-task-citations{padding:12px 14px;border:1px solid #dce4d9;border-radius:11px;background:#f7f9f5;color:#506457;font-size:13px}
 .staff-weekly-task-citations ul{display:grid;gap:6px;margin:8px 0 0;padding-left:20px;overflow-wrap:anywhere}
-.staff-weekly-task-workspace-actions{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding-top:3px}
-.staff-weekly-task-workspace-actions a{color:#426b55;font-weight:650}
+.staff-weekly-task-workspace-actions{display:flex;align-items:center;justify-content:flex-start;gap:12px;flex-wrap:wrap;padding-top:5px}
+.staff-weekly-task-apply{display:inline-flex;align-items:center;justify-content:center;gap:9px;min-height:48px;padding:0 20px;border:1px solid #365943;border-radius:11px;background:linear-gradient(180deg,#456d53 0%,#365943 100%);box-shadow:0 3px 8px #2946311c;color:#fff;font:650 14px/1.25 'DM Sans',sans-serif;cursor:pointer;transition:background .16s ease,border-color .16s ease,box-shadow .16s ease,transform .16s ease}
+.staff-weekly-task-apply:hover:not(:disabled){border-color:#284a37;background:linear-gradient(180deg,#3d634b 0%,#2e503c 100%);box-shadow:0 5px 12px #29463126;transform:translateY(-1px)}
+.staff-weekly-task-apply:disabled{border-color:#cdd8cc;background:#dce5da;box-shadow:none;color:#748276;cursor:not-allowed}
+.staff-weekly-task-drafts-link{display:inline-flex;align-items:center;justify-content:center;gap:9px;min-height:44px;padding:0 14px;border:1px solid #d4dfd2;border-radius:10px;background:#fffefa;color:#405f49;font-size:13px;font-weight:650;text-decoration:none;transition:background .16s ease,border-color .16s ease,color .16s ease}
+.staff-weekly-task-drafts-link:hover{border-color:#afc3af;background:#f4f7f2;color:#2e503c}
+.staff-weekly-task-drafts-link span{font-size:17px;line-height:1}
 .staff-weekly-task-feedback{margin:0;padding:11px 13px;border-radius:10px;background:#f2f6ef;color:#4d6754;font-size:13px;line-height:1.5}
-@media(max-width:620px){.staff-weekly-task-workspace{padding:15px}.staff-weekly-task-workspace-head h4{font-size:19px}.staff-weekly-task-workspace-actions{align-items:stretch}.staff-weekly-task-workspace-actions>*{width:100%;text-align:center}}
+@media(max-width:620px){.staff-weekly-task-workspace{padding:15px}.staff-weekly-task-workspace-head h4{font-size:19px}.staff-weekly-task-run,.staff-weekly-task-apply{width:100%}.staff-weekly-task-workspace-actions{align-items:stretch}.staff-weekly-task-workspace-actions .staff-weekly-task-apply{width:100%}.staff-weekly-task-workspace-actions .staff-weekly-task-drafts-link{align-self:flex-start}}
 .staff-workflow-submit-review { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; }
 .staff-workflow-submit-review button { min-height: 42px; padding: 0 16px; border: 1px solid #58745c; border-radius: 10px; background: #58745c; color: #fff; font: inherit; font-size: 14px; font-weight: 650; cursor: pointer; }
 .staff-workflow-submit-review button:disabled { opacity: .6; cursor: wait; }
@@ -93,5 +103,22 @@
 .staff-prompt-citations li { padding-left: 3px; color: #637365; }
 .staff-prompt-citations a { color: #345d40; font-size: 13px; font-weight: 650; overflow-wrap: anywhere; }
 .staff-prompt-citations p { margin: 5px 0 0; color: #5d6b60; font-size: 12px; line-height: 1.5; }
+/* Keep every Playground action on the same polished control scale. */
+.staff-prompt-playground :where(.staff-workflow-title-actions button,.staff-workflow-run-controls>button,.staff-workflow-automation-controls>button,.staff-workflow-refresh,.staff-workflow-prompt-label button,.staff-prompt-playground-controls button){display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:46px;padding:0 16px;border:1px solid #cbd8ca;border-radius:10px;background:#fffefa;color:#405b49;font:650 13px/1.25 'DM Sans',sans-serif;text-align:center;text-decoration:none;cursor:pointer;transition:background .16s ease,border-color .16s ease,color .16s ease,box-shadow .16s ease,transform .16s ease}
+.staff-prompt-playground :where(.staff-workflow-title-actions button,.staff-workflow-refresh,.staff-workflow-prompt-label button){min-height:44px;padding-inline:14px;background:#fffefa;color:#405b49}
+.staff-prompt-playground :where(.staff-workflow-run-controls>button,.staff-workflow-automation-controls>button:not(.staff-workflow-stop),.staff-prompt-playground-controls button){border-color:#365943;background:linear-gradient(180deg,#456d53 0%,#365943 100%);box-shadow:0 3px 8px #2946311c;color:#fff}
+.staff-prompt-playground :where(.staff-workflow-title-actions button,.staff-workflow-run-controls>button,.staff-workflow-automation-controls>button,.staff-workflow-refresh,.staff-workflow-prompt-label button,.staff-prompt-playground-controls button):hover:not(:disabled){border-color:#8eaa92;background-color:#f1f5ef;box-shadow:0 4px 10px #29463115;transform:translateY(-1px)}
+.staff-prompt-playground :where(.staff-workflow-run-controls>button,.staff-workflow-automation-controls>button:not(.staff-workflow-stop),.staff-prompt-playground-controls button):hover:not(:disabled){border-color:#284a37;background:linear-gradient(180deg,#3d634b 0%,#2e503c 100%);box-shadow:0 5px 12px #29463126}
+.staff-prompt-playground :where(.staff-workflow-title-actions button,.staff-workflow-run-controls>button,.staff-workflow-automation-controls>button,.staff-workflow-refresh,.staff-workflow-prompt-label button,.staff-prompt-playground-controls button):focus-visible,.staff-workflow-steps button:focus-visible{outline:3px solid #b58b48;outline-offset:3px}
+.staff-prompt-playground :where(.staff-workflow-title-actions button,.staff-workflow-run-controls>button,.staff-workflow-automation-controls>button,.staff-workflow-refresh,.staff-workflow-prompt-label button,.staff-prompt-playground-controls button):disabled{box-shadow:none;transform:none;cursor:not-allowed}
+.staff-prompt-playground .staff-workflow-run-controls>button:disabled,.staff-prompt-playground .staff-workflow-automation-controls>button:not(.staff-workflow-stop):disabled,.staff-prompt-playground .staff-prompt-playground-controls button:disabled{border-color:#cdd8cc;background:#dce5da;color:#748276}
+.staff-prompt-playground .staff-workflow-automation-controls>.staff-workflow-stop{border-color:#e2caba;background:#fbf1eb;color:#865d44}
+.staff-prompt-playground .staff-workflow-automation-controls>.staff-workflow-stop:hover:not(:disabled){border-color:#c98e6d;background:#f8e9e0;color:#754a34}
+.staff-prompt-playground .staff-workflow-steps button{min-height:68px;padding:12px;border-radius:11px;box-shadow:0 1px 3px #29463108;transition:background .16s ease,border-color .16s ease,box-shadow .16s ease,transform .16s ease}
+.staff-prompt-playground .staff-workflow-steps button:hover:not(:disabled){border-color:#a9bea9;background:#f5f8f3;box-shadow:0 3px 8px #29463110;transform:translateY(-1px)}
+.staff-prompt-playground .staff-workflow-steps button.active{background:#eaf0e8}
+.staff-prompt-playground .staff-workflow-steps button:disabled{cursor:not-allowed}
+.staff-prompt-playground .staff-workflow-handoff-note a,.staff-prompt-playground .staff-workflow-review-items>div>a{display:inline-flex;align-items:center;justify-content:center;min-height:44px;padding:0 14px;border:1px solid #d4dfd2;border-radius:10px;background:#fffefa;color:#405f49;text-decoration:none;text-underline-offset:3px;transition:background .16s ease,border-color .16s ease,color .16s ease}
+.staff-prompt-playground .staff-workflow-handoff-note a:hover,.staff-prompt-playground .staff-workflow-review-items>div>a:hover{border-color:#afc3af;background:#f4f7f2;color:#2e503c}
 @media (max-width: 760px) { .staff-workflow-steps { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width: 560px) { .staff-prompt-playground { padding: 15px 12px; }.staff-prompt-playground-controls { align-items: stretch; flex-direction: column; }.staff-prompt-playground-controls button { width: 100%; }.staff-workflow-steps { grid-template-columns: 1fr; }.staff-workflow-run-controls { align-items: stretch; flex-direction: column; }.staff-workflow-run-controls > button { min-height: 42px; } }

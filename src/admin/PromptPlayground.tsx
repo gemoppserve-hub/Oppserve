@@ -721,17 +721,21 @@ export default function PromptPlayground({ apiCall }: { apiCall: ApiCall }) {
           <option value="groq">Groq · openai/gpt-oss-120b</option><option value="openrouter">OpenRouter · openrouter/free</option><option value="gemini">Gemini · gemini-3.5-flash-lite</option>
         </select>
         <p className="staff-prompt-playground-cost-note">{taskContext?.taskType === 'classify' ? 'Text-only classification review; source facts are not searched or changed.' : 'This task uses live search. Only findings with citations and quotes confirmed on the linked official source can change a card.'}</p>
-        <button type="button" className="staff-weekly-task-run" onClick={() => void runWeeklyTaskPrompt()} disabled={busy || taskComplete || !taskContext?.prompt}>{busy && taskCompletion.startsWith('Running') ? 'Running task…' : 'Run this task with AI'}</button>
+        <button type="button" className="staff-weekly-task-run" onClick={() => void runWeeklyTaskPrompt()} disabled={busy || taskComplete || !taskContext?.prompt}>
+          <svg aria-hidden="true" viewBox="0 0 20 20" focusable="false"><path d="M10 2.5 11.8 8.2 17.5 10l-5.7 1.8L10 17.5l-1.8-5.7L2.5 10l5.7-1.8L10 2.5Z"/><path d="m15.4 2 .8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8.8-2.2Z"/></svg>
+          {busy && taskCompletion.startsWith('Running') ? 'Running task…' : 'Run this task with AI'}
+        </button>
         <label htmlFor="staff-weekly-task-result">Task result · review before applying</label>
         <textarea id="staff-weekly-task-result" value={taskManualResult} onChange={event => { setTaskManualResult(event.target.value); setTaskCitations([]); setTaskResultProvider('manual'); setTaskResultModel('') }} rows={12} placeholder="Run the task above or paste its complete JSON result here." disabled={busy || taskComplete} />
         {taskCitations.length > 0 && <div className="staff-weekly-task-citations"><strong>Search citations attached</strong><ul>{taskCitations.map(item => <li key={item.url}><a href={item.url} target="_blank" rel="noreferrer">{item.title || item.url}</a></li>)}</ul></div>}
         {taskResultProvider === 'manual' && taskManualResult.trim() && <p className="staff-prompt-no-citations">Pasted citations are unverified. The server will leave factual changes untouched unless its linked-source checks confirm them.</p>}
       </>}
       <div className="staff-weekly-task-workspace-actions">
-        <button type="button" className="staff-primary-action" onClick={() => void completeWeeklyTask()} disabled={busy || taskComplete || (taskContext?.taskType !== 'publish' && !taskManualResult.trim())}>
+        <button type="button" className="staff-weekly-task-apply" onClick={() => void completeWeeklyTask()} disabled={busy || taskComplete || (taskContext?.taskType !== 'publish' && !taskManualResult.trim())}>
+          {taskComplete ? <svg aria-hidden="true" viewBox="0 0 20 20" focusable="false"><path d="m4.5 10.3 3.6 3.6 7.4-7.5"/></svg> : null}
           {taskComplete ? 'Task complete' : taskContext?.taskType === 'publish' ? 'Run publication gate' : taskContext?.taskType === 'classify' ? 'Apply reviewed classifications' : 'Apply verified findings and complete'}
         </button>
-        <a href="#staff-drafts">Open Drafts</a>
+        <a href="#staff-drafts" className="staff-weekly-task-drafts-link">Open Drafts <span aria-hidden="true">→</span></a>
       </div>
       {taskCompletion && <p className="staff-weekly-task-feedback" role="status">{taskCompletion}</p>}
     </div> : <>
