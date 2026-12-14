@@ -796,7 +796,7 @@
 .staff-source-fields-disclosure{grid-column:1/-1}.staff-source-fields-disclosure .staff-source-specialties{margin:0 16px 14px;padding:10px 0 0;border:0;border-top:1px solid #e3e0d7}
 
 /* Weekly task calendar and history follow the same spacious, readable admin card system. */
-.staff-console .weekly-task-schedule{display:grid;gap:18px;margin:20px 0 30px;padding:22px;border:1px solid #d5ded3;border-radius:18px;background:#f5f7f2}
+.staff-console .weekly-task-schedule{display:grid;grid-template-columns:minmax(0,1fr);gap:18px;margin:20px 0 30px;padding:22px;border:1px solid #d5ded3;border-radius:18px;background:#f5f7f2}
 .staff-console .weekly-task-schedule-head{display:flex;align-items:flex-end;justify-content:space-between;gap:18px;padding-bottom:16px;border-bottom:1px solid #dfe6dc}
 .staff-console .weekly-task-schedule-tools{display:flex;align-items:center;justify-content:flex-end;flex-wrap:wrap;gap:9px}
 .staff-console .weekly-task-schedule-head h3,.staff-console .weekly-task-history-head h3{margin:5px 0 0;color:#2e4938;font:600 21px/1.25 'Manrope',sans-serif}
@@ -806,10 +806,19 @@
 .staff-console .weekly-task-save-state.is-saving{border-color:#e5d9bf;background:#f8f2e7;color:#816b43}
 .staff-console .weekly-task-save-state.is-saving i{background:#bd984f}
 .staff-console .weekly-task-days{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
-.staff-console .weekly-task-day{min-width:0;display:grid;grid-template-columns:minmax(0,1fr);gap:13px;padding:16px;border:1px solid #dce4d9;border-radius:14px;background:#fffefa;box-shadow:0 3px 10px #253b2d08}
-.staff-console .weekly-task-day-head{display:flex;align-items:center;gap:10px;padding-bottom:10px;border-bottom:1px solid #edf0ea}
-.staff-console .weekly-task-day-head>span{display:grid;place-items:center;width:30px;height:30px;border:1px solid #dfd7c1;border-radius:50%;background:#f6f3e9;color:#8a7447;font-size:11px;font-weight:700}
-.staff-console .weekly-task-day-head h4{margin:0;color:#304b39;font:600 17px 'Manrope',sans-serif}
+.staff-console .weekly-task-day{min-width:0;display:block;padding:0;overflow:hidden;border:1px solid #dce4d9;border-radius:14px;background:#fffefa;box-shadow:0 3px 10px #253b2d08}
+.staff-console .weekly-task-day-head{min-height:76px;display:flex;align-items:center;gap:12px;padding:12px 15px;list-style:none;cursor:pointer}
+.staff-console .weekly-task-day-head::-webkit-details-marker{display:none}
+.staff-console .weekly-task-day-number{display:grid;place-items:center;width:32px;height:32px;flex:0 0 32px;border:1px solid #dfd7c1;border-radius:50%;background:#f6f3e9;color:#8a7447;font-size:11px;font-weight:700}
+.staff-console .weekly-task-day-overview{min-width:0;display:grid;gap:4px;flex:1;color:#304b39}
+.staff-console .weekly-task-day-overview strong{font:650 16px 'Manrope',sans-serif}
+.staff-console .weekly-task-day-overview small{color:#68786c;font-size:12px;line-height:1.4}
+.staff-console .weekly-task-day-overview i{padding-inline:6px;color:#a28b58;font-style:normal}
+.staff-console .weekly-task-day-head::after{content:"";width:9px;height:9px;flex:0 0 9px;margin-left:7px;border-right:2px solid #688071;border-bottom:2px solid #688071;transform:rotate(45deg) translateY(-2px);transition:transform .16s ease}
+.staff-console .weekly-task-day[open]>.weekly-task-day-head{border-bottom:1px solid #e4eae1;background:#f8faf6}
+.staff-console .weekly-task-day[open]>.weekly-task-day-head::after{transform:rotate(225deg) translate(-2px,-1px)}
+.staff-console .weekly-task-day-head:focus-visible{outline:3px solid #a18448;outline-offset:-3px}
+.staff-console .weekly-task-day-fields{display:grid;grid-template-columns:minmax(0,1fr);gap:13px;padding:15px}
 .staff-console .weekly-task-day label{min-width:0;display:grid;gap:7px;color:#516456;font-size:13px;font-weight:650}
 .staff-console .weekly-task-day label>span{display:block}
 .staff-console .weekly-task-day select{box-sizing:border-box;width:100%;min-height:46px;padding:0 38px 0 12px;border:1px solid #ccd8ca;border-radius:10px;background-color:#fff;color:#304537;font:500 14px/1.4 'DM Sans',sans-serif}
@@ -833,5 +842,5 @@
 .staff-console .weekly-task-open:hover{border-color:#9fb69f;background:#edf4eb}
 .staff-console .weekly-task-open>span{font-size:17px}
 .staff-console .weekly-task-list+.staff-empty{margin-top:10px}
-@media(max-width:780px){.staff-console .weekly-task-schedule{padding:18px}.staff-console .weekly-task-days{grid-template-columns:1fr}.staff-console .weekly-task-row{grid-template-columns:minmax(0,1fr);align-items:stretch}.staff-console .weekly-task-open{justify-self:start}}
-@media(max-width:520px){.staff-console .weekly-task-schedule{gap:14px;margin-block:16px 24px;padding:14px;border-radius:15px}.staff-console .weekly-task-schedule-head{align-items:flex-start;flex-direction:column;gap:11px}.staff-console .weekly-task-schedule-tools{justify-content:flex-start}.staff-console .weekly-task-schedule-head h3,.staff-console .weekly-task-history-head h3{font-size:19px}.staff-console .weekly-task-schedule-head p{font-size:13px}.staff-console .weekly-task-day{gap:11px;padding:13px}.staff-console .weekly-task-day select{min-height:44px;font-size:13px}.staff-console .weekly-task-row{gap:13px;padding:14px}.staff-console .weekly-task-open{width:100%}.staff-console .weekly-task-row-meta{gap:6px 10px;font-size:11px}}
+@media(max-width:780px){.staff-console .weekly-task-schedule{padding:18px}.staff-console .weekly-task-days{grid-template-columns:1fr}}
+@media(max-width:520px){.staff-console .weekly-task-schedule{gap:14px;margin-block:16px 24px;padding:14px;border-radius:15px}.staff-console .weekly-task-schedule-head{align-items:flex-start;flex-direction:column;gap:11px}.staff-console .weekly-task-schedule-tools{justify-content:flex-start}.staff-console .weekly-task-schedule-head h3,.staff-console .weekly-task-history-head h3{font-size:19px}.staff-console .weekly-task-schedule-head p{font-size:13px}.staff-console .weekly-task-day-head{min-height:70px;padding:11px 12px}.staff-console .weekly-task-day-fields{gap:11px;padding:12px}.staff-console .weekly-task-day select{min-height:44px;font-size:13px}.staff-console .weekly-task-row{grid-template-columns:minmax(0,1fr);gap:13px;padding:14px}.staff-console .weekly-task-open{justify-self:stretch;width:100%}.staff-console .weekly-task-row-meta{gap:6px 10px;font-size:11px}}
