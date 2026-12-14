@@ -467,8 +467,16 @@ function cursorParam(cursor: CandidateCursor): string {
   return btoa(JSON.stringify(cursor)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '')
 }
 
-type WeeklyTask = { taskId: string; day: string; date?: string; taskType: string; status: string; runId: string | null; leadTitle: string | null; lastError: string | null; attempts: number; stage?: string; manualRequired?: boolean; scope?: string; prompt?: string | null; result?: string | null; citations?: unknown[]; nextRetryDate?: string | null }
+type WeeklyTask = { taskId: string; day: string; date?: string; taskOrder?: number; taskType: string; status: string; runId: string | null; leadTitle: string | null; lastError: string | null; attempts: number; stage?: string; manualRequired?: boolean; scope?: string; prompt?: string | null; result?: string | null; citations?: unknown[]; nextRetryDate?: string | null }
 const weeklyDays = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']
+const weeklyTaskLabels: Record<string, string> = {
+  discover: 'Find new opportunities', verify: 'Verify current details', refine: 'Fill important gaps',
+  classify: 'Review classification', update: 'Recheck older details and duplicates', publish: 'Review eligible cards for publication',
+}
+const weeklyTaskStatuses: Record<string, string> = {
+  queued: 'Queued', running: 'In progress', complete: 'Complete', completed: 'Complete',
+  waiting_quota: 'Waiting for quota', manual_required: 'Needs a manual step', failed: 'Failed',
+}
 const defaultWeeklyCore: Record<string, string> = {
   Sunday: 'discover', Monday: 'refine', Tuesday: 'verify', Wednesday: 'update',
   Thursday: 'discover', Friday: 'refine', Saturday: 'publish',
@@ -518,11 +526,29 @@ function WeeklyTaskMonitor({ apiCall, onOpenPlayground }: { apiCall: typeof api;
     finally { setSaving(false) }
   }
   return <section id="staff-weekly-tasks" className="staff-section staff-admin-section" aria-labelledby="weekly-tasks-title">
-    <div className="staff-section-head"><div><div className="staff-eyebrow">AUTOMATED RESEARCH</div><h2 id="weekly-tasks-title" tabIndex={-1}>Weekly tasks</h2></div><button type="button" onClick={() => { setLoading(true); void load() }} disabled={loading}>Refresh</button></div>
+    <div className="staff-section-head"><div><div className="staff-eyebrow">AUTOMATED RESEARCH</div><h2 id="weekly-tasks-title" tabIndex={-1}>Weekly tasks</h2></div></div>
     <p className="staff-section-intro">Set a core task and an optional follow-up for each day. If a search task reaches a free-provider limit, the scheduler can continue with the follow-up while the core task waits for its next-day retry.</p>
     {error && <div className="staff-inline-error" role="status">{error}</div>}
-    <div className="weekly-task-schedule"><h3>Daily focus</h3>{weeklyDays.map(day => <div className="weekly-task-day" key={day}><label>{day} · Core task<select value={schedule[day] ?? defaultWeeklyCore[day]} onChange={event => void updateDay(day, event.target.value)} disabled={saving}><option value="discover">Find new opportunities</option><option value="verify">Verify current details</option><option value="refine">Fill important gaps</option><option value="classify">Review classification</option><option value="update">Recheck older details and duplicates</option><option value="publish">Review eligible cards for publication</option></select></label><label>{day} · Optional follow-up<select value={secondarySchedule[day] ?? 'classify'} onChange={event => void updateDay(day, schedule[day] ?? defaultWeeklyCore[day], event.target.value)} disabled={saving}><option value="">No follow-up</option><option value="discover">Find new opportunities</option><option value="verify">Verify current details</option><option value="refine">Fill important gaps</option><option value="classify">Review classification</option><option value="update">Recheck older details and duplicates</option><option value="publish">Review eligible cards for publication</option></select></label></div>)}</div>
-    <h3>Task history</h3>{loading ? <p>Loading weekly tasks…</p> : tasks.length ? <div className="weekly-task-list">{tasks.map(task => <article key={task.taskId} className="weekly-task-row"><div><strong>{task.day} · {task.taskType}</strong><span>{task.leadTitle ?? 'Daily task'} · {task.status}</span>{task.lastError && <small>{task.lastError}</small>}{task.nextRetryDate && <small>Next retry: {task.nextRetryDate}</small>}<small>{task.attempts} retry days</small></div><button type="button" onClick={() => onOpenPlayground(task)}>{task.status === 'manual_required' ? 'Review saved task' : 'Open in AI playground'}</button></article>)}</div> : !error && <p>No scheduled tasks are recorded yet.</p>}
+    <div className="weekly-task-schedule">
+      <div className="weekly-task-schedule-head"><div><div className="staff-eyebrow">EDITABLE CALENDAR</div><h3>Daily focus</h3><p>Choose the main task for each day and an optional task to use if capacity remains.</p></div><div className="weekly-task-schedule-tools"><span className={`weekly-task-save-state${saving ? ' is-saving' : ''}`} role="status"><i aria-hidden="true" />{saving ? 'Saving changes…' : 'Schedule saves automatically'}</span><button className="staff-refresh" type="button" onClick={() => { setLoading(true); void load() }} disabled={loading}><span aria-hidden="true">↻</span>{loading ? 'Refreshing…' : 'Refresh'}</button></div></div>
+      <div className="weekly-task-days">{weeklyDays.map((day, index) => <article className="weekly-task-day" key={day}>
+        <div className="weekly-task-day-head"><span>{String(index + 1).padStart(2, '0')}</span><h4>{day}</h4></div>
+        <label><span>Core task</span><select value={schedule[day] ?? defaultWeeklyCore[day]} onChange={event => void updateDay(day, event.target.value)} disabled={saving}><option value="discover">Find new opportunities</option><option value="verify">Verify current details</option><option value="refine">Fill important gaps</option><option value="classify">Review classification</option><option value="update">Recheck older details and duplicates</option><option value="publish">Review eligible cards for publication</option></select></label>
+        <label><span>Optional follow-up</span><select value={secondarySchedule[day] ?? ''} onChange={event => void updateDay(day, schedule[day] ?? defaultWeeklyCore[day], event.target.value)} disabled={saving}><option value="">No follow-up</option><option value="discover">Find new opportunities</option><option value="verify">Verify current details</option><option value="refine">Fill important gaps</option><option value="classify">Review classification</option><option value="update">Recheck older details and duplicates</option><option value="publish">Review eligible cards for publication</option></select></label>
+      </article>)}</div>
+    </div>
+    <div className="weekly-task-history-head"><div><div className="staff-eyebrow">RECENT ACTIVITY</div><h3>Task history</h3></div>{!loading && <span>{tasks.length} {tasks.length === 1 ? 'task' : 'tasks'}</span>}</div>
+    {loading ? <div className="staff-empty"><b>Loading task history</b><p>Fetching recent scheduled work.</p></div> : tasks.length ? <div className="weekly-task-list">{tasks.map(task => {
+      const status = weeklyTaskStatuses[task.status] ?? task.status.replaceAll('_', ' ')
+      const statusClass = task.status.replace(/[^a-z0-9_-]/gi, '')
+      return <article key={task.taskId} className="weekly-task-row">
+        <div className="weekly-task-row-content"><div className="weekly-task-row-heading"><strong>{task.day}{task.date ? ` · ${task.date}` : ''}</strong><span className={`weekly-task-status is-${statusClass}`}>{status}</span></div>
+          <p>{task.leadTitle || 'Daily workflow task'} <span>· {task.taskOrder === 1 ? 'Optional follow-up' : 'Core task'}</span></p>
+          <div className="weekly-task-row-meta"><span>{weeklyTaskLabels[task.taskType] ?? task.taskType}</span><span>{task.attempts} {task.attempts === 1 ? 'retry' : 'retries'}</span>{task.nextRetryDate && <span>Next retry {task.nextRetryDate}</span>}</div>
+          {task.lastError && <small className="weekly-task-error">{task.lastError}</small>}
+        </div><button type="button" className="weekly-task-open" onClick={() => onOpenPlayground(task)}>{task.status === 'manual_required' ? 'Review saved task' : 'Open in AI playground'}<span aria-hidden="true">→</span></button>
+      </article>
+    })}</div> : !error && <div className="staff-empty"><span aria-hidden="true">✓</span><b>No scheduled tasks yet</b><p>Completed and pending work will appear here.</p></div>}
   </section>
 }
 
