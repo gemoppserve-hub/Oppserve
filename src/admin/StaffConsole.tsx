@@ -1211,7 +1211,7 @@ export default function StaffConsole() {
   useEffect(() => {
     const allowedSections = new Set([
       'staff-drafts', 'staff-sources', 'staff-published', 'staff-archived',
-      ...(role === 'administrator' ? ['staff-operations', 'staff-playground', 'staff-access'] : []),
+      ...(role === 'administrator' ? ['staff-operations', 'staff-weekly-tasks', 'staff-playground', 'staff-access'] : []),
     ])
     const syncFromLocation = () => {
       const requested = window.location.hash.slice(1)
