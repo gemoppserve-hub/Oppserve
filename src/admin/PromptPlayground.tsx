@@ -715,6 +715,15 @@ export default function PromptPlayground({ apiCall }: { apiCall: ApiCall }) {
       </div>
       {taskContext?.prompt && <details className="staff-weekly-task-prompt"><summary>Task instructions and records</summary><pre>{taskContext.prompt}</pre></details>}
       {!taskContext?.prompt && taskContext?.taskType !== 'publish' && <p className="staff-prompt-playground-error" role="status">The scheduled task has not produced its scoped prompt yet. Refresh Weekly Tasks after the task starts.</p>}
+      {taskContext?.taskType !== 'publish' && <section className={`staff-weekly-task-manual${taskContext?.manualRequired ? ' is-required' : ''}`} aria-labelledby="staff-weekly-task-manual-title">
+        <div><span className="staff-eyebrow">TASK RESULT</span><h5 id="staff-weekly-task-manual-title">{taskContext?.manualRequired ? 'Finish this task with a pasted result' : 'Paste or review an AI result'}</h5><p>{taskContext?.manualRequired ? 'This task needs a manual step. Copy the instructions above, run them in another AI, then paste its complete response here.' : 'You can run the task with AI below, or paste a complete response from another AI here. Review the result before saving.'}</p></div>
+        <label htmlFor="staff-weekly-task-manual-result">Complete AI response</label>
+        <textarea id="staff-weekly-task-manual-result" value={taskManualResult} onChange={event => { setTaskManualResult(event.target.value); setTaskCitations([]); setTaskResultProvider('manual'); setTaskResultModel('') }} rows={10} placeholder="Paste the complete JSON response from another AI here." disabled={busy || taskComplete} />
+        {taskResultProvider === 'manual' && taskManualResult.trim() && <p className="staff-prompt-no-citations">Pasted citations are unverified. The server will leave factual changes untouched unless its linked-source checks confirm them.</p>}
+        <button type="button" className="staff-weekly-task-apply" onClick={() => void completeWeeklyTask()} disabled={busy || taskComplete || !taskManualResult.trim()}>
+          {taskComplete ? 'Task complete' : taskResultProvider === 'manual' ? 'Save manual result and complete' : taskContext?.taskType === 'classify' ? 'Apply reviewed classifications' : 'Apply result and complete task'}
+        </button>
+      </section>}
       {taskContext?.taskType !== 'publish' && <>
         <label htmlFor="staff-weekly-task-provider">AI model for this task</label>
         <select id="staff-weekly-task-provider" value={selectedProvider} onChange={event => setSelectedProvider(event.target.value as typeof selectedProvider)} disabled={busy || taskComplete}>
@@ -723,18 +732,15 @@ export default function PromptPlayground({ apiCall }: { apiCall: ApiCall }) {
         <p className="staff-prompt-playground-cost-note">{taskContext?.taskType === 'classify' ? 'Text-only classification review; source facts are not searched or changed.' : 'This task uses live search. Only findings with citations and quotes confirmed on the linked official source can change a card.'}</p>
         <button type="button" className="staff-weekly-task-run" onClick={() => void runWeeklyTaskPrompt()} disabled={busy || taskComplete || !taskContext?.prompt}>
           <svg aria-hidden="true" viewBox="0 0 20 20" focusable="false"><path d="M10 2.5 11.8 8.2 17.5 10l-5.7 1.8L10 17.5l-1.8-5.7L2.5 10l5.7-1.8L10 2.5Z"/><path d="m15.4 2 .8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8.8-2.2Z"/></svg>
-          {busy && taskCompletion.startsWith('Running') ? 'Running task…' : 'Run this task with AI'}
+          {busy && taskCompletion.startsWith('Running') ? 'Running task…' : taskContext?.manualRequired ? 'Retry task with AI' : 'Run this task with AI'}
         </button>
-        <label htmlFor="staff-weekly-task-result">Task result · review before applying</label>
-        <textarea id="staff-weekly-task-result" value={taskManualResult} onChange={event => { setTaskManualResult(event.target.value); setTaskCitations([]); setTaskResultProvider('manual'); setTaskResultModel('') }} rows={12} placeholder="Run the task above or paste its complete JSON result here." disabled={busy || taskComplete} />
         {taskCitations.length > 0 && <div className="staff-weekly-task-citations"><strong>Search citations attached</strong><ul>{taskCitations.map(item => <li key={item.url}><a href={item.url} target="_blank" rel="noreferrer">{item.title || item.url}</a></li>)}</ul></div>}
-        {taskResultProvider === 'manual' && taskManualResult.trim() && <p className="staff-prompt-no-citations">Pasted citations are unverified. The server will leave factual changes untouched unless its linked-source checks confirm them.</p>}
       </>}
       <div className="staff-weekly-task-workspace-actions">
-        <button type="button" className="staff-weekly-task-apply" onClick={() => void completeWeeklyTask()} disabled={busy || taskComplete || (taskContext?.taskType !== 'publish' && !taskManualResult.trim())}>
+        {taskContext?.taskType === 'publish' && <button type="button" className="staff-weekly-task-apply" onClick={() => void completeWeeklyTask()} disabled={busy || taskComplete}>
           {taskComplete ? <svg aria-hidden="true" viewBox="0 0 20 20" focusable="false"><path d="m4.5 10.3 3.6 3.6 7.4-7.5"/></svg> : null}
-          {taskComplete ? 'Task complete' : taskContext?.taskType === 'publish' ? 'Run publication gate' : taskContext?.taskType === 'classify' ? 'Apply reviewed classifications' : 'Apply verified findings and complete'}
-        </button>
+          {taskComplete ? 'Task complete' : 'Run publication gate'}
+        </button>}
         <a href="#staff-drafts" className="staff-weekly-task-drafts-link">Open Drafts <span aria-hidden="true">→</span></a>
       </div>
       {taskCompletion && <p className="staff-weekly-task-feedback" role="status">{taskCompletion}</p>}
