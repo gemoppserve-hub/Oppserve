@@ -5,6 +5,8 @@ import { applyResearchFollowUpUpdates } from '../editorial/opportunity-draft-sto
 import { acceptPromptWorkflowReviewItem, dismissPromptWorkflowReviewItem, draftPendingPromptWorkflowItems, draftPromptWorkflowItems, listPromptWorkflowReviewItems } from './prompt-workflow-review-store.js'
 import { fields, opportunityTypes, participationFormats } from '../../src/domain/taxonomy.js'
 import { compactOrganizerLabel } from '../../src/domain/organizer.js'
+import { researchWorkflowPrompt } from '../../src/domain/research-workflow-prompts.js'
+import { completeManualWeeklyResearchTask } from './scheduled-prompt-workflow.js'
 
 export interface AdminResearchWorkflowEnv {
   CATALOGUE_DB?: D1Database
@@ -34,6 +36,21 @@ function sameOrigin(request: Request): boolean {
 
 function currentDateCairo(): string {
   return new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Cairo', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date())
+}
+
+async function knownOpportunityContext(db: D1Database): Promise<string> {
+  const rows = await db.prepare(`SELECT o.title, o.organizer, o.opportunity_type,
+      (SELECT starts_on FROM opportunity_claims c WHERE c.opportunity_id = o.opportunity_id AND c.claim_kind = 'deadline') AS deadline,
+      (SELECT starts_on FROM opportunity_claims c WHERE c.opportunity_id = o.opportunity_id AND c.claim_kind = 'event_date') AS event_date
+    FROM opportunities o
+    WHERE o.editorial_state IN ('published', 'draft', 'in_review', 'archived')
+    ORDER BY o.updated_at DESC, o.opportunity_id`).all<{
+      title: string; organizer: string; opportunity_type: string; deadline: string | null; event_date: string | null
+    }>()
+  return JSON.stringify((rows.results ?? []).map(item => ({
+    title: item.title, organizer: item.organizer, type: item.opportunity_type,
+    deadline: item.deadline, eventDate: item.event_date,
+  })))
 }
 
 async function recordReviewQueueError(env: AdminResearchWorkflowEnv, runId: string, code: string | null): Promise<void> {
@@ -117,14 +134,41 @@ export async function handleAdminResearchWorkflowRequest(
       const [schedule, taskRows] = await Promise.all([
         env.CATALOGUE_DB.prepare('SELECT weekday, task_type, secondary_task_type FROM weekly_research_schedule ORDER BY weekday').all<{ weekday: number; task_type: string; secondary_task_type: string | null }>(),
         env.CATALOGUE_DB.prepare(`SELECT task_id, task_date, weekday, task_order, task_type, status, run_id, last_error, retry_attempts, playground_path,
-          task_prompt, task_result, task_citations_json, next_retry_date FROM weekly_research_tasks ORDER BY task_date DESC LIMIT 14`).all<{
+          task_stage_id, task_prompt, task_result, task_citations_json, provider_id, requested_model_id, next_retry_date FROM weekly_research_tasks ORDER BY task_date DESC LIMIT 14`).all<{
             task_id: string; task_date: string; weekday: number; task_order: number; task_type: string; status: string; run_id: string | null;
-            last_error: string | null; retry_attempts: number; playground_path: string; task_prompt: string | null;
-            task_result: string | null; task_citations_json: string; next_retry_date: string | null
+            last_error: string | null; retry_attempts: number; playground_path: string; task_stage_id: string | null; task_prompt: string | null;
+            task_result: string | null; task_citations_json: string; provider_id: string | null; requested_model_id: string | null; next_retry_date: string | null
           }>(),
       ])
       const taskNames: Record<string, string> = { discover: 'discover', verify: 'verify', refine: 'refine', classify: 'classify', update: 'update', publish: 'publish' }
-      const tasks = (taskRows.results ?? []).map(task => ({ taskId: task.task_id, day: task.weekday, date: task.task_date, taskOrder: task.task_order, taskType: taskNames[task.task_type] ?? task.task_type, status: task.status, runId: task.run_id, leadTitle: null, lastError: task.last_error, attempts: task.retry_attempts, playgroundPath: task.playground_path, stage: task.task_type === 'discover' ? 'discover' : 'enrich', manualRequired: task.status === 'manual_required', scope: task.task_type === 'discover' ? 'Find and qualify up to 10 new leads' : `Review saved ${task.task_type} research for existing opportunities`, prompt: task.task_prompt, result: task.task_result, citations: JSON.parse(task.task_citations_json || '[]') as unknown, nextRetryDate: task.next_retry_date }))
+      const discoverRunIds = [...new Set((taskRows.results ?? []).flatMap(task => task.task_type === 'discover' && task.run_id ? [task.run_id] : []))]
+      const completedByRun = new Map<string, Set<string>>()
+      if (discoverRunIds.length) {
+        const marks = discoverRunIds.map(() => '?').join(', ')
+        const completed = await env.CATALOGUE_DB.prepare(`SELECT run_id, stage_id FROM prompt_workflow_stage_results WHERE run_id IN (${marks})`).bind(...discoverRunIds).all<{ run_id: string; stage_id: string }>()
+        for (const item of completed.results ?? []) completedByRun.set(item.run_id, new Set([...(completedByRun.get(item.run_id) ?? []), item.stage_id]))
+      }
+      const taskStageOrder = ['discover', 'qualify', 'classify', 'format']
+      const tasks = (taskRows.results ?? []).map(task => {
+        const completedStages = task.run_id ? completedByRun.get(task.run_id) ?? new Set<string>() : new Set<string>()
+        const nextDiscoverStage = taskStageOrder.find(stage => !completedStages.has(stage)) ?? 'format'
+        const stage = task.task_type === 'discover' ? nextDiscoverStage : task.task_type
+        return { taskId: task.task_id, day: task.weekday, date: task.task_date, taskOrder: task.task_order, taskType: taskNames[task.task_type] ?? task.task_type, status: task.status, runId: task.run_id, leadTitle: null, lastError: task.last_error, attempts: task.retry_attempts, playgroundPath: task.playground_path, taskStageId: task.task_stage_id, storedPrompt: task.task_prompt, stage, manualRequired: task.status === 'manual_required' || task.status === 'waiting_quota' || task.status === 'failed', scope: task.task_type === 'discover' ? `Resume the saved lead-finding stages at ${stage}` : `Complete the ${task.task_type} task using its scoped research prompt`, prompt: task.task_prompt, result: task.task_result, citations: JSON.parse(task.task_citations_json || '[]') as unknown, providerId: task.provider_id, requestedModelId: task.requested_model_id, nextRetryDate: task.next_retry_date }
+      })
+      for (const task of tasks) {
+        if (task.taskType !== 'discover' || !task.runId) continue
+        const run = await env.CATALOGUE_DB.prepare('SELECT as_of_date FROM prompt_workflow_runs WHERE run_id = ?').bind(task.runId).first<{ as_of_date: string }>()
+        if (!run) continue
+        const previousStage = task.stage === 'discover' ? null : taskStageOrder[Math.max(0, taskStageOrder.indexOf(task.stage) - 1)]
+        const previous = previousStage
+          ? (await env.CATALOGUE_DB.prepare('SELECT response_text FROM prompt_workflow_stage_results WHERE run_id = ? AND stage_id = ?').bind(task.runId, previousStage).first<{ response_text: string }>())?.response_text ?? ''
+          : ''
+        const storedPromptMatches = task.taskStageId === task.stage
+        const known = task.stage === 'discover' ? await knownOpportunityContext(env.CATALOGUE_DB) : ''
+        task.prompt = storedPromptMatches && task.storedPrompt
+          ? task.storedPrompt
+          : researchWorkflowPrompt(task.stage as 'discover' | 'qualify' | 'classify' | 'format', previous, known, run.as_of_date)
+      }
       return json({ schedule: (schedule.results ?? []).map(item => ({ weekday: item.weekday, taskType: taskNames[item.task_type] ?? item.task_type, secondaryTaskType: item.secondary_task_type ? taskNames[item.secondary_task_type] ?? item.secondary_task_type : null })), tasks })
     } catch { return json({ error: 'database_error' }, 500) }
   }
@@ -132,16 +176,52 @@ export async function handleAdminResearchWorkflowRequest(
   const taskCompleteMatch = url.pathname.match(/^\/api\/admin\/research-workflow\/schedule\/tasks\/([a-z0-9:_-]{1,120})\/complete$/i)
   if (taskCompleteMatch && method === 'POST') {
     const payload = await readJson(request, 1_010_000)
-    const parsed = z.object({ result: z.string().max(1_000_000).optional() }).strict().safeParse(payload ?? {})
+    const parsed = z.object({
+      result: z.string().max(1_000_000).optional(),
+      citations: z.array(z.object({ url: z.string().url().max(2_048), title: z.string().max(300).nullable(), excerpt: z.string().max(1_000).nullable() }).strict()).max(40).optional(),
+      provider: z.enum(['groq', 'openrouter', 'gemini', 'cloudflare_workers_ai', 'manual', 'system']).optional(),
+      requestedModel: z.string().max(160).optional(),
+    }).strict().safeParse(payload ?? {})
     if (!parsed.success) return json({ error: 'invalid_request' }, 400)
+    const citations = parsed.data.citations ?? []
+    if (citations.some(item => { try { return new URL(item.url).protocol !== 'https:' } catch { return true } })) return json({ error: 'invalid_request' }, 400)
     const now = new Date().toISOString()
     try {
-      const result = await env.CATALOGUE_DB.prepare(`UPDATE weekly_research_tasks SET status = 'complete',
-        task_result = COALESCE(?, task_result), completed_at = ?, lease_until = NULL, next_retry_date = NULL,
-        last_error = NULL, updated_at = ? WHERE task_id = ? AND status IN ('manual_required', 'waiting_quota', 'failed', 'queued')`)
-        .bind(parsed.data.result ?? null, now, now, taskCompleteMatch[1]).run()
-      if (result.meta.changes !== 1) return json({ error: 'task_not_ready_for_completion' }, 409)
-      return json({ taskId: taskCompleteMatch[1], status: 'complete', completedAt: now })
+      const task = await env.CATALOGUE_DB.prepare(`SELECT task_type, run_id, task_result, task_citations_json, provider_id, requested_model_id
+        FROM weekly_research_tasks WHERE task_id = ? AND status IN ('manual_required', 'waiting_quota', 'failed', 'queued') LIMIT 1`)
+        .bind(taskCompleteMatch[1]).first<{ task_type: string; run_id: string | null; task_result: string | null; task_citations_json: string; provider_id: string | null; requested_model_id: string | null }>()
+      if (!task) return json({ error: 'task_not_ready_for_completion' }, 409)
+      const response = parsed.data.result ?? task.task_result ?? ''
+      const storedCitations = JSON.parse(task.task_citations_json || '[]') as Array<{ url: string; title: string | null; excerpt: string | null }>
+      const effectiveCitations = parsed.data.result !== undefined ? citations : parsed.data.citations ?? storedCitations
+      let completion: { ok: boolean; reason?: string; applied: number; mergedDuplicates: number; unresolvedDuplicates: number; unresolvedFindings: number }
+      if (task.task_type === 'discover') {
+        if (!task.run_id) return json({ error: 'task_run_required' }, 409)
+        const stages = await env.CATALOGUE_DB.prepare("SELECT stage_id FROM prompt_workflow_stage_results WHERE run_id = ? AND stage_id IN ('discover', 'qualify', 'classify', 'format')")
+          .bind(task.run_id).all<{ stage_id: string }>()
+        const completedStages = new Set((stages.results ?? []).map(item => item.stage_id))
+        completion = ['discover', 'qualify', 'classify', 'format'].every(stage => completedStages.has(stage))
+          ? { ok: true, applied: 0, mergedDuplicates: 0, unresolvedDuplicates: 0, unresolvedFindings: 0 }
+          : { ok: false, reason: 'discovery_stages_incomplete', applied: 0, mergedDuplicates: 0, unresolvedDuplicates: 0, unresolvedFindings: 0 }
+      } else {
+        if (task.task_type !== 'publish' && !response.trim()) return json({ error: 'task_result_required' }, 400)
+        completion = await completeManualWeeklyResearchTask(env, {
+          taskId: taskCompleteMatch[1], editorId: auth.principalId, response, citations: effectiveCitations,
+        })
+      }
+      const status = completion.ok ? 'complete' : 'manual_required'
+      await env.CATALOGUE_DB.prepare(`UPDATE weekly_research_tasks SET status = ?, task_result = ?, task_citations_json = ?,
+        provider_id = COALESCE(?, provider_id), requested_model_id = COALESCE(?, requested_model_id), completed_at = ?,
+        lease_until = NULL, next_retry_date = NULL, last_error = ?, updated_at = ? WHERE task_id = ?`)
+        .bind(status, response, JSON.stringify(effectiveCitations), parsed.data.provider ?? null, parsed.data.requestedModel ?? null,
+          completion.ok ? now : null, completion.ok ? null : completion.reason ?? 'task_findings_need_review', now, taskCompleteMatch[1]).run()
+      if (!completion.ok) return json({ error: completion.reason ?? 'task_findings_need_review', applied: completion.applied,
+        mergedDuplicates: completion.mergedDuplicates, unresolvedDuplicates: completion.unresolvedDuplicates,
+        unresolvedFindings: completion.unresolvedFindings }, 409)
+      await env.CATALOGUE_DB.prepare(`UPDATE prompt_workflow_runs SET workflow_status = 'complete', lease_until = NULL, last_error_code = NULL, updated_at = ?
+        WHERE run_id = (SELECT run_id FROM weekly_research_tasks WHERE task_id = ?)`)
+        .bind(now, taskCompleteMatch[1]).run()
+      return json({ taskId: taskCompleteMatch[1], status, completedAt: now, ...completion })
     } catch { return json({ error: 'database_error' }, 500) }
   }
 
@@ -184,9 +264,10 @@ export async function handleAdminResearchWorkflowRequest(
     const now = new Date().toISOString()
     const runId = crypto.randomUUID()
     try {
+      const knownOpportunities = await knownOpportunityContext(env.CATALOGUE_DB)
       await env.CATALOGUE_DB.prepare('INSERT INTO prompt_workflow_runs (run_id, as_of_date, created_at, updated_at) VALUES (?, ?, ?, ?)')
         .bind(runId, currentDateCairo(), now, now).run()
-      return json({ runId, asOfDate: currentDateCairo(), createdAt: now, updatedAt: now }, 201)
+      return json({ runId, asOfDate: currentDateCairo(), createdAt: now, updatedAt: now, knownOpportunities }, 201)
     } catch { return json({ error: 'database_error' }, 500) }
   }
 
@@ -194,17 +275,18 @@ export async function handleAdminResearchWorkflowRequest(
   if (runMatch && method === 'GET') {
     const runId = runMatch[1]
     try {
-      const [run, stages, reviewItems] = await Promise.all([
+      const [run, stages, reviewItems, knownOpportunities] = await Promise.all([
         env.CATALOGUE_DB.prepare('SELECT run_id, as_of_date, created_at, updated_at, approved_items_json, approved_items_initialized FROM prompt_workflow_runs WHERE run_id = ?').bind(runId).first<Record<string, unknown>>(),
         env.CATALOGUE_DB.prepare('SELECT stage_id, prompt_version, prompt_text, provider_id, requested_model_id, served_model_id, web_search_requested, response_text, citations_json, usage_json, completed_at FROM prompt_workflow_stage_results WHERE run_id = ? ORDER BY completed_at')
           .bind(runId).all<Record<string, unknown>>(),
         env.CATALOGUE_DB.prepare('SELECT item_id, title, source_url, status, opportunity_id FROM prompt_workflow_review_items WHERE run_id = ? ORDER BY created_at')
           .bind(runId).all<{ item_id: string; title: string; source_url: string; status: string; opportunity_id: string | null }>(),
+        knownOpportunityContext(env.CATALOGUE_DB),
       ])
       if (!run) return json({ error: 'run_not_found' }, 404)
       let approvedItems: unknown = []
       try { approvedItems = JSON.parse(String(run.approved_items_json ?? '[]')) } catch { return json({ error: 'invalid_saved_approvals' }, 500) }
-      return json({ run, approvedItems, approvedItemsInitialized: run.approved_items_initialized === 1,
+      return json({ run, approvedItems, approvedItemsInitialized: run.approved_items_initialized === 1, knownOpportunities,
         reviewItems: (reviewItems.results ?? []).map(item => ({ itemId: item.item_id, title: item.title, sourceUrl: item.source_url, status: item.status, opportunityId: item.opportunity_id })),
         stages: (stages.results ?? []).map(stage => ({
         stageId: stage.stage_id, promptVersion: stage.prompt_version, prompt: stage.prompt_text,

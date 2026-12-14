@@ -55,6 +55,8 @@ export type PromptWorkflowLeadMergeInput = {
   sourceUrl: string
   sourceAuthority?: 'official' | 'aggregator' | 'unknown'
   costSupport?: { state: 'confirmed' | 'unknown' | 'not_found' | 'unclear' | 'conflicting' | 'not_applicable'; coverage: 'full' | 'partial' | 'unknown'; summary: string }
+  eligibility?: string
+  fee?: { state: 'confirmed' | 'not_applicable'; displayLabel: string; summary: string; amount: number | null; currency: string | null }
   openState?: 'open' | 'closed' | 'unknown'
   locationMode?: 'in_person' | 'online' | 'hybrid' | 'unknown'
   locationLabel?: string | null
@@ -757,6 +759,7 @@ export async function mergePromptWorkflowLeadIntoExisting(
     const fieldPathByInput: Record<string, EvidenceRecord['fieldPath']> = {
       eventdate: 'eventDate', event_date: 'eventDate', deadline: 'deadline', applicationdeadline: 'deadline', application_deadline: 'deadline',
       funding: 'funding', fundingsupport: 'funding', travelsupport: 'funding',
+      eligibility: 'eligibility', fee: 'fee',
       location: 'location', applicationstatus: 'other', application_status: 'other', openstate: 'other', openstatus: 'other', open_status: 'other',
     }
     const neededEvidenceFields = new Set<string>()
@@ -766,6 +769,10 @@ export async function mergePromptWorkflowLeadIntoExisting(
     if (input.lead.locationMode && input.lead.locationMode !== 'unknown' && locationLabel && !['unknown', 'not found', 'not available'].includes(locationLabel.toLowerCase()) &&
       (current.location.mode === 'unknown' || current.location.mode !== input.lead.locationMode || current.location.label !== locationLabel)) neededEvidenceFields.add('location')
     if (['open', 'closed'].includes(input.lead.openState ?? 'unknown') && input.lead.openState !== current.openState) neededEvidenceFields.add('openState')
+    if (input.lead.eligibility?.trim() && current.eligibility.state !== 'conflicting' &&
+      (current.eligibility.state !== 'stated' || current.eligibility.displayLabel !== input.lead.eligibility.trim())) neededEvidenceFields.add('eligibility')
+    if (input.lead.fee && current.cost.state !== 'conflicting' &&
+      (current.cost.state !== input.lead.fee.state || current.cost.displayLabel !== input.lead.fee.displayLabel || current.cost.summary !== input.lead.fee.summary)) neededEvidenceFields.add('fee')
     if (input.lead.costSupport?.state === 'confirmed' && current.funding.state !== 'conflicting' &&
       (current.funding.state !== 'confirmed' || current.funding.summary !== input.lead.costSupport.summary)) neededEvidenceFields.add('costSupport')
 
@@ -785,7 +792,7 @@ export async function mergePromptWorkflowLeadIntoExisting(
     const evidenceToInsert: EvidenceRecord[] = []
     for (const entry of input.lead.evidence ?? []) {
       const fieldPath = fieldPathByInput[entry.field.trim().toLowerCase()]
-      const targetField = fieldPath === 'eventDate' ? 'eventDate' : fieldPath === 'deadline' ? 'deadline' : fieldPath === 'location' ? 'location' : fieldPath === 'funding' ? 'costSupport' : fieldPath === 'other' ? 'openState' : ''
+      const targetField = fieldPath === 'eventDate' ? 'eventDate' : fieldPath === 'deadline' ? 'deadline' : fieldPath === 'location' ? 'location' : fieldPath === 'funding' ? 'costSupport' : fieldPath === 'eligibility' ? 'eligibility' : fieldPath === 'fee' ? 'fee' : fieldPath === 'other' ? 'openState' : ''
       if (!targetField || !neededEvidenceFields.has(targetField) || evidenceByField.has(targetField) || !entry.quote.trim() || entry.quote.trim().length > 2_000) continue
       let cited: URL
       try {
@@ -816,6 +823,8 @@ export async function mergePromptWorkflowLeadIntoExisting(
     let eventDate = current.eventDate
     let deadline = current.deadline
     let location = current.location
+    let eligibility = current.eligibility
+    let cost = current.cost
     let funding = current.funding
     let openState = current.openState
     let nextSummary = current.summary
@@ -841,6 +850,16 @@ export async function mergePromptWorkflowLeadIntoExisting(
       nextSummary = nextSummary.replace(/^Applications expected to open \d{4}-\d{2}-\d{2} — this opportunity is not open yet\.\s*/i, '').trim() || nextSummary
       updatedFields.push(current.openState === 'unknown' ? 'application status' : 'application status updated')
     }
+    const eligibilityEvidence = evidenceByField.get('eligibility')
+    if (eligibilityEvidence && input.lead.eligibility?.trim()) {
+      eligibility = { ...eligibility, state: 'stated', displayLabel: input.lead.eligibility.trim().slice(0, 160), evidenceIds: [...new Set([...eligibility.evidenceIds, eligibilityEvidence.id])], competingClaims: [] }
+      updatedFields.push(current.eligibility.state === 'stated' ? 'eligibility updated' : 'eligibility')
+    }
+    const feeEvidence = evidenceByField.get('fee')
+    if (feeEvidence && input.lead.fee) {
+      cost = { ...cost, ...input.lead.fee, evidenceIds: [...new Set([...cost.evidenceIds, feeEvidence.id])], competingClaims: [] }
+      updatedFields.push(current.cost.state === 'confirmed' ? 'participation fee updated' : 'participation fee')
+    }
     const fundingEvidence = evidenceByField.get('costSupport')
     if (fundingEvidence && input.lead.costSupport?.state === 'confirmed' && funding.state !== 'conflicting' &&
       (funding.state !== 'confirmed' || funding.summary !== input.lead.costSupport.summary)) {
@@ -856,7 +875,7 @@ export async function mergePromptWorkflowLeadIntoExisting(
 
     const updatedAt = nextTimestampAfter(loaded.row.updated_at)
     const finalizedEvidence = evidenceToInsert.map(item => ({ ...item, observedAt: updatedAt }))
-    const record: OpportunityRecord = { ...current, eventDate, deadline, location, funding, openState, summary: nextSummary, updatedAt,
+    const record: OpportunityRecord = { ...current, eventDate, deadline, location, eligibility, cost, funding, openState, summary: nextSummary, updatedAt,
       checkedAt: loaded.row.editorial_state === 'published' ? updatedAt : current.checkedAt,
       evidenceIds: [...new Set([...current.evidenceIds, ...finalizedEvidence.map(item => item.id)])] }
     const allEvidence = [...loaded.bundle.evidence, ...finalizedEvidence]
@@ -883,6 +902,26 @@ export async function mergePromptWorkflowLeadIntoExisting(
       claimEvidenceStatements.push(db.prepare(`INSERT OR IGNORE INTO claim_evidence (claim_id, opportunity_id, evidence_id)
         SELECT ?, ?, ? WHERE EXISTS (SELECT 1 FROM opportunities WHERE opportunity_id = ? AND updated_at = ? AND editorial_state = ? AND record_mode = ?)`)
         .bind(`claim-${input.opportunityId}-${item.kind}`, input.opportunityId, evidenceId, input.opportunityId, updatedAt, guardState, guardMode))
+    }
+    if (eligibilityEvidence && eligibility.state === 'stated') {
+      requiredChanges.push(statements.length)
+      statements.push(db.prepare(`UPDATE opportunity_claims SET state = 'stated', display_label = ?
+        WHERE opportunity_id = ? AND claim_kind = 'eligibility' AND EXISTS (
+          SELECT 1 FROM opportunities WHERE opportunity_id = ? AND updated_at = ? AND editorial_state = ? AND record_mode = ?
+        )`).bind(eligibility.displayLabel, input.opportunityId, input.opportunityId, updatedAt, guardState, guardMode))
+      claimEvidenceStatements.push(db.prepare(`INSERT OR IGNORE INTO claim_evidence (claim_id, opportunity_id, evidence_id)
+        SELECT ?, ?, ? WHERE EXISTS (SELECT 1 FROM opportunities WHERE opportunity_id = ? AND updated_at = ? AND editorial_state = ? AND record_mode = ?)`)
+        .bind(`claim-${input.opportunityId}-eligibility`, input.opportunityId, eligibilityEvidence.id, input.opportunityId, updatedAt, guardState, guardMode))
+    }
+    if (feeEvidence && input.lead.fee) {
+      requiredChanges.push(statements.length)
+      statements.push(db.prepare(`UPDATE opportunity_claims SET state = ?, display_label = ?, amount = ?, currency = ?, summary = ?
+        WHERE opportunity_id = ? AND claim_kind = 'fee' AND EXISTS (
+          SELECT 1 FROM opportunities WHERE opportunity_id = ? AND updated_at = ? AND editorial_state = ? AND record_mode = ?
+        )`).bind(cost.state, cost.displayLabel, cost.amount, cost.currency, cost.summary, input.opportunityId, input.opportunityId, updatedAt, guardState, guardMode))
+      claimEvidenceStatements.push(db.prepare(`INSERT OR IGNORE INTO claim_evidence (claim_id, opportunity_id, evidence_id)
+        SELECT ?, ?, ? WHERE EXISTS (SELECT 1 FROM opportunities WHERE opportunity_id = ? AND updated_at = ? AND editorial_state = ? AND record_mode = ?)`)
+        .bind(`claim-${input.opportunityId}-fee`, input.opportunityId, feeEvidence.id, input.opportunityId, updatedAt, guardState, guardMode))
     }
     if (fundingEvidence && funding.state === 'confirmed' && current.funding.state !== 'confirmed') {
       requiredChanges.push(statements.length)

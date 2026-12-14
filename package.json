@@ -15,6 +15,7 @@
 		"smoke:ai:local": "node scripts/local-ai-smoke.mjs",
 		"smoke:telegram:local": "node scripts/local-telegram-smoke.mjs",
 		"smoke:operations:local": "node scripts/local-operations-smoke.mjs",
+		"smoke:weekly-playground:local": "node scripts/local-weekly-playground-smoke.mjs",
 		"smoke:interest-verification:local": "node scripts/local-interest-verification-smoke.mjs",
 		"build": "node scripts/check-wrangler-secrets.mjs && tsc -b && vite build",
 		"lint": "oxlint",
