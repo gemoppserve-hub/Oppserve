@@ -39,6 +39,8 @@ function currentDateCairo(): string {
   return new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Cairo', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date())
 }
 
+const externalFullWorkflowImportMarker = 'OPPSERVE_EXTERNAL_FULL_WORKFLOW_IMPORT\n'
+
 function hasFullAgentWorkflowSignature(prompt: string): boolean {
   return prompt.includes('Complete the Oppserve research workflow as of ') &&
     prompt.includes('## Stage 1 — Discover') && prompt.includes('## Stage 2 — Verify') &&
@@ -48,6 +50,10 @@ function hasFullAgentWorkflowSignature(prompt: string): boolean {
 function isFullAgentWorkflowPrompt(prompt: string): boolean {
   const asOfDate = prompt.match(/^Complete the Oppserve research workflow as of (\d{4}-\d{2}-\d{2})\./)?.[1]
   return Boolean(asOfDate && dateOnly.safeParse(asOfDate).success && hasFullAgentWorkflowSignature(prompt))
+}
+
+function isFullWorkflowImportPrompt(prompt: string): boolean {
+  return prompt.startsWith(externalFullWorkflowImportMarker) || isFullAgentWorkflowPrompt(prompt)
 }
 
 async function knownOpportunityContext(db: D1Database, asOfDate: string): Promise<string> {
@@ -168,7 +174,7 @@ export async function handleAdminResearchWorkflowRequest(
         for (const item of completed.results ?? []) {
           const stages = completedByRun.get(item.run_id) ?? new Set<string>()
           stages.add(item.stage_id)
-          if (item.stage_id === 'format' && item.provider_id === 'manual' && isFullAgentWorkflowPrompt(item.prompt_text)) {
+          if (item.stage_id === 'format' && item.provider_id === 'manual' && isFullWorkflowImportPrompt(item.prompt_text)) {
             for (const stageId of taskStageOrder) stages.add(stageId)
           }
           completedByRun.set(item.run_id, stages)
@@ -233,7 +239,7 @@ export async function handleAdminResearchWorkflowRequest(
           JOIN prompt_workflow_runs r ON r.run_id = s.run_id WHERE s.run_id = ? AND s.stage_id IN ('discover', 'qualify', 'classify', 'format')`)
           .bind(task.run_id).all<{ stage_id: string; provider_id: string; prompt_text: string; as_of_date: string }>()
         const completedStages = new Set((stages.results ?? []).map(item => item.stage_id))
-        const externalFullWorkflowResult = (stages.results ?? []).some(item => item.stage_id === 'format' && item.provider_id === 'manual' && isFullAgentWorkflowPrompt(item.prompt_text))
+        const externalFullWorkflowResult = (stages.results ?? []).some(item => item.stage_id === 'format' && item.provider_id === 'manual' && isFullWorkflowImportPrompt(item.prompt_text))
         completion = externalFullWorkflowResult || ['discover', 'qualify', 'classify', 'format'].every(stage => completedStages.has(stage))
           ? { ok: true, applied: 0, mergedDuplicates: 0, unresolvedDuplicates: 0, unresolvedFindings: 0 }
           : { ok: false, reason: 'discovery_stages_incomplete', applied: 0, mergedDuplicates: 0, unresolvedDuplicates: 0, unresolvedFindings: 0 }
@@ -648,7 +654,7 @@ export async function handleAdminResearchWorkflowRequest(
     try {
       const run = await db.prepare('SELECT run_id, as_of_date FROM prompt_workflow_runs WHERE run_id = ?').bind(runId).first<{ run_id: string; as_of_date: string }>()
       if (!run) return json({ error: 'run_not_found' }, 404)
-      const externalFullWorkflowImport = stageId === 'format' && data.provider === 'manual' && isFullAgentWorkflowPrompt(data.prompt)
+      const externalFullWorkflowImport = stageId === 'format' && data.provider === 'manual' && isFullWorkflowImportPrompt(data.prompt)
       if (stageIndex > 0) {
         const previous = stageOrder[stageIndex - 1]
         const hasPrevious = await db.prepare('SELECT 1 AS found FROM prompt_workflow_stage_results WHERE run_id = ? AND stage_id = ?')

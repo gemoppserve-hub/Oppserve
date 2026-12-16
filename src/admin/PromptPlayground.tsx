@@ -99,11 +99,17 @@ function parseReviewItemsOutput(response: string): ReviewItem[] {
   return items
 }
 
+const externalFullWorkflowImportMarker = 'OPPSERVE_EXTERNAL_FULL_WORKFLOW_IMPORT\n'
+
 function isFullAgentWorkflowPrompt(prompt: string): boolean {
   const asOfDate = prompt.match(/^Complete the Oppserve research workflow as of (\d{4}-\d{2}-\d{2})\./)?.[1]
   return Boolean(asOfDate && /^\d{4}-\d{2}-\d{2}$/.test(asOfDate) &&
     prompt.includes('## Stage 1 — Discover') && prompt.includes('## Stage 2 — Verify') &&
     prompt.includes('## Stage 3 — Classify') && prompt.includes('## Stage 4 — Prepare private drafts'))
+}
+
+function isFullWorkflowImportPrompt(prompt: string): boolean {
+  return prompt.startsWith(externalFullWorkflowImportMarker) || isFullAgentWorkflowPrompt(prompt)
 }
 
 function parseApprovedItems(value: string): ReviewItem[] {
@@ -384,7 +390,7 @@ export default function PromptPlayground({ apiCall }: { apiCall: ApiCall }) {
             setRunAsOfDate(run.as_of_date)
             setKnownOpportunities(known)
             setResults(nextResults)
-            const savedFullWorkflowPrompt = savedStages.find(saved => saved.stageId === 'format' && saved.provider === 'manual' && isFullAgentWorkflowPrompt(saved.prompt))?.prompt ?? ''
+            const savedFullWorkflowPrompt = savedStages.find(saved => saved.stageId === 'format' && saved.provider === 'manual' && isFullWorkflowImportPrompt(saved.prompt))?.prompt ?? ''
             setFullWorkflowPrompt(savedFullWorkflowPrompt)
             setFullWorkflowPromptRunId(savedFullWorkflowPrompt ? savedSession.runId! : '')
             let effectiveReviewItems = savedReviewItems
@@ -423,7 +429,7 @@ export default function PromptPlayground({ apiCall }: { apiCall: ApiCall }) {
   const priorStage: Partial<Record<StageId, StageId>> = { qualify: 'discover', classify: 'qualify', format: 'classify' }
   const needed = priorStage[activeStage]
   const priorReady = !needed || Boolean(results[needed])
-  const fullWorkflowImportAvailable = activeStage === 'format' && Boolean(runId && fullWorkflowPrompt && fullWorkflowPromptRunId === runId)
+  const fullWorkflowImportAvailable = activeStage === 'format' && Boolean(runId)
   const selectedApprovedItems = parseApprovedItems(approvedItems)
   const enrichmentReady = activeStage !== 'enrich' || selectedApprovedItems.length > 0 && approvalPersisted
   const activeResult = results[activeStage]
@@ -514,8 +520,11 @@ export default function PromptPlayground({ apiCall }: { apiCall: ApiCall }) {
 
   async function saveManualResult(importFullWorkflow = false) {
     const responseText = manualOutput.trim()
-    const fullWorkflowImportReady = importFullWorkflow && activeStage === 'format' && Boolean(runId && fullWorkflowPrompt && fullWorkflowPromptRunId === runId)
-    const promptText = fullWorkflowImportReady ? fullWorkflowPrompt : prompts[activeStage]
+    const fullWorkflowImportReady = importFullWorkflow && activeStage === 'format' && Boolean(runId)
+    const copiedFullPromptMatchesRun = Boolean(fullWorkflowPrompt && fullWorkflowPromptRunId === runId && isFullAgentWorkflowPrompt(fullWorkflowPrompt))
+    const promptText = fullWorkflowImportReady
+      ? copiedFullPromptMatchesRun ? fullWorkflowPrompt : `${externalFullWorkflowImportMarker}${prompts.format}`
+      : prompts[activeStage]
     if (!runId || !responseText || busy || !promptText.trim() || (!priorReady && !fullWorkflowImportReady) || !enrichmentReady) return
     if (responseText.length > maxSavedStageTextChars || promptText.length > maxSavedStageTextChars) { setError(describePromptError(new Error('workflow_stage_too_large'))); return }
     if (fullWorkflowImportReady) {
@@ -534,7 +543,7 @@ export default function PromptPlayground({ apiCall }: { apiCall: ApiCall }) {
         method: 'POST', body: JSON.stringify({ ...response, prompt: promptText }),
       })
       stageSaved = true
-      if (fullWorkflowImportReady) setPrompts(current => ({ ...current, format: promptText }))
+      if (fullWorkflowImportReady) setPrompts(current => ({ ...current, format: copiedFullPromptMatchesRun ? promptText : prompts.format }))
       setResults(current => {
         const next = { ...current, [activeStage]: response }
         for (const later of stageOrder.slice(currentIndex + 1)) delete next[later]
@@ -722,7 +731,7 @@ export default function PromptPlayground({ apiCall }: { apiCall: ApiCall }) {
         nextResults[saved.stageId] = { provider: saved.provider, requestedModel: saved.requestedModel, servedModel: saved.servedModel, webSearchRequested: saved.webSearchRequested, response: saved.response, citations: saved.citations, usage: saved.usage }
         nextPrompts[saved.stageId] = saved.prompt
       }
-      const savedFullWorkflowPrompt = savedStages.find(saved => saved.stageId === 'format' && saved.provider === 'manual' && isFullAgentWorkflowPrompt(saved.prompt))?.prompt ?? ''
+      const savedFullWorkflowPrompt = savedStages.find(saved => saved.stageId === 'format' && saved.provider === 'manual' && isFullWorkflowImportPrompt(saved.prompt))?.prompt ?? ''
       let effectiveReviewItems = savedReviewItems
       let reviewQueueRecoveryFailed = false
       if (nextResults.format?.response) {
@@ -930,7 +939,7 @@ export default function PromptPlayground({ apiCall }: { apiCall: ApiCall }) {
     <details className="staff-workflow-manual-entry">
       <summary>Enter result from another AI manually</summary>
       <p>{activeStage === 'format' && fullWorkflowImportAvailable
-        ? 'Paste the final JSON array from the copied full-workflow prompt. Save it with “Save full-workflow result” below; Oppserve will run its usual draft checks without requiring you to recreate intermediate stage outputs. Pasted citations remain unverified text.'
+        ? 'Paste the final JSON array from the full-workflow prompt and use “Save full-workflow result” below. You do not need to copy the prompt again in this tab or recreate intermediate stage outputs. Oppserve will still run its usual Drafts checks; pasted citations remain unverified text.'
         : 'Copy the prompt above, run it in another AI, then paste its complete response here. Saving it replaces this stage’s result and enables the next stage. Pasted citations remain unverified text.'}</p>
       <label htmlFor="staff-workflow-manual-source">Model or source label <span>(optional)</span></label>
       <input id="staff-workflow-manual-source" value={manualSourceLabel} maxLength={160} onChange={event => setManualSourceLabel(event.target.value)} placeholder="For example, Gemini Advanced" />
@@ -938,8 +947,8 @@ export default function PromptPlayground({ apiCall }: { apiCall: ApiCall }) {
       <textarea id="staff-workflow-manual-output" value={manualOutput} onChange={event => setManualOutput(event.target.value)} rows={8} placeholder={fullWorkflowImportAvailable && activeStage === 'format' ? 'Paste the final JSON array from the full workflow…' : 'Paste the output for this stage…'} />
       <div className="staff-prompt-playground-controls"><span>Saved as a manual result · no API call</span><button type="button" onClick={() => void saveManualResult()} disabled={busy || !runId || !manualOutput.trim() || !prompts[activeStage].trim() || !priorReady || !enrichmentReady}>{busy ? 'Saving…' : 'Save manual result'}</button></div>
       {activeStage === 'format' && <>
-        <p className="staff-prompt-playground-cost-note">For a full result from an external agent, copy the full workflow prompt first. Its final JSON still goes through the normal Drafts validation and duplicate checks; internal AI runs still require the preceding stages.</p>
-        <div className="staff-prompt-playground-controls"><span>{fullWorkflowImportAvailable ? 'External full-workflow result' : 'Copy the full workflow prompt to enable this path'}</span><button type="button" onClick={() => void saveManualResult(true)} disabled={busy || !fullWorkflowImportAvailable || !manualOutput.trim() || !enrichmentReady}>{busy ? 'Saving…' : 'Save full-workflow result'}</button></div>
+        <p className="staff-prompt-playground-cost-note">Use this action for the final JSON array produced by the full external workflow prompt. It works even when the external prompt was copied from another tab or session. Draft validation and duplicate checks still apply; internal AI runs still require the preceding stages.</p>
+        <div className="staff-prompt-playground-controls"><span>{runId ? 'External full-workflow result' : 'Choose or start a saved run first'}</span><button type="button" onClick={() => void saveManualResult(true)} disabled={busy || !runId || !manualOutput.trim() || !enrichmentReady}>{busy ? 'Saving…' : 'Save full-workflow result'}</button></div>
       </>}
     </details>
     {error && <p className="staff-prompt-playground-error" role="alert">{error}</p>}
