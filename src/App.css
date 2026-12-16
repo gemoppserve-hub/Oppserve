@@ -491,7 +491,8 @@
 .card-summary-toggle { display: inline-flex; align-items: center; min-height: 36px; margin: -2px 0 8px; padding: 0; border: 0; background: transparent; color: #426c5d; font: 600 13px/1.35 'DM Sans', sans-serif; text-decoration: underline; text-decoration-color: #a6b9aa; text-underline-offset: 3px; cursor: pointer; }
 .card-summary-toggle:hover { color: #294c3e; text-decoration-color: currentColor; }
 .card-summary-toggle:focus-visible { outline: 2px solid #a3874e; outline-offset: 3px; border-radius: 3px; }
-.card-checked-date { display: block; margin-top: 10px; color: #7c877e; font: 500 12px/1.4 'DM Sans', sans-serif; }
+.card-bottom-meta { display: grid; justify-items: end; gap: 4px; min-width: 0; text-align: right; }
+.card-checked-date { display: block; margin: 0; color: #7c877e; font: 500 10px/1.3 'DM Sans', sans-serif; white-space: nowrap; }
 .card-checked-date time { font-weight: 600; }
 @media (max-width: 780px) {
   .opportunity-card { padding: 16px; }
