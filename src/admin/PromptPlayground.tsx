@@ -99,6 +99,13 @@ function parseReviewItemsOutput(response: string): ReviewItem[] {
   return items
 }
 
+function isFullAgentWorkflowPrompt(prompt: string): boolean {
+  const asOfDate = prompt.match(/^Complete the Oppserve research workflow as of (\d{4}-\d{2}-\d{2})\./)?.[1]
+  return Boolean(asOfDate && /^\d{4}-\d{2}-\d{2}$/.test(asOfDate) &&
+    prompt.includes('## Stage 1 — Discover') && prompt.includes('## Stage 2 — Verify') &&
+    prompt.includes('## Stage 3 — Classify') && prompt.includes('## Stage 4 — Prepare private drafts'))
+}
+
 function parseApprovedItems(value: string): ReviewItem[] {
   try {
     const items: unknown = JSON.parse(value)
@@ -122,7 +129,7 @@ function compactApprovedItems(items: ReviewItem[]): ReviewItem[] {
   }))
 }
 
-function readWorkflowSession(): { activeStage: StageId; runId: string | null; provider: InteractiveProvider; asOfDate: string; prompts: Partial<Record<StageId, string>>; results: Partial<Record<StageId, PromptWorkflowResult>>; approvedItems: string; knownOpportunities?: string; manualOutput: string; manualSourceLabel: string; taskContext?: WeeklyPlaygroundTask } | null {
+function readWorkflowSession(): { activeStage: StageId; runId: string | null; provider: InteractiveProvider; asOfDate: string; prompts: Partial<Record<StageId, string>>; results: Partial<Record<StageId, PromptWorkflowResult>>; approvedItems: string; knownOpportunities?: string; manualOutput: string; manualSourceLabel: string; fullWorkflowPrompt?: string; fullWorkflowPromptRunId?: string; taskContext?: WeeklyPlaygroundTask } | null {
   if (typeof window === 'undefined') return null
   try {
     const stored = window.sessionStorage.getItem(workflowSessionKey)
@@ -161,6 +168,8 @@ function readWorkflowSession(): { activeStage: StageId; runId: string | null; pr
       knownOpportunities: typeof value.knownOpportunities === 'string' ? value.knownOpportunities : '',
       manualOutput: typeof value.manualOutput === 'string' ? value.manualOutput : '',
       manualSourceLabel: typeof value.manualSourceLabel === 'string' ? value.manualSourceLabel.slice(0, 160) : '',
+      fullWorkflowPrompt: typeof value.fullWorkflowPrompt === 'string' ? value.fullWorkflowPrompt : '',
+      fullWorkflowPromptRunId: typeof value.fullWorkflowPromptRunId === 'string' ? value.fullWorkflowPromptRunId : '',
       taskContext,
     }
   } catch { return null }
@@ -276,6 +285,8 @@ export default function PromptPlayground({ apiCall }: { apiCall: ApiCall }) {
   const [activeTaxonomy, setActiveTaxonomy] = useState<Pick<ActiveTaxonomy, 'fields' | 'opportunityTypes' | 'opportunityTypeLabels' | 'participationFormats' | 'participationFormatLabels'> | undefined>()
   const [manualOutput, setManualOutput] = useState(savedSession?.manualOutput ?? '')
   const [manualSourceLabel, setManualSourceLabel] = useState(savedSession?.manualSourceLabel ?? '')
+  const [fullWorkflowPrompt, setFullWorkflowPrompt] = useState(savedSession?.fullWorkflowPrompt ?? '')
+  const [fullWorkflowPromptRunId, setFullWorkflowPromptRunId] = useState(savedSession?.fullWorkflowPromptRunId ?? '')
   const [copyStatus, setCopyStatus] = useState('')
   const [agentPromptCopyStatus, setAgentPromptCopyStatus] = useState('')
   const [agentPromptBusy, setAgentPromptBusy] = useState(false)
@@ -347,8 +358,8 @@ export default function PromptPlayground({ apiCall }: { apiCall: ApiCall }) {
   }, [apiCall])
 
   useEffect(() => {
-    try { window.sessionStorage.setItem(workflowSessionKey, JSON.stringify({ activeStage, runId, provider: selectedProvider, asOfDate: runAsOfDate, prompts, results, approvedItems, knownOpportunities, manualOutput, manualSourceLabel })) } catch { /* Session storage may be disabled or full. */ }
-  }, [activeStage, runId, selectedProvider, runAsOfDate, prompts, results, approvedItems, knownOpportunities, manualOutput, manualSourceLabel])
+    try { window.sessionStorage.setItem(workflowSessionKey, JSON.stringify({ activeStage, runId, provider: selectedProvider, asOfDate: runAsOfDate, prompts, results, approvedItems, knownOpportunities, manualOutput, manualSourceLabel, fullWorkflowPrompt, fullWorkflowPromptRunId })) } catch { /* Session storage may be disabled or full. */ }
+  }, [activeStage, runId, selectedProvider, runAsOfDate, prompts, results, approvedItems, knownOpportunities, manualOutput, manualSourceLabel, fullWorkflowPrompt, fullWorkflowPromptRunId])
 
   useEffect(() => {
     let cancelled = false
@@ -373,6 +384,9 @@ export default function PromptPlayground({ apiCall }: { apiCall: ApiCall }) {
             setRunAsOfDate(run.as_of_date)
             setKnownOpportunities(known)
             setResults(nextResults)
+            const savedFullWorkflowPrompt = savedStages.find(saved => saved.stageId === 'format' && saved.provider === 'manual' && isFullAgentWorkflowPrompt(saved.prompt))?.prompt ?? ''
+            setFullWorkflowPrompt(savedFullWorkflowPrompt)
+            setFullWorkflowPromptRunId(savedFullWorkflowPrompt ? savedSession.runId! : '')
             let effectiveReviewItems = savedReviewItems
             const savedQueueError = run.last_error_code
             if (nextResults.format?.response) {
@@ -409,6 +423,7 @@ export default function PromptPlayground({ apiCall }: { apiCall: ApiCall }) {
   const priorStage: Partial<Record<StageId, StageId>> = { qualify: 'discover', classify: 'qualify', format: 'classify' }
   const needed = priorStage[activeStage]
   const priorReady = !needed || Boolean(results[needed])
+  const fullWorkflowImportAvailable = activeStage === 'format' && Boolean(runId && fullWorkflowPrompt && fullWorkflowPromptRunId === runId)
   const selectedApprovedItems = parseApprovedItems(approvedItems)
   const enrichmentReady = activeStage !== 'enrich' || selectedApprovedItems.length > 0 && approvalPersisted
   const activeResult = results[activeStage]
@@ -451,6 +466,10 @@ export default function PromptPlayground({ apiCall }: { apiCall: ApiCall }) {
   }
 
   async function copyFullAgentPrompt() {
+    if (!runId) {
+      setAgentPromptCopyStatus('Start or choose a saved run before copying the full workflow prompt, so its external result can be saved back to that run.')
+      return
+    }
     setAgentPromptBusy(true)
     setAgentPromptCopyStatus('')
     try {
@@ -459,6 +478,8 @@ export default function PromptPlayground({ apiCall }: { apiCall: ApiCall }) {
       await navigator.clipboard.writeText(prompt)
       setRunAsOfDate(context.asOfDate)
       setKnownOpportunities(context.knownOpportunities)
+      setFullWorkflowPrompt(prompt)
+      setFullWorkflowPromptRunId(runId ?? '')
       setAgentPromptCopyStatus('Full agent workflow prompt copied with today’s date and current catalogue records.')
     } catch {
       setAgentPromptCopyStatus('Could not prepare or copy the full agent prompt. Check your connection and clipboard access, then try again.')
@@ -491,10 +512,16 @@ export default function PromptPlayground({ apiCall }: { apiCall: ApiCall }) {
     }
   }
 
-  async function saveManualResult() {
+  async function saveManualResult(importFullWorkflow = false) {
     const responseText = manualOutput.trim()
-    if (!runId || !responseText || busy || !prompts[activeStage].trim() || !priorReady || !enrichmentReady) return
-    if (responseText.length > maxSavedStageTextChars || prompts[activeStage].length > maxSavedStageTextChars) { setError(describePromptError(new Error('workflow_stage_too_large'))); return }
+    const fullWorkflowImportReady = importFullWorkflow && activeStage === 'format' && Boolean(runId && fullWorkflowPrompt && fullWorkflowPromptRunId === runId)
+    const promptText = fullWorkflowImportReady ? fullWorkflowPrompt : prompts[activeStage]
+    if (!runId || !responseText || busy || !promptText.trim() || (!priorReady && !fullWorkflowImportReady) || !enrichmentReady) return
+    if (responseText.length > maxSavedStageTextChars || promptText.length > maxSavedStageTextChars) { setError(describePromptError(new Error('workflow_stage_too_large'))); return }
+    if (fullWorkflowImportReady) {
+      try { parseReviewItemsOutput(responseText) }
+      catch { setError('Paste the complete JSON array returned by the full workflow prompt. The result has not been saved.'); return }
+    }
     setBusy(true); setError(''); setWorkflowProgress('')
     const response: PromptWorkflowResult = {
       provider: 'manual', requestedModel: 'manual', servedModel: manualSourceLabel.trim() || 'External AI (manual)',
@@ -504,9 +531,10 @@ export default function PromptPlayground({ apiCall }: { apiCall: ApiCall }) {
     let stageSaved = false
     try {
       await apiCall(`/api/admin/research-workflow/runs/${runId}/stages/${activeStage}`, {
-        method: 'POST', body: JSON.stringify({ ...response, prompt: prompts[activeStage] }),
+        method: 'POST', body: JSON.stringify({ ...response, prompt: promptText }),
       })
       stageSaved = true
+      if (fullWorkflowImportReady) setPrompts(current => ({ ...current, format: promptText }))
       setResults(current => {
         const next = { ...current, [activeStage]: response }
         for (const later of stageOrder.slice(currentIndex + 1)) delete next[later]
@@ -676,6 +704,7 @@ export default function PromptPlayground({ apiCall }: { apiCall: ApiCall }) {
         classify: initialPrompt('classify', '', '', created.asOfDate, activeTaxonomy), format: initialPrompt('format', '', '', created.asOfDate, activeTaxonomy), enrich: initialPrompt('enrich', '', '', created.asOfDate, activeTaxonomy),
       }
       setRunId(created.runId); setKnownOpportunities(created.knownOpportunities); setActiveStage('discover'); setResults({}); setApprovedItems(''); setApprovalPersisted(false); setReviewItems([]); setManualOutput(''); setManualSourceLabel(''); setEnrichmentStatus(''); setWorkflowProgress(''); setPrompts(nextPrompts)
+      setFullWorkflowPrompt(''); setFullWorkflowPromptRunId('')
       setRunAsOfDate(created.asOfDate)
       setWorkflowRuns(current => [{ ...created, completedStages: [] }, ...current])
     } catch { setError('Oppserve could not start a saved research run.') }
@@ -693,6 +722,7 @@ export default function PromptPlayground({ apiCall }: { apiCall: ApiCall }) {
         nextResults[saved.stageId] = { provider: saved.provider, requestedModel: saved.requestedModel, servedModel: saved.servedModel, webSearchRequested: saved.webSearchRequested, response: saved.response, citations: saved.citations, usage: saved.usage }
         nextPrompts[saved.stageId] = saved.prompt
       }
+      const savedFullWorkflowPrompt = savedStages.find(saved => saved.stageId === 'format' && saved.provider === 'manual' && isFullAgentWorkflowPrompt(saved.prompt))?.prompt ?? ''
       let effectiveReviewItems = savedReviewItems
       let reviewQueueRecoveryFailed = false
       if (nextResults.format?.response) {
@@ -713,7 +743,7 @@ export default function PromptPlayground({ apiCall }: { apiCall: ApiCall }) {
         return reviewItem && item ? [item] : []
       }))
       const serializedApprovals = JSON.stringify(hydratedApprovals, null, 2)
-      setRunId(selectedRunId); setRunAsOfDate(run.as_of_date); setKnownOpportunities(known); setResults(nextResults); setReviewItems(effectiveReviewItems); setApprovedItems(serializedApprovals); setApprovalPersisted(approvedItemsInitialized && hydratedApprovals.length === savedApprovals.length); setPrompts({ discover: initialPrompt('discover', '', known, run.as_of_date, activeTaxonomy), qualify: initialPrompt('qualify', '', '', run.as_of_date, activeTaxonomy), classify: initialPrompt('classify', '', '', run.as_of_date, activeTaxonomy), format: initialPrompt('format', '', '', run.as_of_date, activeTaxonomy), ...nextPrompts, enrich: initialPrompt('enrich', '', serializedApprovals, run.as_of_date, activeTaxonomy) }); if (selectedRunId !== runId) setActiveStage(reviewQueueRecoveryFailed ? 'format' : 'discover')
+      setRunId(selectedRunId); setRunAsOfDate(run.as_of_date); setKnownOpportunities(known); setResults(nextResults); setFullWorkflowPrompt(savedFullWorkflowPrompt); setFullWorkflowPromptRunId(savedFullWorkflowPrompt ? selectedRunId : ''); setReviewItems(effectiveReviewItems); setApprovedItems(serializedApprovals); setApprovalPersisted(approvedItemsInitialized && hydratedApprovals.length === savedApprovals.length); setPrompts({ discover: initialPrompt('discover', '', known, run.as_of_date, activeTaxonomy), qualify: initialPrompt('qualify', '', '', run.as_of_date, activeTaxonomy), classify: initialPrompt('classify', '', '', run.as_of_date, activeTaxonomy), format: initialPrompt('format', '', '', run.as_of_date, activeTaxonomy), ...nextPrompts, enrich: initialPrompt('enrich', '', serializedApprovals, run.as_of_date, activeTaxonomy) }); if (selectedRunId !== runId) setActiveStage(reviewQueueRecoveryFailed ? 'format' : 'discover')
     } catch { setError('Oppserve could not load that saved research run.') }
     finally { setBusy(false) }
   }
@@ -723,6 +753,7 @@ export default function PromptPlayground({ apiCall }: { apiCall: ApiCall }) {
     setActiveStage('discover'); setRunId(null); setRunAsOfDate(date); setKnownOpportunities('')
     setPrompts({ discover: initialPrompt('discover', '', '', date, activeTaxonomy), qualify: initialPrompt('qualify', '', '', date, activeTaxonomy), classify: initialPrompt('classify', '', '', date, activeTaxonomy), format: initialPrompt('format', '', '', date, activeTaxonomy), enrich: initialPrompt('enrich', '', '', date, activeTaxonomy) })
     setResults({}); setApprovedItems(''); setApprovalPersisted(false); setReviewItems([]); setManualOutput(''); setManualSourceLabel(''); setEnrichmentStatus(''); setWorkflowProgress(''); setError('')
+    setFullWorkflowPrompt(''); setFullWorkflowPromptRunId('')
     try { window.sessionStorage.removeItem(workflowSessionKey) } catch { /* Session storage may be disabled. */ }
   }
 
@@ -882,13 +913,13 @@ export default function PromptPlayground({ apiCall }: { apiCall: ApiCall }) {
       {selectedProvider === 'cloudflare_workers_ai' && <p className="staff-prompt-playground-cost-note">Cloudflare Workers AI inference uses the account’s free daily neuron allocation. Live search uses Cloudflare Web Search through AI Gateway, which is billed separately and must be enabled for this account.</p>}
       <div className="staff-workflow-prompt-label"><label htmlFor="staff-workflow-prompt">Stage prompt · editable</label><div className="staff-workflow-prompt-actions">
         <button type="button" onClick={() => void copyCurrentPrompt()}>Copy prompt</button>
-        {activeStage === 'discover' && <button type="button" onClick={() => void copyFullAgentPrompt()} disabled={agentPromptBusy}>{agentPromptBusy ? 'Preparing…' : 'Copy full agent prompt'}</button>}
+        {activeStage === 'discover' && <button type="button" onClick={() => void copyFullAgentPrompt()} disabled={agentPromptBusy || !runId}>{agentPromptBusy ? 'Preparing…' : 'Copy full agent prompt'}</button>}
       </div></div>
       <textarea id="staff-workflow-prompt" value={prompts[activeStage]} onChange={event => setPrompts(current => ({ ...current, [activeStage]: event.target.value }))}
         rows={10} required />
       {copyStatus && <p className="staff-prompt-playground-cost-note" role="status">{copyStatus}</p>}
       {agentPromptCopyStatus && <p className="staff-prompt-playground-cost-note" role="status">{agentPromptCopyStatus}</p>}
-      {!priorReady && <p className="staff-prompt-playground-error" role="status">Run the previous stage first so its result can be checked here.</p>}
+      {!priorReady && !fullWorkflowImportAvailable && <p className="staff-prompt-playground-error" role="status">Run the previous stage first so its result can be checked here.</p>}
       {stage.searches && <p className="staff-prompt-playground-cost-note">Live search is required for this stage. Cloudflare search is available only when its AI Gateway billing route is enabled; if the selected provider fails, Oppserve also tries Cloudflare when configured.</p>}
       {!stage.searches && <p className="staff-prompt-playground-cost-note">If the selected provider cannot complete this text-only stage, Oppserve retries with Cloudflare Workers AI using its free daily inference allocation.</p>}
       <div className="staff-prompt-playground-controls">
@@ -898,12 +929,18 @@ export default function PromptPlayground({ apiCall }: { apiCall: ApiCall }) {
     </form>
     <details className="staff-workflow-manual-entry">
       <summary>Enter result from another AI manually</summary>
-      <p>Copy the prompt above, run it in another AI, then paste its complete response here. Saving it replaces this stage’s result and enables the next stage. Pasted citations remain unverified text.</p>
+      <p>{activeStage === 'format' && fullWorkflowImportAvailable
+        ? 'Paste the final JSON array from the copied full-workflow prompt. Save it with “Save full-workflow result” below; Oppserve will run its usual draft checks without requiring you to recreate intermediate stage outputs. Pasted citations remain unverified text.'
+        : 'Copy the prompt above, run it in another AI, then paste its complete response here. Saving it replaces this stage’s result and enables the next stage. Pasted citations remain unverified text.'}</p>
       <label htmlFor="staff-workflow-manual-source">Model or source label <span>(optional)</span></label>
       <input id="staff-workflow-manual-source" value={manualSourceLabel} maxLength={160} onChange={event => setManualSourceLabel(event.target.value)} placeholder="For example, Gemini Advanced" />
       <label htmlFor="staff-workflow-manual-output">Pasted AI response</label>
-      <textarea id="staff-workflow-manual-output" value={manualOutput} onChange={event => setManualOutput(event.target.value)} rows={8} placeholder="Paste the output for this stage…" />
+      <textarea id="staff-workflow-manual-output" value={manualOutput} onChange={event => setManualOutput(event.target.value)} rows={8} placeholder={fullWorkflowImportAvailable && activeStage === 'format' ? 'Paste the final JSON array from the full workflow…' : 'Paste the output for this stage…'} />
       <div className="staff-prompt-playground-controls"><span>Saved as a manual result · no API call</span><button type="button" onClick={() => void saveManualResult()} disabled={busy || !runId || !manualOutput.trim() || !prompts[activeStage].trim() || !priorReady || !enrichmentReady}>{busy ? 'Saving…' : 'Save manual result'}</button></div>
+      {activeStage === 'format' && <>
+        <p className="staff-prompt-playground-cost-note">For a full result from an external agent, copy the full workflow prompt first. Its final JSON still goes through the normal Drafts validation and duplicate checks; internal AI runs still require the preceding stages.</p>
+        <div className="staff-prompt-playground-controls"><span>{fullWorkflowImportAvailable ? 'External full-workflow result' : 'Copy the full workflow prompt to enable this path'}</span><button type="button" onClick={() => void saveManualResult(true)} disabled={busy || !fullWorkflowImportAvailable || !manualOutput.trim() || !enrichmentReady}>{busy ? 'Saving…' : 'Save full-workflow result'}</button></div>
+      </>}
     </details>
     {error && <p className="staff-prompt-playground-error" role="alert">{error}</p>}
     {results[activeStage] && <div className="staff-prompt-playground-result" aria-live="polite">

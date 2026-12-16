@@ -39,6 +39,17 @@ function currentDateCairo(): string {
   return new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Cairo', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date())
 }
 
+function hasFullAgentWorkflowSignature(prompt: string): boolean {
+  return prompt.includes('Complete the Oppserve research workflow as of ') &&
+    prompt.includes('## Stage 1 — Discover') && prompt.includes('## Stage 2 — Verify') &&
+    prompt.includes('## Stage 3 — Classify') && prompt.includes('## Stage 4 — Prepare private drafts')
+}
+
+function isFullAgentWorkflowPrompt(prompt: string): boolean {
+  const asOfDate = prompt.match(/^Complete the Oppserve research workflow as of (\d{4}-\d{2}-\d{2})\./)?.[1]
+  return Boolean(asOfDate && dateOnly.safeParse(asOfDate).success && hasFullAgentWorkflowSignature(prompt))
+}
+
 async function knownOpportunityContext(db: D1Database, asOfDate: string): Promise<string> {
   const windowStart = threeCalendarMonthsBefore(asOfDate)
   const rows = await db.prepare(`SELECT o.title, o.organizer, COALESCE(o.opportunity_type_custom, o.opportunity_type) AS opportunity_type,
@@ -146,14 +157,23 @@ export async function handleAdminResearchWorkflowRequest(
           }>(),
       ])
       const taskNames: Record<string, string> = { discover: 'discover', verify: 'verify', refine: 'refine', classify: 'classify', update: 'update', publish: 'publish' }
+      const taskStageOrder = ['discover', 'qualify', 'classify', 'format']
       const discoverRunIds = [...new Set((taskRows.results ?? []).flatMap(task => task.task_type === 'discover' && task.run_id ? [task.run_id] : []))]
       const completedByRun = new Map<string, Set<string>>()
       if (discoverRunIds.length) {
         const marks = discoverRunIds.map(() => '?').join(', ')
-        const completed = await env.CATALOGUE_DB.prepare(`SELECT run_id, stage_id FROM prompt_workflow_stage_results WHERE run_id IN (${marks})`).bind(...discoverRunIds).all<{ run_id: string; stage_id: string }>()
-        for (const item of completed.results ?? []) completedByRun.set(item.run_id, new Set([...(completedByRun.get(item.run_id) ?? []), item.stage_id]))
+        const completed = await env.CATALOGUE_DB.prepare(`SELECT s.run_id, s.stage_id, s.provider_id, s.prompt_text, r.as_of_date FROM prompt_workflow_stage_results s
+          JOIN prompt_workflow_runs r ON r.run_id = s.run_id WHERE s.run_id IN (${marks})`).bind(...discoverRunIds)
+          .all<{ run_id: string; stage_id: string; provider_id: string; prompt_text: string; as_of_date: string }>()
+        for (const item of completed.results ?? []) {
+          const stages = completedByRun.get(item.run_id) ?? new Set<string>()
+          stages.add(item.stage_id)
+          if (item.stage_id === 'format' && item.provider_id === 'manual' && isFullAgentWorkflowPrompt(item.prompt_text)) {
+            for (const stageId of taskStageOrder) stages.add(stageId)
+          }
+          completedByRun.set(item.run_id, stages)
+        }
       }
-      const taskStageOrder = ['discover', 'qualify', 'classify', 'format']
       const tasks = (taskRows.results ?? []).map(task => {
         const completedStages = task.run_id ? completedByRun.get(task.run_id) ?? new Set<string>() : new Set<string>()
         const nextDiscoverStage = taskStageOrder.find(stage => !completedStages.has(stage)) ?? 'format'
@@ -209,10 +229,12 @@ export async function handleAdminResearchWorkflowRequest(
       let completion: { ok: boolean; reason?: string; applied: number; mergedDuplicates: number; unresolvedDuplicates: number; unresolvedFindings: number; issues?: Array<{ kind: 'update' | 'duplicate' | 'format'; opportunityId?: string; title?: string; reason: string }> }
       if (task.task_type === 'discover') {
         if (!task.run_id) return json({ error: 'task_run_required' }, 409)
-        const stages = await env.CATALOGUE_DB.prepare("SELECT stage_id FROM prompt_workflow_stage_results WHERE run_id = ? AND stage_id IN ('discover', 'qualify', 'classify', 'format')")
-          .bind(task.run_id).all<{ stage_id: string }>()
+        const stages = await env.CATALOGUE_DB.prepare(`SELECT s.stage_id, s.provider_id, s.prompt_text, r.as_of_date FROM prompt_workflow_stage_results s
+          JOIN prompt_workflow_runs r ON r.run_id = s.run_id WHERE s.run_id = ? AND s.stage_id IN ('discover', 'qualify', 'classify', 'format')`)
+          .bind(task.run_id).all<{ stage_id: string; provider_id: string; prompt_text: string; as_of_date: string }>()
         const completedStages = new Set((stages.results ?? []).map(item => item.stage_id))
-        completion = ['discover', 'qualify', 'classify', 'format'].every(stage => completedStages.has(stage))
+        const externalFullWorkflowResult = (stages.results ?? []).some(item => item.stage_id === 'format' && item.provider_id === 'manual' && isFullAgentWorkflowPrompt(item.prompt_text))
+        completion = externalFullWorkflowResult || ['discover', 'qualify', 'classify', 'format'].every(stage => completedStages.has(stage))
           ? { ok: true, applied: 0, mergedDuplicates: 0, unresolvedDuplicates: 0, unresolvedFindings: 0 }
           : { ok: false, reason: 'discovery_stages_incomplete', applied: 0, mergedDuplicates: 0, unresolvedDuplicates: 0, unresolvedFindings: 0 }
       } else {
@@ -624,13 +646,14 @@ export async function handleAdminResearchWorkflowRequest(
     const now = new Date().toISOString()
     const db = env.CATALOGUE_DB
     try {
-      const run = await db.prepare('SELECT run_id FROM prompt_workflow_runs WHERE run_id = ?').bind(runId).first()
+      const run = await db.prepare('SELECT run_id, as_of_date FROM prompt_workflow_runs WHERE run_id = ?').bind(runId).first<{ run_id: string; as_of_date: string }>()
       if (!run) return json({ error: 'run_not_found' }, 404)
+      const externalFullWorkflowImport = stageId === 'format' && data.provider === 'manual' && isFullAgentWorkflowPrompt(data.prompt)
       if (stageIndex > 0) {
         const previous = stageOrder[stageIndex - 1]
         const hasPrevious = await db.prepare('SELECT 1 AS found FROM prompt_workflow_stage_results WHERE run_id = ? AND stage_id = ?')
           .bind(runId, previous).first()
-        if (!hasPrevious) return json({ error: 'previous_stage_required' }, 409)
+        if (!hasPrevious && !externalFullWorkflowImport) return json({ error: 'previous_stage_required' }, 409)
       }
       const usageJson = data.usage ? JSON.stringify(data.usage) : null
       await db.batch([
