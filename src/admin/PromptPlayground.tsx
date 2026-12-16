@@ -198,11 +198,13 @@ function describePromptError(error: unknown): string {
   if (code === 'cloudflare_prompt_too_large') return 'This prompt is larger than Cloudflare Workers AI accepts. Nothing was shortened; choose another provider or split the work deliberately.'
   if (code === 'invalid_request') {
     const details = error instanceof Error && typeof error === 'object' && 'details' in error
-      ? (error as Error & { details?: { issues?: Array<{ path?: string; code?: string }> } }).details
+      ? (error as Error & { details?: { issues?: Array<{ path?: string; code?: string; keys?: string[] }> } }).details
       : undefined
     const issue = details?.issues?.[0]
     return issue?.path
-      ? `Stage 4 could not be added to Drafts because “${issue.path}” does not match the review format (${issue.code ?? 'invalid value'}). The saved result is unchanged.`
+      ? issue.keys?.length
+        ? `Stage 4 could not be added to Drafts because “${issue.path}” contains unsupported key${issue.keys.length === 1 ? '' : 's'}: ${issue.keys.map(key => `“${key}”`).join(', ')}. The saved result is unchanged.`
+        : `Stage 4 could not be added to Drafts because “${issue.path}” does not match the review format (${issue.code ?? 'invalid value'}). The saved result is unchanged.`
       : 'Stage 4 could not be added to Drafts because its data does not match the saved format. The saved result is unchanged.'
   }
   if (code === 'invalid_taxonomy') return 'Stage 4 used a field, interest, or participation format that Oppserve does not recognize. The saved result is unchanged.'
@@ -335,7 +337,7 @@ export default function PromptPlayground({ apiCall }: { apiCall: ApiCall }) {
     let reviewItems: SavedReviewItem[] | undefined
     for (let attempt = 0; attempt < 3; attempt += 1) {
       try {
-        const result = await apiCall<{ drafts?: Array<{ itemId: string; title: string; sourceUrl: string; opportunityId: string }>; failed?: Array<{ itemId: string; title: string; reason: string }>; rejected?: Array<{ title: string; reason: string }>; merged?: Array<{ title: string; sourceUrl: string; opportunityId: string; updatedFields: string[] }>; taxonomyWarnings?: Array<{ title: string; suggestedFields: string[]; suggestedTopics: string[]; suggestedFormats: string[]; suggestedOpportunityType?: string; captureFailed?: boolean }>; organizerWarnings?: Array<{ title: string; originalOrganizer: string; savedOrganizer: string }> }>(
+        const result = await apiCall<{ drafts?: Array<{ itemId: string; title: string; sourceUrl: string; opportunityId: string }>; failed?: Array<{ itemId: string; title: string; reason: string }>; rejected?: Array<{ title: string; reason: string }>; merged?: Array<{ title: string; sourceUrl: string; opportunityId: string; updatedFields: string[] }>; followUpsQueued?: number; followUpQueueWarning?: boolean; taxonomyWarnings?: Array<{ title: string; suggestedFields: string[]; suggestedTopics: string[]; suggestedFormats: string[]; suggestedOpportunityType?: string; captureFailed?: boolean }>; organizerWarnings?: Array<{ title: string; originalOrganizer: string; savedOrganizer: string }> }>(
           `/api/admin/research-workflow/runs/${selectedRunId}/review-items`,
           { method: 'POST', body: JSON.stringify({ items }) },
         )
@@ -344,6 +346,8 @@ export default function PromptPlayground({ apiCall }: { apiCall: ApiCall }) {
           result.merged?.length ? `${result.merged.length} matching card${result.merged.length === 1 ? '' : 's'} updated in place${result.merged.some(item => item.updatedFields.length) ? ` with ${[...new Set(result.merged.flatMap(item => item.updatedFields))].join(', ')}` : '; no supported missing details were found'}.` : '',
           result.failed?.length ? `${result.failed.length} lead${result.failed.length === 1 ? '' : 's'} could not be added to Drafts (${result.failed.map(item => item.reason).join(', ')}).` : '',
           result.rejected?.length ? `${result.rejected.length} lead${result.rejected.length === 1 ? '' : 's'} already exist and were not duplicated (${result.rejected.map(item => item.reason).join(', ')}).` : '',
+          result.followUpsQueued ? `${result.followUpsQueued} promised future detail${result.followUpsQueued === 1 ? '' : 's'} queued for a later recheck.` : '',
+          result.followUpQueueWarning ? 'Drafts were saved, but some promised future details could not be scheduled for rechecking; retry the task when service is available.' : '',
           result.taxonomyWarnings?.length ? `${result.taxonomyWarnings.some(item => item.captureFailed) ? 'Some taxonomy suggestions could not be saved; the drafts were retained, but retry taxonomy capture after the service is available. ' : 'Source-supported taxonomy terms that are not active were saved for staff review and will not activate automatically. '}${result.taxonomyWarnings.map(item => `${item.title}: ${[...item.suggestedFields, ...item.suggestedTopics, ...item.suggestedFormats, ...(item.suggestedOpportunityType ? [item.suggestedOpportunityType] : [])].join(', ')}`).join('; ')}.` : '',
           result.organizerWarnings?.length ? `Long organizer labels were compacted to fit saved records while keeping all organization names: ${result.organizerWarnings.map(item => `${item.title}: ${item.originalOrganizer} → ${item.savedOrganizer}`).join('; ')}.` : '',
         ].filter(Boolean)
@@ -565,13 +569,15 @@ export default function PromptPlayground({ apiCall }: { apiCall: ApiCall }) {
       if (activeStage === 'enrich') await applySavedEnrichment(runId)
     } catch (reason) {
       const code = reason instanceof Error ? reason.message : ''
-      const details = reason instanceof Error && 'details' in reason ? (reason as Error & { details?: { issues?: Array<{ path?: string; code?: string }> } }).details : undefined
+      const details = reason instanceof Error && 'details' in reason ? (reason as Error & { details?: { issues?: Array<{ path?: string; code?: string; keys?: string[] }> } }).details : undefined
       const issue = details?.issues?.[0]
       setError(code === 'invalid_review_items_output'
         ? 'Stage 4 must be a valid JSON array of review items. Your pasted text is still in the manual field.'
         : stageSaved && code === 'invalid_request'
           ? issue?.path
-            ? `Stage 4 is saved, but Drafts rejected “${issue.path}” (${issue.code ?? 'invalid value'}). Your pasted text is still here; correct that field and save again.`
+            ? issue.keys?.length
+              ? `Stage 4 is saved, but Drafts rejected unsupported key${issue.keys.length === 1 ? '' : 's'} at “${issue.path}”: ${issue.keys.map(key => `“${key}”`).join(', ')}. Your pasted text is still here; correct the JSON and save again.`
+              : `Stage 4 is saved, but Drafts rejected “${issue.path}” (${issue.code ?? 'invalid value'}). Your pasted text is still here; correct that field and save again.`
             : 'Stage 4 is saved, but Drafts rejected a field in the pasted JSON. Your text is still here; correct the JSON and save again.'
           : reason instanceof Error ? `Oppserve could not save the pasted result (${code}). Your text is still in the manual field; retry saving it.`
             : 'Oppserve could not save the pasted result. Your text is still in the manual field; retry saving it.')

@@ -78,7 +78,7 @@ ${context}`
 Known opportunities already in Drafts, Published, In review, or Archived:
 ${approvedItems.trim() || '[No known-opportunities list supplied.]'}
 
-Each object must use exactly these keys: title, organizer, opportunityType, summary, locationMode, locationLabel, openState, leadStatus, fields, topics, formats, deadline, eventDate, costSupport, sourceUrl, excerpt, evidence, followUps, taxonomySuggestions, sourceAuthority, reviewReason.
+Each object must use exactly these keys: title, organizer, opportunityType, summary, locationMode, locationLabel, openState, leadStatus, fields, topics, formats, deadline, eventDate, costSupport, sourceUrl, excerpt, evidence, followUps, taxonomySuggestions, sourceAuthority, reviewReason. This is the exact Stage 4 Drafts import contract: spell every key exactly as shown, include followUps and taxonomySuggestions as [] when empty, and do not add any wrapper object or extra per-item keys. The Drafts importer validates every object strictly. Put supported details without a dedicated property in summary, evidence, or reviewReason as specified below; do not add properties such as applicationRoute, eligibility, funding, or fees.
 - leadStatus must be open_now, opening_later, or status_unconfirmed and must match the verification decision.
 - openState is open only for open_now. Use unknown for opening_later and status_unconfirmed. Never use closed in this output.
 - For opening_later, begin the summary with “Applications expected to open [verified date] — this opportunity is not open yet.” and include the verified opening date in reviewReason. For status_unconfirmed, begin the summary with “Potential lead — application status unconfirmed as of ${asOfDate}.” Do not imply that applications are open.

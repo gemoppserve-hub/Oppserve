@@ -304,7 +304,39 @@ export async function draftPromptWorkflowItems(
     }
     drafts.push({ itemId: item.itemId, title: item.title, sourceUrl: item.sourceUrl, opportunityId: result.opportunityId })
   }
-  return { ok: true as const, drafts, rejected: saved.rejected, failed, merged: saved.merged }
+  const opportunityByIdentity = new Map([
+    ...drafts.map(item => [JSON.stringify([item.title, item.sourceUrl]), item.opportunityId] as const),
+    ...saved.merged.map(item => [JSON.stringify([item.title, item.sourceUrl]), item.opportunityId] as const),
+  ])
+  const now = new Date().toISOString()
+  const nextWeek = new Date(`${new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Cairo', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date())}T00:00:00Z`)
+  nextWeek.setUTCDate(nextWeek.getUTCDate() + 7)
+  const defaultCheck = nextWeek.toISOString().slice(0, 10)
+  const followUpStatements = input.items.flatMap(item => {
+    const opportunityId = opportunityByIdentity.get(JSON.stringify([item.title, item.sourceUrl]))
+    if (!opportunityId) return []
+    return (item.followUps ?? []).flatMap(followUp => {
+      const exactEvidence = item.evidence?.some(entry => entry.url === followUp.sourceUrl && entry.quote === followUp.quote)
+      const promisedLater = /\b(will|to be|expected to|scheduled to)\b.{0,100}\b(announc|publish|confirm|release|open|available|disclos)/i.test(followUp.quote)
+      const validExpectedDate = !followUp.expectedDate || (() => {
+        const parsedDate = new Date(`${followUp.expectedDate}T00:00:00Z`)
+        return Number.isFinite(parsedDate.getTime()) && parsedDate.toISOString().slice(0, 10) === followUp.expectedDate
+      })()
+      if (!exactEvidence || !promisedLater || !validExpectedDate) return []
+      return [env.CATALOGUE_DB!.prepare(`INSERT OR IGNORE INTO opportunity_rechecks
+        (recheck_id, opportunity_id, field_name, source_url, source_quote, expected_on, next_check_on, status, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, 'waiting', ?, ?)`)
+        .bind(crypto.randomUUID(), opportunityId, followUp.field, followUp.sourceUrl, followUp.quote,
+          followUp.expectedDate, followUp.expectedDate ?? defaultCheck, now, now)]
+    })
+  })
+  let followUpQueueWarning = false
+  if (followUpStatements.length) {
+    try { await env.CATALOGUE_DB!.batch(followUpStatements) }
+    catch { followUpQueueWarning = true }
+  }
+  return { ok: true as const, drafts, rejected: saved.rejected, failed, merged: saved.merged,
+    followUpsQueued: followUpStatements.length, ...(followUpQueueWarning ? { followUpQueueWarning: true } : {}) }
 }
 
 /** Move legacy waiting items into private Drafts during the review-queue retirement. */

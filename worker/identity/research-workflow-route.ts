@@ -486,6 +486,12 @@ export async function handleAdminResearchWorkflowRequest(
           url: z.string().url().max(2_048),
           authorityRole: z.enum(['primary', 'discovery', 'unknown']).optional(),
         }).strict()).max(20).optional(),
+        followUps: z.array(z.object({
+          field: z.enum(['eventDate', 'deadline', 'eligibility', 'fee', 'funding', 'location', 'applicationStatus', 'other']),
+          expectedDate: dateOnly.nullable(),
+          sourceUrl: z.string().url().max(2_048),
+          quote: z.string().trim().min(1).max(2_000),
+        }).strict()).max(12).optional(),
         sourceAuthority: z.enum(['official', 'aggregator', 'unknown']).optional(),
         reviewReason: z.string().trim().min(1).max(1_200).optional(),
       }).strict()).min(1).max(30),
@@ -494,7 +500,8 @@ export async function handleAdminResearchWorkflowRequest(
       await recordReviewQueueError(env, runId, 'invalid_request')
       return json({
         error: 'invalid_request',
-        issues: parsed.error.issues.slice(0, 5).map(issue => ({ path: issue.path.map(String).join('.'), code: issue.code })),
+        issues: parsed.error.issues.slice(0, 5).map(issue => ({ path: issue.path.map(String).join('.'), code: issue.code,
+          ...(issue.code === 'unrecognized_keys' ? { keys: issue.keys } : {}) })),
       }, 400)
     }
     for (const item of parsed.data.items) {

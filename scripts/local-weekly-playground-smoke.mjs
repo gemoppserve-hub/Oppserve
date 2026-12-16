@@ -316,6 +316,43 @@ async function main() {
     assert.match(resumed.prompt, /verified lead evidence/)
     assert.doesNotMatch(resumed.prompt, /stale qualify prompt/)
     log('the monitor and Playground receive the next incomplete stage with its prior saved result')
+
+    const externalFormatRun = '00000000-0000-4000-8000-000000000723'
+    const externalSourceUrl = 'https://updates.example.test/aef-2027'
+    const promisedQuote = 'Further eligibility details will be announced in February 2027.'
+    const externalItem = {
+      title: 'Synthetic 2027 heritage research grant', organizer: 'Synthetic heritage institute', opportunityType: 'grant',
+      summary: 'A synthetic grant record used to verify the external full-workflow Drafts import contract.',
+      locationMode: 'unknown', locationLabel: null, openState: 'open', leadStatus: 'open_now',
+      fields: ['archaeology'], topics: ['Ancient Egypt'], formats: ['grant_application'], deadline: '2027-03-01', eventDate: null,
+      costSupport: { state: 'not_applicable', coverage: 'unknown', summary: 'Participant cost support is not applicable.' },
+      sourceUrl: externalSourceUrl, excerpt: 'Applications are open for the synthetic 2027 heritage research grant.',
+      evidence: [
+        { field: 'applicationStatus', quote: 'Applications are open for the synthetic 2027 heritage research grant.', url: externalSourceUrl, authorityRole: 'primary' },
+        { field: 'eligibility', quote: promisedQuote, url: externalSourceUrl, authorityRole: 'primary' },
+      ],
+      followUps: [{ field: 'eligibility', expectedDate: '2027-02-01', sourceUrl: externalSourceUrl, quote: promisedQuote }],
+      taxonomySuggestions: [], sourceAuthority: 'official', reviewReason: 'Synthetic local contract verification only.',
+    }
+    await db.batch([
+      db.prepare(`INSERT INTO prompt_workflow_runs(run_id, as_of_date, created_at, updated_at, workflow_status)
+        VALUES (?, '2026-12-16', ?, ?, 'queued')`).bind(externalFormatRun, now, now),
+      db.prepare(`INSERT INTO prompt_workflow_stage_results(run_id, stage_id, prompt_version, prompt_text, provider_id, requested_model_id,
+        web_search_requested, response_text, citations_json, completed_at)
+        VALUES (?, 'format', 'v1', 'external full workflow prompt', 'manual', 'external agent', 0, ?, '[]', ?)`)
+        .bind(externalFormatRun, JSON.stringify([externalItem]), now),
+    ])
+    const externalImportResponse = await handleAdminResearchWorkflowRequest(request(`/api/admin/research-workflow/runs/${externalFormatRun}/review-items`, {
+      method: 'POST', body: { items: [externalItem] },
+    }), env, access)
+    assert.equal(externalImportResponse.status, 200, `Stage 4 JSON emitted by the format prompt is accepted: ${JSON.stringify(await externalImportResponse.clone().json())}`)
+    const externalImportBody = await externalImportResponse.json()
+    assert.equal(externalImportBody.drafts.length, 1, 'a valid full-workflow item reaches Drafts')
+    assert.equal(externalImportBody.followUpsQueued, 1, 'a source-supported future detail is scheduled for rechecking')
+    const queuedFollowUp = await db.prepare(`SELECT field_name, source_url, source_quote, expected_on, status FROM opportunity_rechecks WHERE opportunity_id = ?`)
+      .bind(externalImportBody.drafts[0].opportunityId).first()
+    assert.deepEqual(queuedFollowUp, { field_name: 'eligibility', source_url: externalSourceUrl, source_quote: promisedQuote, expected_on: '2027-02-01', status: 'waiting' })
+    log('the full Stage 4 output contract accepts followUps, creates the draft, and queues its promised detail for a later check')
   } finally {
     if (vite) await vite.close()
     if (platform) await platform.dispose()
