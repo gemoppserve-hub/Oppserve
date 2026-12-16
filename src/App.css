@@ -485,18 +485,22 @@
 .date-provenance-ai { border: 1px solid #d6dfd2; background: #f2f5ef; color: #5c7665; font: 700 9px/1 'DM Sans', sans-serif; letter-spacing: -.04em; }
 .date-provenance-confirmed { background: #e7f2e8; color: #32834d; }
 .date-provenance-confirmed svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 2.5; stroke-linecap: round; stroke-linejoin: round; }
-.card-main { display: flow-root; width: 100%; }
+.card-content { display: flow-root; width: 100%; }
+.card-main { display: block; width: 100%; margin: 0; }
+.card-summary { margin: 0; color: #59665d; font: 14px/1.48 'DM Sans', sans-serif; }
 .card-source-logos-float { float: right; justify-content: flex-end; flex-wrap: wrap; width: max-content; max-width: min(94px, 34%); margin: 0 0 8px 12px; }
 .card-source-logos-float .card-source-logo { margin: 0; }
-.card-summary-toggle { display: inline-flex; align-items: center; min-height: 36px; margin: -2px 0 8px; padding: 0; border: 0; background: transparent; color: #426c5d; font: 600 13px/1.35 'DM Sans', sans-serif; text-decoration: underline; text-decoration-color: #a6b9aa; text-underline-offset: 3px; cursor: pointer; }
+.card-summary-toggle { display: inline; min-height: 0; margin: 0; padding: 0; border: 0; background: transparent; color: #426c5d; font: 600 0.93em/1.48 'DM Sans', sans-serif; text-decoration: underline; text-decoration-color: #a6b9aa; text-underline-offset: 3px; cursor: pointer; }
 .card-summary-toggle:hover { color: #294c3e; text-decoration-color: currentColor; }
 .card-summary-toggle:focus-visible { outline: 2px solid #a3874e; outline-offset: 3px; border-radius: 3px; }
 .card-bottom-meta { display: grid; justify-items: end; gap: 4px; min-width: 0; text-align: right; }
+.card-bottom-meta { align-self: stretch; align-content: end; }
 .card-checked-date { display: block; margin: 0; color: #7c877e; font: 500 10px/1.3 'DM Sans', sans-serif; white-space: nowrap; }
 .card-checked-date time { font-weight: 600; }
+.card-top { align-items: center; }
+.card-main { padding-top: 3px; }
 @media (max-width: 780px) {
   .opportunity-card { padding: 16px; }
   .card-bottom { align-items: center; gap: 12px; }
   .card-date-value { font-size: 14px; }
-  .card-summary-toggle { min-height: 40px; }
 }
