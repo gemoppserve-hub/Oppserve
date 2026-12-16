@@ -1061,6 +1061,12 @@ function sameHomepageOpportunity(left: Opportunity, right: Opportunity) {
 }
 
 function OpportunityCard({ item, index, saved, interestCount, onSave, onOpen, compact = false, reason, historical = false }: { item: Opportunity; index: number; saved: boolean; interestCount: number; onSave: (id: string) => void; onOpen: (item: Opportunity) => void; compact?: boolean; reason?: string; historical?: boolean }) {
+  const [summaryExpanded, setSummaryExpanded] = useState(false)
+  const cardSummaryLimit = 260
+  const needsSummaryToggle = item.summary.length > cardSummaryLimit
+  const summaryPreview = needsSummaryToggle
+    ? `${item.summary.slice(0, cardSummaryLimit).replace(/\s+\S*$/, '').trimEnd()}…`
+    : item.summary
   const openingDate = item.summary.match(/^Applications expected to open (\d{4}-\d{2}-\d{2})\b/)?.[1]
   const [todayLabel] = useState(() => {
     const today = new Date()
@@ -1074,12 +1080,15 @@ function OpportunityCard({ item, index, saved, interestCount, onSave, onOpen, co
     ? { value: item.deadline, kind: 'Submission deadline' }
     : item.date !== 'Not available' ? { value: item.date, kind: 'Event date' } : null
   const sourceLogos = item.sources.filter(source => source.logoUrl)
+  const checkedDate = item.checkedAt ? new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' }).format(new Date(item.checkedAt)) : null
   return <article className={`opportunity-card ${compact ? 'compact-card' : ''} ${historical ? 'past-deadline-card' : ''}`} style={{ animationDelay: `${index * 70}ms` }}>
     <div className="card-top"><div className="card-labels"><span className={`kind-tag kind-${item.kind.toLowerCase()}`}><i />{item.typeLabel}</span>{availabilityLabel && <span className={`availability-tag availability-${availabilityClass}`}>{availabilityLabel}</span>}{item.recordMode === 'verified' && item.sourceTrust === 'trusted' && <span className="source-trust-tag source-trust-trusted">Trusted source</span>}</div><div className="save-control"><button className={`save-button ${saved ? 'saved' : ''}`} aria-label={saved ? 'Remove from saved opportunities' : 'Save opportunity'} aria-pressed={saved} onClick={() => onSave(item.id)}><Glyph>{saved ? '♥' : '♡'}</Glyph></button>{item.recordMode === 'verified' && interestCount > 0 && <span className="interest-count" title={`${interestCount} shared saves`}>{interestCount} saved</span>}</div></div>
-    <button className="card-main" onClick={() => onOpen(item)}><span className="card-source-line"><span className="card-host">{item.host}</span>{sourceLogos.length > 0 && <span className="card-source-logos">{sourceLogos.map(source => <SourceLogo key={source.logoUrl} className="card-source-logo" src={source.logoUrl ?? ''} alt="" title={source.name} loading="lazy" referrerPolicy="no-referrer" onError={event => { event.currentTarget.hidden = true }} />)}</span>}</span><h3>{item.title}{item.adminVerified && <AdminVerifiedBadge />}</h3><p>{item.summary}</p></button>
+    <button className="card-main" onClick={() => onOpen(item)}>{sourceLogos.length > 0 && <span className="card-source-logos card-source-logos-float">{sourceLogos.map(source => <SourceLogo key={source.logoUrl} className="card-source-logo" src={source.logoUrl ?? ''} alt="" title={source.name} loading="lazy" referrerPolicy="no-referrer" onError={event => { event.currentTarget.hidden = true }} />)}</span>}<span className="card-host">{item.host}</span><h3>{item.title}{item.adminVerified && <AdminVerifiedBadge />}</h3><p>{summaryExpanded ? item.summary : summaryPreview}</p></button>
+    {needsSummaryToggle && <button className="card-summary-toggle" type="button" aria-expanded={summaryExpanded} onClick={() => setSummaryExpanded(value => !value)}>{summaryExpanded ? 'Show less' : 'Show more'}</button>}
     {reason && <div className="card-match"><Glyph>✳</Glyph>{reason}</div>}
     <div className="card-tags">{item.tags.slice(0, compact ? 4 : 3).map(tag => <span key={tag}>{tag}</span>)}</div>
     <div className="card-bottom"><div className="card-date"><span className="date-label">Mark the Date</span><b className="card-date-value">{markedDate && (item.adminVerified ? <span className="date-provenance date-provenance-confirmed" role="img" aria-label="Confirmed" title="Confirmed"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m4.5 10.2 3.4 3.4 7.6-7.6" /></svg></span> : <span className="date-provenance date-provenance-ai" role="img" aria-label="AI" title="AI suggested">AI</span>)}{formatOpportunityDate(markedDate?.value ?? 'Not available')}</b>{markedDate && <small className="card-date-kind">{markedDate.kind}</small>}</div>{item.costSupportLabel && <div className="funding-mini cost-support-label"><span className="funding-dot funding-confirmed" />{item.costSupportLabel}</div>}</div>
+    {checkedDate && <small className="card-checked-date">Last checked <time dateTime={item.checkedAt ?? undefined}>{checkedDate}</time></small>}
   </article>
 }
 

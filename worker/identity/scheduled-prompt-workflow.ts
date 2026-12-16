@@ -201,6 +201,13 @@ async function markTaskRecordsChecked(db: D1Database, taskId: string, taskType: 
   await db.batch(eligible.map(opportunityId => db.prepare(`INSERT INTO weekly_research_task_review_state(task_type, opportunity_id, last_checked_on, last_task_id)
     VALUES (?, ?, ?, ?) ON CONFLICT(task_type, opportunity_id) DO UPDATE SET last_checked_on = excluded.last_checked_on, last_task_id = excluded.last_task_id`)
     .bind(taskType, opportunityId, asOfDate, taskId)))
+  // The model's checkedOpportunityIds also records successful no-change reviews.
+  // This helper only receives source-focused verify/refine/update tasks (the
+  // publish task returned above); classification and discovery use other paths.
+  const checkedAt = new Date().toISOString()
+  await db.batch(eligible.map(opportunityId => db.prepare(`UPDATE opportunities SET checked_at = ?
+    WHERE opportunity_id = ? AND editorial_state = 'published' AND record_mode = 'verified'`)
+    .bind(checkedAt, opportunityId)))
   return checkedIds.length - eligible.length
 }
 

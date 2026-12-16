@@ -1,6 +1,6 @@
 # Weekly research automation
 
-Updated 2026-12-13. This document describes the scheduled workflow implemented in the current source tree. It does not claim that these changes are deployed.
+Updated 2026-12-16. This document describes the scheduled workflow implemented in the current source tree. It does not claim that these changes are deployed.
 
 ## Calendar and task records
 
@@ -11,6 +11,7 @@ Updated 2026-12-13. This document describes the scheduled workflow implemented i
 - A discovery task resumes from the first stage without a saved result and regenerates that stage's prompt from its saved predecessor response. The task monitor reports that next stage and opens its matching prompt, rather than showing a stale earlier stage.
 - The current day's core task is selected before older queued work. A quota-blocked task is eligible again on the next Cairo date, with at most three additional retry days. Successful completed stages remain saved and are not repeated on retry.
 - Each research task saves its selected opportunity IDs before work begins. Retries reuse that scope while loading fresh card details, so a retry cannot silently switch records. Verify, refine, classify and update tasks select up to 30 records, prioritizing promised checks and consequential gaps, then records least recently checked; completed checks feed a per-task rotation register so untouched records enter later task scopes.
+- Successful source-focused tasks refresh the existing opportunity `checked_at` timestamp for every allowed record listed in `checkedOpportunityIds`, including records with no changed facts. Discovery and text-only classification do not count as source checks. The public API exposes this timestamp as `checkedAt`; cards and details display it as “Last checked.” This reuses the existing D1 column and does not add a second freshness field.
 - Factual task results must echo the selected ID and record version. Only IDs the model says it actually checked count as reviewed; a no-change result must list those IDs and use an empty `updates` array. Classification proposes add/remove deltas and preserves existing taxonomy unless a removal is explicitly reviewed and applied.
 - Provider limits are not estimated from Oppserve counters. Search stages use Groq and then the free OpenRouter search route. Text-only stages use Gemini, Groq, OpenRouter's zero-cost route, then Cloudflare Workers AI. The provider's own response decides whether the next fallback is attempted.
 
