@@ -158,7 +158,7 @@
 .discovery-feed-warning { margin: 8px 0 16px; border-left: 2px solid #b89a62; padding: 7px 10px; background: #f7f4eb; color: #766a50; font: 9px/1.45 'DM Sans',sans-serif; }
 .opportunity-card { min-width: 0; border: 1px solid #e5e2d8; background: #fffefa; padding: 16px 16px 14px; display: flex; flex-direction: column; min-height: 246px; animation: rise .42s both; }
 @keyframes rise { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
-.card-top { display: flex; justify-content: space-between; align-items: center; }
+.card-top { display: flex; justify-content: space-between; align-items: flex-start; }
 .card-labels { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }.availability-tag { color: #777e75; font: 600 7px 'DM Sans',sans-serif; letter-spacing: .06em; text-transform: uppercase; }.availability-open { color: #5d816a; }.availability-closed { color: #9b6c62; }.availability-opening-later { color: #168092; }.availability-opening-unconfirmed { color: #98753b; }.availability-unknown { color: #9a8456; }
 .source-trust-tag { border: 1px solid #d8e1d5; border-radius: 999px; padding: 3px 7px; color: #5d6e5e; font: 600 10px 'DM Sans',sans-serif; line-height: 1.2; }
 .source-trust-trusted { border-color: #bdcfbd; background: #edf3eb; color: #41654d; }
