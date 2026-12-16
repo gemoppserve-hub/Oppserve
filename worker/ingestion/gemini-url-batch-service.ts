@@ -4,6 +4,7 @@ import { fetchApprovedSourcePage } from './safe-fetch.js'
 import { extractAnnouncementText } from './announcement-text.js'
 import { GeminiResponseError, GeminiUrlContextAdapter, GeminiUrlContextError, OpenRouterFreeUrlAdapter, OpenRouterInferenceError, quotaDiagnosticCode, type UrlInferenceItem } from './batch-url-inference.js'
 import { recordAiProviderUsage } from './provider-usage.js'
+import { loadActiveTaxonomy } from '../identity/taxonomy-registry.js'
 
 export interface GeminiUrlBatchEnv {
   CATALOGUE_DB?: D1Database
@@ -109,7 +110,8 @@ export async function runGeminiUrlBatch(
     const rowsById = new Map((rows.results ?? []).map(row => [row.candidate_id, row]))
     if (rowsById.size !== candidateIds.length) return { ok: false, status: 409, error: 'candidate_not_reviewable' }
 
-    const provider = new GeminiUrlContextAdapter(env.GEMINI_API_KEY, env.GEMINI_URL_CONTEXT_MODEL)
+    const taxonomy = await loadActiveTaxonomy(env.CATALOGUE_DB)
+    const provider = new GeminiUrlContextAdapter(env.GEMINI_API_KEY, env.GEMINI_URL_CONTEXT_MODEL, taxonomy)
     const fetched: Array<{ candidateId: string; item: UrlInferenceItem } | { candidateId: string; reason: string }> = await Promise.all(candidateIds.map(async candidateId => {
       const row = rowsById.get(candidateId)!
       try {
@@ -175,7 +177,7 @@ export async function runGeminiUrlBatch(
             : 'gemini_response_invalid'
           return { ok: false, status: 200, error: 'inference_deferred', state: 'deferred', reason }
         }
-        const fallback = new OpenRouterFreeUrlAdapter(env.OPENROUTER_API_KEY)
+        const fallback = new OpenRouterFreeUrlAdapter(env.OPENROUTER_API_KEY, taxonomy)
         let fallbackResult: Awaited<ReturnType<typeof fallback.extract>>
         try { fallbackResult = await fallback.extract(inferenceItems) }
         catch (fallbackError) {

@@ -1,7 +1,9 @@
-import { opportunityTypes, participationFormats, type OpportunityType, type ParticipationFormat } from '../../src/domain/taxonomy.js'
+import { opportunityTypes } from '../../src/domain/taxonomy.js'
 import type { UrlInferenceResult } from './batch-url-inference.js'
 import type { GeminiTriageResult } from './gemini-triage.js'
 import { likelySameOpportunity } from '../identity/opportunity-identity.js'
+import { canonicalizeTaxonomyValue, loadActiveTaxonomy } from '../identity/taxonomy-registry.js'
+import { captureTaxonomySuggestions } from '../identity/taxonomy-route.js'
 
 export interface AutoPublishEnv {
   CATALOGUE_DB?: D1Database
@@ -39,7 +41,7 @@ export async function prepareHighConfidenceCandidateDraft(input: {
   const summary = supportedValue(suggestion.summary)
   const typeText = supportedValue(suggestion.opportunityType)
   const actionability = supportedValue(suggestion.actionability)
-  const type = typeText?.text as OpportunityType | null
+  const type = typeText?.text ?? null
   const fields = suggestion.fields.state === 'supported' ? uniqueValues(suggestion.fields.values.map(value => value.text)) : []
   const date = supportedValue(suggestion.eventDate)
   const deadline = supportedValue(suggestion.deadline)
@@ -52,12 +54,45 @@ export async function prepareHighConfidenceCandidateDraft(input: {
     return { outcome: 'staff_review', reason: 'conflicting_source_claims' }
   }
   if (!title || title.text.length > 240 || !organizer || organizer.text.length > 180 || !summary || summary.text.length < 30 ||
-    !type || !opportunityTypes.includes(type) ||
+    !type ||
     actionability?.text !== 'actionable_opportunity' || !fields.length) {
     return { outcome: 'staff_review', reason: 'required_opportunity_facts_missing' }
   }
 
   const db = env.CATALOGUE_DB
+  const taxonomy = await loadActiveTaxonomy(db)
+  const normalizedType = await canonicalizeTaxonomyValue(db, taxonomy, 'opportunity_type', type)
+  const normalizedFields = await Promise.all(fields.map(value => canonicalizeTaxonomyValue(db, taxonomy, 'field', value)))
+  const sourceUrlForSuggestion = result.retrievedUrl
+  const unknownFields = fields.filter((_value, index) => !normalizedFields[index])
+  const interestValues = suggestion.interestTags.state === 'supported' ? uniqueValues(suggestion.interestTags.values.map(value => value.text)) : []
+  const knownFieldIds = new Set(normalizedFields.filter((value): value is string => Boolean(value)))
+  const unknownInterests = interestValues.filter(value => !taxonomy.fields.some(field => knownFieldIds.has(field.id) && field.interests.includes(value)))
+  const formatValues = suggestion.participationFormat.state === 'supported' ? uniqueValues(suggestion.participationFormat.values.map(value => value.text)) : []
+  const normalizedFormats = await Promise.all(formatValues.map(value => canonicalizeTaxonomyValue(db, taxonomy, 'participation_format', value)))
+  const unknownFormats = formatValues.filter((_value, index) => !normalizedFormats[index])
+  if (!normalizedType || unknownFields.length || unknownInterests.length || unknownFormats.length) {
+    const taxonomySuggestions: Array<{ kind: 'field' | 'interest' | 'opportunity_type' | 'participation_format'; label: string; quote: string }> = []
+    for (const value of suggestion.fields.state === 'supported' ? suggestion.fields.values : []) {
+      if (!await canonicalizeTaxonomyValue(db, taxonomy, 'field', value.text)) taxonomySuggestions.push({ kind: 'field', label: value.text, quote: value.quote })
+    }
+    for (const value of suggestion.interestTags.state === 'supported' ? suggestion.interestTags.values : []) {
+      if (unknownInterests.includes(value.text)) taxonomySuggestions.push({ kind: 'interest', label: value.text, quote: value.quote })
+    }
+    for (const value of suggestion.participationFormat.state === 'supported' ? suggestion.participationFormat.values : []) {
+      if (!await canonicalizeTaxonomyValue(db, taxonomy, 'participation_format', value.text)) taxonomySuggestions.push({ kind: 'participation_format', label: value.text, quote: value.quote })
+    }
+    if (!normalizedType) {
+      const value = suggestion.opportunityType.values[0]
+      if (value) taxonomySuggestions.push({ kind: 'opportunity_type', label: type, quote: value.quote })
+    }
+    await captureTaxonomySuggestions(db, { sourceWorkflow: 'monitored_source_extraction', items: [{ title: title.text, organizer: organizer.text,
+      sourceUrl: sourceUrlForSuggestion, excerpt: summary.text, fields: normalizedFields.filter((value): value is string => Boolean(value)),
+      taxonomySuggestions, classificationReason: decision.reasonCode }] })
+    return { outcome: 'staff_review', reason: 'taxonomy_suggestion_pending' }
+  }
+  const canonicalType = normalizedType
+  const acceptedFields = normalizedFields.filter((value): value is string => Boolean(value))
   const itemUrl = canonicalHttpsUrl(result.retrievedUrl)
   if (!itemUrl) return { outcome: 'staff_review', reason: 'invalid_source_url' }
   const hash = candidateId.slice('candidate-'.length)
@@ -77,7 +112,7 @@ export async function prepareHighConfidenceCandidateDraft(input: {
   }
 
   const existingOpportunities = await db.prepare(`
-    SELECT o.opportunity_id, o.title, o.organizer, o.opportunity_type,
+    SELECT o.opportunity_id, o.title, o.organizer, COALESCE(o.opportunity_type_custom, o.opportunity_type) AS opportunity_type,
       COALESCE((SELECT starts_on FROM opportunity_claims c WHERE c.opportunity_id = o.opportunity_id AND c.claim_kind = 'deadline' LIMIT 1), '') AS deadline,
       COALESCE((SELECT starts_on FROM opportunity_claims c WHERE c.opportunity_id = o.opportunity_id AND c.claim_kind = 'event_date' LIMIT 1), '') AS event_date,
       COALESCE((SELECT page_url FROM evidence_observations e WHERE e.opportunity_id = o.opportunity_id ORDER BY e.observed_at DESC LIMIT 1), '') AS source_url
@@ -85,9 +120,9 @@ export async function prepareHighConfidenceCandidateDraft(input: {
   `).all<{ opportunity_id: string; title: string; organizer: string; opportunity_type: string; deadline: string; event_date: string; source_url: string }>()
   const duplicate = (existingOpportunities.results ?? []).some(existing => likelySameOpportunity({
     title: existing.title, organizer: existing.organizer, sourceUrl: existing.source_url,
-    opportunityType: existing.opportunity_type, deadline: existing.deadline || null, eventDate: existing.event_date || null,
+      opportunityType: existing.opportunity_type, deadline: existing.deadline || null, eventDate: existing.event_date || null,
   }, {
-    title: title.text, organizer: organizer.text, sourceUrl: itemUrl, opportunityType: type,
+    title: title.text, organizer: organizer.text, sourceUrl: itemUrl, opportunityType: canonicalType,
     deadline: submissionDeadline?.text ?? null, eventDate: eventDate?.text ?? null,
   }))
   if (duplicate) return { outcome: 'staff_review', reason: 'possible_existing_opportunity' }
@@ -132,8 +167,7 @@ export async function prepareHighConfidenceCandidateDraft(input: {
   const funding = supportedValue(suggestion.funding)
   const fundingStatus = supportedValue(suggestion.fundingStatus)
   const costs = supportedValue(suggestion.participationCosts)
-  const formats = suggestion.participationFormat.state === 'supported'
-    ? mapFormats(suggestion.participationFormat.values.map(value => value.text)) : []
+  const formats = normalizedFormats.filter((value): value is string => Boolean(value))
   const locationText = supportedValue(suggestion.location)?.text ?? ''
   const locationMode = /\b(hybrid|online|virtual|remote)\b/i.test(locationText)
     ? (/\b(in person|in-person|hybrid)\b/i.test(locationText) ? 'hybrid' : 'online')
@@ -144,16 +178,16 @@ export async function prepareHighConfidenceCandidateDraft(input: {
     evidenceRows.push({ id: `evidence-${hash.slice(0, 24)}-${evidenceRows.length.toString(36)}`, field: 'other', excerpt: openingStatusQuote, confidence: decision.confidence })
   }
   const openState = openingStatusQuote ? 'open' : 'unknown'
-  const topics = uniqueValues(suggestion.interestTags.values.map(value => value.text)).slice(0, 12)
+  const topics = interestValues.slice(0, 12)
 
   const statements: D1PreparedStatement[] = [
     db.prepare(`INSERT OR IGNORE INTO opportunities (
-      opportunity_id, title, organizer, opportunity_type, summary, location_mode, location_label,
+    opportunity_id, title, organizer, opportunity_type, opportunity_type_custom, summary, location_mode, location_label,
       open_state, editorial_state, record_mode, featured, created_at, updated_at, checked_at, published_at, publication_origin
-    ) SELECT ?, ?, ?, ?, ?, ?, ?, ?, 'draft', 'illustrative', 0, ?, ?, NULL, NULL, 'ai'
+    ) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, 'draft', 'illustrative', 0, ?, ?, NULL, NULL, 'ai'
       WHERE EXISTS (SELECT 1 FROM source_candidates c JOIN sources s ON s.source_id = c.source_id
         WHERE c.candidate_id = ? AND c.review_state = 'needs_review' AND s.trust_state = 'trusted' AND s.enabled = 1)`)
-      .bind(opportunityId, title.text, organizer.text, type, summary.text.slice(0, 1200), locationMode, locationLabel,
+      .bind(opportunityId, title.text, organizer.text, new Set<string>(opportunityTypes).has(canonicalType) ? canonicalType : 'other', new Set<string>(opportunityTypes).has(canonicalType) ? null : canonicalType, summary.text.slice(0, 1200), locationMode, locationLabel,
         openState, now, now, candidateId),
     ...evidenceRows.map(row => db.prepare(`INSERT OR IGNORE INTO evidence_observations (
       evidence_id, opportunity_id, source_id, field_path, authority_role, page_url, excerpt, observed_at,
@@ -204,7 +238,7 @@ export async function prepareHighConfidenceCandidateDraft(input: {
           AND EXISTS (SELECT 1 FROM evidence_observations e WHERE e.evidence_id = ? AND e.opportunity_id = ?)`)
         .bind(claimId, opportunityId, item.field, claimId, opportunityId, item.field, opportunityId)
     }),
-    ...uniqueValues(fields).map(field => db.prepare(`INSERT OR IGNORE INTO opportunity_specialties (opportunity_id, specialty_id)
+    ...uniqueValues(acceptedFields).map(field => db.prepare(`INSERT OR IGNORE INTO opportunity_specialties (opportunity_id, specialty_id)
       SELECT ?, ? WHERE EXISTS (SELECT 1 FROM specialties WHERE specialty_id = ? AND active = 1)
         AND EXISTS (SELECT 1 FROM opportunities WHERE opportunity_id = ? AND publication_origin = 'ai' AND editorial_state = 'draft')`)
       .bind(opportunityId, field, field, opportunityId)),
@@ -249,22 +283,6 @@ function makeDateClaim(value: { text: string; quote: string } | null, evidenceId
     return { state: 'confirmed', displayLabel: value.text, startsOn: value.text, evidenceId }
   }
   return { state: 'unclear', displayLabel: value?.text.slice(0, 160) ?? fallback, startsOn: null, evidenceId: evidenceId ?? null }
-}
-
-function mapFormats(values: string[]): ParticipationFormat[] {
-  const mapped = values.map(value => {
-    const normalized = value.toLowerCase().replace(/[^a-z]+/g, '_').replace(/^_|_$/g, '')
-    if (participationFormats.includes(normalized as ParticipationFormat)) return normalized as ParticipationFormat
-    if (/poster/.test(normalized)) return 'poster'
-    if (/paper|abstract/.test(normalized)) return 'paper'
-    if (/panel|sympos/.test(normalized)) return 'panel'
-    if (/talk|presentation|oral/.test(normalized)) return 'short_talk'
-    if (/article|chapter|publication/.test(normalized)) return 'article'
-    if (/train/.test(normalized)) return 'training'
-    if (/workshop/.test(normalized)) return 'workshop'
-    return 'other'
-  })
-  return uniqueValues(mapped).length ? uniqueValues(mapped) : ['other']
 }
 
 function explicitlySignalsOpenRoute(quote: string): boolean {

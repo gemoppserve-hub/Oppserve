@@ -132,7 +132,7 @@ export async function savePromptWorkflowReviewItems(
         continue
       }
       const duplicateOpportunities = await db.prepare(`
-        SELECT o.opportunity_id, o.title, o.organizer, o.opportunity_type,
+        SELECT o.opportunity_id, o.title, o.organizer, COALESCE(o.opportunity_type_custom, o.opportunity_type) AS opportunity_type,
           COALESCE((SELECT starts_on FROM opportunity_claims c WHERE c.opportunity_id = o.opportunity_id AND c.claim_kind = 'deadline' LIMIT 1), '') AS deadline,
           COALESCE((SELECT starts_on FROM opportunity_claims c WHERE c.opportunity_id = o.opportunity_id AND c.claim_kind = 'event_date' LIMIT 1), '') AS event_date,
           COALESCE((SELECT page_url FROM evidence_observations e WHERE e.opportunity_id = o.opportunity_id ORDER BY e.observed_at DESC LIMIT 1), '') AS source_url

@@ -7,6 +7,8 @@ import { WorkersAiExtractionAdapter, type WorkersAiExtractionCandidate } from '.
 import { runReviewExtraction } from '../ingestion/run-extraction.js'
 import { claimManualGeminiBatch, releaseManualGeminiBatch, runGeminiUrlBatch, storeGeminiUrlBatchResults } from '../ingestion/gemini-url-batch-service.js'
 import { triageGeminiResults } from '../ingestion/gemini-triage-service.js'
+import { canonicalizeTaxonomyValue, loadActiveTaxonomy, type TaxonomyKind } from '../identity/taxonomy-registry.js'
+import { captureTaxonomySuggestions } from '../identity/taxonomy-route.js'
 
 const responseHeaders = { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' }
 
@@ -194,8 +196,44 @@ export async function handleEditorialCandidatesRequest(
     const body = await readEditorialBody(request)
     if (body === null) return json({ error: 'invalid_request' }, 400)
     const result = await createManualEditorialDraft(env, { editorId: auth.principalId, payload: body })
-    if (!result.ok) return json({ error: result.reason }, result.reason === 'invalid_record' ? 422 : result.reason === 'database_unavailable' ? 503 : result.reason === 'source_not_trusted' ? 409 : 500)
+    if (!result.ok) return json({ error: result.reason }, result.reason === 'invalid_record' ? 422 : result.reason === 'database_unavailable' ? 503 : ['source_not_trusted', 'possible_duplicate'].includes(result.reason) ? 409 : 500)
     return json(result, 201)
+  }
+
+  const taxonomySuggestionsMatch = url.pathname.match(/^\/api\/editorial\/drafts\/(opp-[a-f0-9]{32})\/taxonomy-suggestions$/)
+  if (request.method === 'POST' && taxonomySuggestionsMatch) {
+    if (request.headers.get('origin') !== url.origin) return json({ error: 'invalid_request' }, 400)
+    if (!env.CATALOGUE_DB) return json({ error: 'database_unavailable' }, 503)
+    const body = await readEditorialBody(request)
+    if (typeof body !== 'object' || body === null || Array.isArray(body)) return json({ error: 'invalid_request' }, 400)
+    const raw = (body as Record<string, unknown>).suggestions
+    if (Object.keys(body).length !== 1 || !Array.isArray(raw) || raw.length > 50) return json({ error: 'invalid_request' }, 400)
+    const detail = await getEditorialDraft(env, taxonomySuggestionsMatch[1])
+    if (!detail.ok) return json({ error: detail.reason }, detail.reason === 'not_found' ? 404 : detail.reason === 'database_unavailable' ? 503 : 500)
+    const taxonomy = await loadActiveTaxonomy(env.CATALOGUE_DB)
+    const validKinds = new Set<TaxonomyKind>(['field', 'interest', 'opportunity_type', 'participation_format'])
+    const proposals = raw.flatMap(value => {
+      if (typeof value !== 'object' || value === null || Array.isArray(value)) return []
+      const item = value as Record<string, unknown>
+      if (Object.keys(item).some(key => !['kind', 'label', 'parentFieldId', 'evidenceId', 'quote'].includes(key)) ||
+        typeof item.kind !== 'string' || !validKinds.has(item.kind as TaxonomyKind) ||
+        typeof item.label !== 'string' || item.label.trim().length < 2 || item.label.trim().length > 100 ||
+        typeof item.evidenceId !== 'string' || typeof item.quote !== 'string' || item.quote.trim().length < 2 || item.quote.length > 2000 ||
+        (item.parentFieldId !== undefined && item.parentFieldId !== null && typeof item.parentFieldId !== 'string')) return []
+      const evidence = detail.value.data.evidence.find(row => row.id === item.evidenceId && row.excerpt === item.quote)
+      if (!evidence || !/^https:\/\//i.test(evidence.pageUrl)) return []
+      const kind = item.kind as TaxonomyKind
+      const selectedParent = typeof item.parentFieldId === 'string' ? item.parentFieldId : detail.value.data.fields[0]
+      const parentFieldId = kind === 'interest' && taxonomy.fields.some(field => field.id === selectedParent) ? selectedParent : null
+      if (kind === 'interest' && !parentFieldId) return []
+      return [{ kind, label: item.label.trim(), parentFieldId, quote: evidence.excerpt, url: evidence.pageUrl }]
+    })
+    const captured = await captureTaxonomySuggestions(env.CATALOGUE_DB, { sourceWorkflow: 'editor_ai_fill', items: [{
+      title: detail.value.data.title, organizer: detail.value.data.organizer,
+      taxonomySuggestions: proposals.map(item => ({ kind: item.kind, label: item.label, parentFieldId: item.parentFieldId, quote: item.quote, sourceUrl: item.url })),
+      classificationReason: 'A source-supported term was not present in the active taxonomy when this draft was researched.',
+    }] })
+    return json({ saved: captured.saved, failed: captured.failed })
   }
 
   const draftSourcesMatch = url.pathname.match(/^\/api\/editorial\/drafts\/(opp-[a-f0-9]{32})\/sources$/)
@@ -348,15 +386,47 @@ export async function handleEditorialCandidatesRequest(
       if (control?.enabled !== 1) return json({ error: 'ai_paused' }, 409)
       if (!candidate) return json({ error: 'candidate_not_reviewable' }, 409)
       const sourceText = [...new Set([candidate.title, candidate.summary, candidate.excerpt].filter((value): value is string => Boolean(value)).map(value => value.trim()).filter(Boolean))].join('\n\n').slice(0, 20_000)
+      const taxonomy = await loadActiveTaxonomy(env.CATALOGUE_DB)
       const result = await runReviewExtraction({
         env,
-        provider: new WorkersAiExtractionAdapter(env.AI, model),
+        provider: new WorkersAiExtractionAdapter(env.AI, model, taxonomy),
         administratorEnabled: true,
         sourceId: candidate.source_id,
         sourcePageUrl: candidate.source_page_url,
         observedAt: candidate.observed_at,
         sourceText,
       })
+      if (result.state === 'ready_for_review') {
+        const claims = result.extraction.claims
+        const selectedFieldIds = await Promise.all(claims.fields.values.map(value => canonicalizeTaxonomyValue(env.CATALOGUE_DB!, taxonomy, 'field', value.text)))
+        const parentFieldId = selectedFieldIds.find((value): value is string => Boolean(value)) ?? null
+        const taxonomySuggestions: Array<{ kind: TaxonomyKind; label: string; parentFieldId?: string | null; quote: string }> = []
+        const collectUnknown = async (kind: TaxonomyKind, values: Array<{ text: string; quote: string }>) => {
+          for (const value of values) {
+            if (!await canonicalizeTaxonomyValue(env.CATALOGUE_DB!, taxonomy, kind, value.text, kind === 'interest' ? parentFieldId ?? undefined : undefined)) {
+              taxonomySuggestions.push({ kind, label: value.text, parentFieldId: kind === 'interest' ? parentFieldId : null, quote: value.quote })
+            }
+          }
+        }
+        await collectUnknown('field', claims.fields.values)
+        await collectUnknown('interest', claims.interestTags.values)
+        await collectUnknown('opportunity_type', claims.opportunityType.values)
+        await collectUnknown('participation_format', claims.participationFormat.values)
+        if (taxonomySuggestions.length) {
+          try {
+            await captureTaxonomySuggestions(env.CATALOGUE_DB!, { sourceWorkflow: 'workers_ai_candidate_extraction', items: [{
+              title: claims.title.values[0]?.text ?? candidate.title,
+              organizer: claims.organizer.values[0]?.text,
+              sourceUrl: candidate.source_page_url,
+              excerpt: candidate.excerpt,
+              fields: claims.fields.values.map(value => value.text),
+              taxonomySuggestions,
+            }] })
+          } catch (error) {
+            console.error('oppserve.taxonomy.capture_failed', { workflow: 'workers_ai_candidate_extraction', error: error instanceof Error ? error.name : typeof error })
+          }
+        }
+      }
       return json({ ...result, providerId: 'cloudflare_workers_ai', modelId: new WorkersAiExtractionAdapter(env.AI, model).modelId, model })
     } catch { return json({ error: 'ai_processing_failed' }, 503) }
   }

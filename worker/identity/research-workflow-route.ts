@@ -3,10 +3,11 @@ import { configuredStaffIdentityVerifier, type AccessIdentityContext } from './c
 import { authorizeStaffRequest } from './staff-access.js'
 import { applyResearchFollowUpUpdates } from '../editorial/opportunity-draft-store.js'
 import { acceptPromptWorkflowReviewItem, dismissPromptWorkflowReviewItem, draftPendingPromptWorkflowItems, draftPromptWorkflowItems, listPromptWorkflowReviewItems } from './prompt-workflow-review-store.js'
-import { fields, opportunityTypes, participationFormats } from '../../src/domain/taxonomy.js'
 import { compactOrganizerLabel } from '../../src/domain/organizer.js'
-import { researchWorkflowPrompt } from '../../src/domain/research-workflow-prompts.js'
-import { completeManualWeeklyResearchTask } from './scheduled-prompt-workflow.js'
+import { researchWorkflowPrompt, threeCalendarMonthsBefore } from '../../src/domain/research-workflow-prompts.js'
+import { canonicalizeTaxonomyValue, loadActiveTaxonomy } from './taxonomy-registry.js'
+import { captureTaxonomySuggestions } from './taxonomy-route.js'
+import { buildCurrentWeeklyTaskPrompt, completeManualWeeklyResearchTask, type WeeklyTaskType } from './scheduled-prompt-workflow.js'
 
 export interface AdminResearchWorkflowEnv {
   CATALOGUE_DB?: D1Database
@@ -38,18 +39,22 @@ function currentDateCairo(): string {
   return new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Cairo', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date())
 }
 
-async function knownOpportunityContext(db: D1Database): Promise<string> {
-  const rows = await db.prepare(`SELECT o.title, o.organizer, o.opportunity_type,
+async function knownOpportunityContext(db: D1Database, asOfDate: string): Promise<string> {
+  const windowStart = threeCalendarMonthsBefore(asOfDate)
+  const rows = await db.prepare(`SELECT o.title, o.organizer, COALESCE(o.opportunity_type_custom, o.opportunity_type) AS opportunity_type,
       (SELECT starts_on FROM opportunity_claims c WHERE c.opportunity_id = o.opportunity_id AND c.claim_kind = 'deadline') AS deadline,
-      (SELECT starts_on FROM opportunity_claims c WHERE c.opportunity_id = o.opportunity_id AND c.claim_kind = 'event_date') AS event_date
+      (SELECT starts_on FROM opportunity_claims c WHERE c.opportunity_id = o.opportunity_id AND c.claim_kind = 'event_date') AS event_date,
+      COALESCE((SELECT MAX(e.observed_at) FROM evidence_observations e WHERE e.opportunity_id = o.opportunity_id), o.created_at) AS known_since
     FROM opportunities o
     WHERE o.editorial_state IN ('published', 'draft', 'in_review', 'archived')
-    ORDER BY o.updated_at DESC, o.opportunity_id`).all<{
-      title: string; organizer: string; opportunity_type: string; deadline: string | null; event_date: string | null
+      AND date(COALESCE((SELECT MAX(e.observed_at) FROM evidence_observations e WHERE e.opportunity_id = o.opportunity_id), o.created_at)) >= date(?)
+      AND date(COALESCE((SELECT MAX(e.observed_at) FROM evidence_observations e WHERE e.opportunity_id = o.opportunity_id), o.created_at)) <= date(?)
+    ORDER BY known_since DESC, o.opportunity_id`).bind(windowStart, asOfDate).all<{
+      title: string; organizer: string; opportunity_type: string; deadline: string | null; event_date: string | null; known_since: string
     }>()
   return JSON.stringify((rows.results ?? []).map(item => ({
     title: item.title, organizer: item.organizer, type: item.opportunity_type,
-    deadline: item.deadline, eventDate: item.event_date,
+    deadline: item.deadline, eventDate: item.event_date, knownSince: item.known_since,
   })))
 }
 
@@ -156,7 +161,13 @@ export async function handleAdminResearchWorkflowRequest(
         return { taskId: task.task_id, day: task.weekday, date: task.task_date, taskOrder: task.task_order, taskType: taskNames[task.task_type] ?? task.task_type, status: task.status, runId: task.run_id, leadTitle: null, lastError: task.last_error, attempts: task.retry_attempts, playgroundPath: task.playground_path, taskStageId: task.task_stage_id, storedPrompt: task.task_prompt, stage, manualRequired: task.status === 'manual_required' || task.status === 'waiting_quota' || task.status === 'failed', scope: task.task_type === 'discover' ? `Resume the saved lead-finding stages at ${stage}` : `Complete the ${task.task_type} task using its scoped research prompt`, prompt: task.task_prompt, result: task.task_result, citations: JSON.parse(task.task_citations_json || '[]') as unknown, providerId: task.provider_id, requestedModelId: task.requested_model_id, nextRetryDate: task.next_retry_date }
       })
       for (const task of tasks) {
-        if (task.taskType !== 'discover' || !task.runId) continue
+        if (task.taskType !== 'discover') {
+          if (task.status !== 'complete' && ['verify', 'refine', 'classify', 'update', 'publish'].includes(task.taskType)) {
+            task.prompt = await buildCurrentWeeklyTaskPrompt(env.CATALOGUE_DB, task.taskType as WeeklyTaskType, currentDateCairo(), task.taskId)
+          }
+          continue
+        }
+        if (!task.runId) continue
         const run = await env.CATALOGUE_DB.prepare('SELECT as_of_date FROM prompt_workflow_runs WHERE run_id = ?').bind(task.runId).first<{ as_of_date: string }>()
         if (!run) continue
         const previousStage = task.stage === 'discover' ? null : taskStageOrder[Math.max(0, taskStageOrder.indexOf(task.stage) - 1)]
@@ -164,10 +175,11 @@ export async function handleAdminResearchWorkflowRequest(
           ? (await env.CATALOGUE_DB.prepare('SELECT response_text FROM prompt_workflow_stage_results WHERE run_id = ? AND stage_id = ?').bind(task.runId, previousStage).first<{ response_text: string }>())?.response_text ?? ''
           : ''
         const storedPromptMatches = task.taskStageId === task.stage
-        const known = task.stage === 'discover' ? await knownOpportunityContext(env.CATALOGUE_DB) : ''
+        const known = task.stage === 'discover' ? await knownOpportunityContext(env.CATALOGUE_DB, run.as_of_date) : ''
         task.prompt = storedPromptMatches && task.storedPrompt
           ? task.storedPrompt
-          : researchWorkflowPrompt(task.stage as 'discover' | 'qualify' | 'classify' | 'format', previous, known, run.as_of_date)
+          : researchWorkflowPrompt(task.stage as 'discover' | 'qualify' | 'classify' | 'format', previous, known, run.as_of_date,
+            await loadActiveTaxonomy(env.CATALOGUE_DB))
       }
       return json({ schedule: (schedule.results ?? []).map(item => ({ weekday: item.weekday, taskType: taskNames[item.task_type] ?? item.task_type, secondaryTaskType: item.secondary_task_type ? taskNames[item.secondary_task_type] ?? item.secondary_task_type : null })), tasks })
     } catch { return json({ error: 'database_error' }, 500) }
@@ -194,7 +206,7 @@ export async function handleAdminResearchWorkflowRequest(
       const response = parsed.data.result ?? task.task_result ?? ''
       const storedCitations = JSON.parse(task.task_citations_json || '[]') as Array<{ url: string; title: string | null; excerpt: string | null }>
       const effectiveCitations = parsed.data.result !== undefined ? citations : parsed.data.citations ?? storedCitations
-      let completion: { ok: boolean; reason?: string; applied: number; mergedDuplicates: number; unresolvedDuplicates: number; unresolvedFindings: number }
+      let completion: { ok: boolean; reason?: string; applied: number; mergedDuplicates: number; unresolvedDuplicates: number; unresolvedFindings: number; issues?: Array<{ kind: 'update' | 'duplicate' | 'format'; opportunityId?: string; title?: string; reason: string }> }
       if (task.task_type === 'discover') {
         if (!task.run_id) return json({ error: 'task_run_required' }, 409)
         const stages = await env.CATALOGUE_DB.prepare("SELECT stage_id FROM prompt_workflow_stage_results WHERE run_id = ? AND stage_id IN ('discover', 'qualify', 'classify', 'format')")
@@ -217,7 +229,7 @@ export async function handleAdminResearchWorkflowRequest(
           completion.ok ? now : null, completion.ok ? null : completion.reason ?? 'task_findings_need_review', now, taskCompleteMatch[1]).run()
       if (!completion.ok) return json({ error: completion.reason ?? 'task_findings_need_review', applied: completion.applied,
         mergedDuplicates: completion.mergedDuplicates, unresolvedDuplicates: completion.unresolvedDuplicates,
-        unresolvedFindings: completion.unresolvedFindings }, 409)
+        unresolvedFindings: completion.unresolvedFindings, issues: completion.issues ?? [] }, 409)
       await env.CATALOGUE_DB.prepare(`UPDATE prompt_workflow_runs SET workflow_status = 'complete', lease_until = NULL, last_error_code = NULL, updated_at = ?
         WHERE run_id = (SELECT run_id FROM weekly_research_tasks WHERE task_id = ?)`)
         .bind(now, taskCompleteMatch[1]).run()
@@ -264,10 +276,19 @@ export async function handleAdminResearchWorkflowRequest(
     const now = new Date().toISOString()
     const runId = crypto.randomUUID()
     try {
-      const knownOpportunities = await knownOpportunityContext(env.CATALOGUE_DB)
+      const asOfDate = currentDateCairo()
+      const knownOpportunities = await knownOpportunityContext(env.CATALOGUE_DB, asOfDate)
       await env.CATALOGUE_DB.prepare('INSERT INTO prompt_workflow_runs (run_id, as_of_date, created_at, updated_at) VALUES (?, ?, ?, ?)')
-        .bind(runId, currentDateCairo(), now, now).run()
-      return json({ runId, asOfDate: currentDateCairo(), createdAt: now, updatedAt: now, knownOpportunities }, 201)
+        .bind(runId, asOfDate, now, now).run()
+      return json({ runId, asOfDate, createdAt: now, updatedAt: now, knownOpportunities }, 201)
+    } catch { return json({ error: 'database_error' }, 500) }
+  }
+
+  if (url.pathname === `${basePath}/agent-prompt-context` && method === 'GET') {
+    try {
+      const asOfDate = currentDateCairo()
+      const [knownOpportunities, taxonomy] = await Promise.all([knownOpportunityContext(env.CATALOGUE_DB, asOfDate), loadActiveTaxonomy(env.CATALOGUE_DB)])
+      return json({ asOfDate, knownOpportunities, taxonomy })
     } catch { return json({ error: 'database_error' }, 500) }
   }
 
@@ -275,15 +296,15 @@ export async function handleAdminResearchWorkflowRequest(
   if (runMatch && method === 'GET') {
     const runId = runMatch[1]
     try {
-      const [run, stages, reviewItems, knownOpportunities] = await Promise.all([
+      const [run, stages, reviewItems] = await Promise.all([
         env.CATALOGUE_DB.prepare('SELECT run_id, as_of_date, created_at, updated_at, approved_items_json, approved_items_initialized FROM prompt_workflow_runs WHERE run_id = ?').bind(runId).first<Record<string, unknown>>(),
         env.CATALOGUE_DB.prepare('SELECT stage_id, prompt_version, prompt_text, provider_id, requested_model_id, served_model_id, web_search_requested, response_text, citations_json, usage_json, completed_at FROM prompt_workflow_stage_results WHERE run_id = ? ORDER BY completed_at')
           .bind(runId).all<Record<string, unknown>>(),
         env.CATALOGUE_DB.prepare('SELECT item_id, title, source_url, status, opportunity_id FROM prompt_workflow_review_items WHERE run_id = ? ORDER BY created_at')
           .bind(runId).all<{ item_id: string; title: string; source_url: string; status: string; opportunity_id: string | null }>(),
-        knownOpportunityContext(env.CATALOGUE_DB),
       ])
       if (!run) return json({ error: 'run_not_found' }, 404)
+      const knownOpportunities = await knownOpportunityContext(env.CATALOGUE_DB, String(run.as_of_date))
       let approvedItems: unknown = []
       try { approvedItems = JSON.parse(String(run.approved_items_json ?? '[]')) } catch { return json({ error: 'invalid_saved_approvals' }, 500) }
       return json({ run, approvedItems, approvedItemsInitialized: run.approved_items_initialized === 1, knownOpportunities,
@@ -408,7 +429,7 @@ export async function handleAdminResearchWorkflowRequest(
       items: z.array(z.object({
         title: z.string().trim().min(4).max(240),
         organizer: z.string().trim().min(2).max(240),
-        opportunityType: z.enum(opportunityTypes).optional(),
+        opportunityType: z.string().trim().min(2).max(100).optional(),
         summary: z.string().trim().min(30).max(1_200),
         locationMode: z.enum(['in_person', 'online', 'hybrid', 'unknown']).optional(),
         locationLabel: z.string().trim().min(1).max(160).nullable().optional(),
@@ -421,9 +442,14 @@ export async function handleAdminResearchWorkflowRequest(
           coverage: z.enum(['full', 'partial', 'unknown']),
           summary: z.string().trim().min(1).max(1_000),
         }).strict().optional(),
-        fields: z.array(z.string().trim().min(2).max(70)).max(fields.length).optional(),
-        topics: z.array(z.string().trim().min(2).max(70)).max(36).optional(),
-        formats: z.array(z.string().trim().min(2).max(70)).max(12).optional(),
+        fields: z.array(z.string().trim().min(2).max(100)).max(50).optional(),
+        topics: z.array(z.string().trim().min(2).max(100)).max(36).optional(),
+        formats: z.array(z.string().trim().min(2).max(100)).max(12).optional(),
+        taxonomySuggestions: z.array(z.object({
+          kind: z.enum(['field', 'interest', 'opportunity_type', 'participation_format']),
+          label: z.string().trim().min(2).max(100), parentFieldId: z.string().trim().min(2).max(100).nullable().optional(),
+          quote: z.string().trim().min(1).max(2_000),
+        }).strict()).max(20).optional(),
         sourceUrl: z.string().url().max(2_048),
         excerpt: z.string().trim().min(1).max(2_000),
         evidence: z.array(z.object({
@@ -449,37 +475,58 @@ export async function handleAdminResearchWorkflowRequest(
         return json({ error: 'invalid_lead_status' }, 400)
       }
     }
-    const taxonomyWarnings: Array<{ title: string; removedFields: string[]; removedTopics: string[]; removedFormats: string[] }> = []
+    const taxonomy = await loadActiveTaxonomy(env.CATALOGUE_DB)
+    const taxonomyWarnings: Array<{ title: string; suggestedFields: string[]; suggestedTopics: string[]; suggestedFormats: string[]; suggestedOpportunityType?: string; captureFailed?: boolean }> = []
+    const taxonomyCaptureItems: Array<{ title: string; organizer: string; sourceUrl: string; excerpt: string; fields: string[]; topics: string[]; formats: string[]; opportunityType?: string; classificationReason?: string; taxonomySuggestions?: Array<{ kind: 'field' | 'interest' | 'opportunity_type' | 'participation_format'; label: string; parentFieldId?: string | null; quote: string }> }> = []
     const organizerWarnings: Array<{ title: string; originalOrganizer: string; savedOrganizer: string }> = []
     let organizerTooLong: string | null = null
-    const normalizedItems = parsed.data.items.map(item => {
+    const normalizedItems = await Promise.all(parsed.data.items.map(async item => {
       const organizer = compactOrganizerLabel(item.organizer)
       if (!organizer) organizerTooLong ??= item.title
       if (organizer?.changed) organizerWarnings.push({ title: item.title, originalOrganizer: item.organizer, savedOrganizer: organizer.value })
-      const knownFieldIds = new Set<string>(fields.map(field => field.id))
-      const removedFields = (item.fields ?? []).filter(field => !knownFieldIds.has(field))
-      const normalizedFields = [...new Set((item.fields ?? []).filter(field => knownFieldIds.has(field)))]
+      const normalizedFields: string[] = []
+      const unknownFields: string[] = []
+      for (const value of item.fields ?? []) {
+        const field = await canonicalizeTaxonomyValue(env.CATALOGUE_DB!, taxonomy, 'field', value)
+        if (field) normalizedFields.push(field)
+        else unknownFields.push(value)
+      }
       const selectedFields = item.fields?.length
-        ? fields.filter(field => normalizedFields.includes(field.id))
-        : fields
+        ? taxonomy.fields.filter(field => normalizedFields.includes(field.id))
+        : taxonomy.fields
       const allowedTopics = new Set<string>(selectedFields.flatMap(field => field.interests))
-      const topicSet = new Set<string>()
-      const normalizedTopics = (item.topics ?? []).filter(topic => {
-        if (!allowedTopics.has(topic) || topicSet.has(topic)) return false
-        topicSet.add(topic)
-        return true
-      })
-      const formatSet = new Set<string>()
-      const normalizedFormats = (item.formats ?? []).filter(format => {
-        if (!participationFormats.includes(format as typeof participationFormats[number]) || formatSet.has(format)) return false
-        formatSet.add(format)
-        return true
-      })
-      const removedTopics = (item.topics ?? []).filter((topic, index, all) => !allowedTopics.has(topic) || all.indexOf(topic) !== index)
-      const removedFormats = (item.formats ?? []).filter((format, index, all) => !participationFormats.includes(format as typeof participationFormats[number]) || all.indexOf(format) !== index)
-      if (removedFields.length || removedTopics.length || removedFormats.length) taxonomyWarnings.push({ title: item.title, removedFields, removedTopics, removedFormats })
-      return { ...item, organizer: organizer?.value ?? item.organizer, fields: normalizedFields, topics: normalizedTopics, formats: normalizedFormats }
-    })
+      const normalizedTopics: string[] = []
+      for (const topic of item.topics ?? []) {
+        for (const field of selectedFields) {
+          const active = await canonicalizeTaxonomyValue(env.CATALOGUE_DB!, taxonomy, 'interest', topic, field.id)
+          if (active) { normalizedTopics.push(active); break }
+        }
+      }
+      const knownInterests = new Set(selectedFields.flatMap(field => field.interests.map(value => value.toLocaleLowerCase())))
+      const unknownTopics = (item.topics ?? []).filter(topic => !knownInterests.has(topic.toLocaleLowerCase()) &&
+        !taxonomy.crossDisciplinaryInterests.some(value => value.toLocaleLowerCase() === topic.toLocaleLowerCase()))
+      const normalizedFormats: string[] = []
+      const unknownFormats: string[] = []
+      for (const format of item.formats ?? []) {
+        const active = await canonicalizeTaxonomyValue(env.CATALOGUE_DB!, taxonomy, 'participation_format', format)
+        if (active) normalizedFormats.push(active)
+        else unknownFormats.push(format)
+      }
+      const type = item.opportunityType ? await canonicalizeTaxonomyValue(env.CATALOGUE_DB!, taxonomy, 'opportunity_type', item.opportunityType) : undefined
+      if (unknownFields.length || unknownTopics.length || unknownFormats.length || (item.opportunityType && !type) || (item.taxonomySuggestions?.length ?? 0) > 0) {
+        const suggestedFields = [...new Set([...unknownFields, ...(item.taxonomySuggestions ?? []).filter(value => value.kind === 'field').map(value => value.label)])]
+        const suggestedTopics = [...new Set([...unknownTopics, ...(item.taxonomySuggestions ?? []).filter(value => value.kind === 'interest').map(value => value.label)])]
+        const suggestedFormats = [...new Set([...unknownFormats, ...(item.taxonomySuggestions ?? []).filter(value => value.kind === 'participation_format').map(value => value.label)])]
+        taxonomyCaptureItems.push({ title: item.title, organizer: item.organizer, sourceUrl: item.sourceUrl, excerpt: item.excerpt,
+          fields: unknownFields, topics: unknownTopics, formats: unknownFormats,
+          taxonomySuggestions: item.taxonomySuggestions, opportunityType: item.opportunityType && !type ? item.opportunityType : undefined,
+          classificationReason: item.reviewReason })
+        taxonomyWarnings.push({ title: item.title, suggestedFields, suggestedTopics, suggestedFormats,
+          ...((item.opportunityType && !type) || item.taxonomySuggestions?.some(value => value.kind === 'opportunity_type')
+            ? { suggestedOpportunityType: item.opportunityType && !type ? item.opportunityType : item.taxonomySuggestions!.find(value => value.kind === 'opportunity_type')!.label } : {}) })
+      }
+      return { ...item, opportunityType: type ?? undefined, organizer: organizer?.value ?? item.organizer, fields: [...new Set(normalizedFields)], topics: [...new Set(normalizedTopics.filter(value => allowedTopics.has(value)))], formats: [...new Set(normalizedFormats)] }
+    }))
     if (organizerTooLong) return json({ error: 'organizer_too_long', title: organizerTooLong, maxLength: 180 }, 422)
     let runExists = false
     let formattedResponse: string | null = null
@@ -521,6 +568,21 @@ export async function handleAdminResearchWorkflowRequest(
         return json({ error: 'source_evidence_required' }, 400)
       }
     }
+    for (const candidate of taxonomyCaptureItems) {
+      const saved = savedItems.data.find(item => item.title === candidate.title && item.sourceUrl === candidate.sourceUrl)
+      const evidence = saved && Array.isArray(saved.evidence) ? saved.evidence : []
+      const validQuotes = new Set(evidence.flatMap(entry => {
+        if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) return []
+        const record = entry as Record<string, unknown>
+        return (record.url ?? record.URL) === candidate.sourceUrl && typeof record.quote === 'string' ? [record.quote] : []
+      }))
+      const taxonomySuggestions = (candidate.taxonomySuggestions ?? []).filter(item => validQuotes.has(item.quote))
+      const captured = await captureTaxonomySuggestions(env.CATALOGUE_DB!, { sourceWorkflow: 'discovery_format', items: [{ ...candidate, taxonomySuggestions }] })
+      if (captured.failed) {
+        const warning = taxonomyWarnings.find(item => item.title === candidate.title)
+        if (warning) warning.captureFailed = true
+      }
+    }
     const drafted = await draftPromptWorkflowItems(env, { runId, items: normalizedItems })
     await recordReviewQueueError(env, runId, drafted.ok ? drafted.failed.length ? 'draft_creation_incomplete' : null : drafted.reason)
     return drafted.ok ? json({ ...drafted, taxonomyWarnings, organizerWarnings }) : json({ error: drafted.reason }, drafted.reason === 'database_unavailable' ? 503 : drafted.reason === 'review_item_storage_rejected' ? 422 : 500)
@@ -536,7 +598,7 @@ export async function handleAdminResearchWorkflowRequest(
     const payload = await readJson(request, 4_500_000)
     const parsed = z.object({
       prompt: z.string().trim().min(1).max(1_000_000),
-      provider: z.enum(['groq', 'openrouter', 'gemini', 'manual']),
+      provider: z.enum(['groq', 'openrouter', 'gemini', 'cloudflare_workers_ai', 'manual']),
       requestedModel: z.string().trim().min(1).max(160),
       servedModel: z.string().trim().max(160).nullable(),
       webSearchRequested: z.boolean(),
@@ -551,7 +613,7 @@ export async function handleAdminResearchWorkflowRequest(
     const expectedModel = data.provider === 'groq' ? 'openai/gpt-oss-120b'
       : data.provider === 'openrouter' ? 'openrouter/free'
         : data.provider === 'gemini' ? env.GEMINI_URL_CONTEXT_MODEL?.trim() || 'gemini-3.5-flash-lite'
-          : 'manual'
+          : data.provider === 'cloudflare_workers_ai' ? '@cf/qwen/qwen3.8-27b' : 'manual'
     if (data.requestedModel !== expectedModel) return json({ error: 'invalid_provider_model' }, 400)
     if (data.provider === 'manual') {
       if (data.webSearchRequested || citations.length) return json({ error: 'invalid_manual_result' }, 400)

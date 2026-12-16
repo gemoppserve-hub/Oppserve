@@ -1,13 +1,13 @@
 import { z } from 'zod'
-import { alertCategories, defaultPreferences, displayOpportunityKinds, fields, type AlertCategory, type FieldId, type Preferences } from './taxonomy'
+import { defaultPreferences, displayOpportunityKinds, type AlertCategory, type FieldId, type Preferences } from './taxonomy'
 
-const fieldIdSchema = z.enum(fields.map(field => field.id) as [string, ...string[]])
-const alertCategorySchema = z.enum(alertCategories as unknown as [string, ...string[]])
+const fieldIdSchema = z.string().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/)
+const alertCategorySchema = z.string().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/)
 const preferencesSchema = z.object({
-  fields: z.array(fieldIdSchema).max(fields.length),
-  interests: z.array(z.string().trim().min(1).max(80)).max(40),
+  fields: z.array(fieldIdSchema).max(50),
+  interests: z.array(z.string().trim().min(1).max(100)).max(40),
   types: z.array(z.enum(displayOpportunityKinds)).max(displayOpportunityKinds.length),
-  alertCategories: z.array(alertCategorySchema).max(12).default([]),
+  alertCategories: z.array(alertCategorySchema).max(50).default([]),
   completed: z.boolean(),
 }).strict()
 const savedIdsSchema = z.array(z.string().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/)).max(2_000)

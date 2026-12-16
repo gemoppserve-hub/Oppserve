@@ -1,5 +1,6 @@
 import { evidenceRecordSchema, opportunityRecordSchema, validateCatalogueBundle, type CatalogueBundle, type EvidenceRecord, type OpportunityRecord, type SourceRecord } from '../../src/domain/opportunity.js'
-import { fields, participationFormats } from '../../src/domain/taxonomy.js'
+import { fields as builtInFields, opportunityTypes } from '../../src/domain/taxonomy.js'
+import { canonicalizeTaxonomyValue, loadActiveTaxonomy } from '../identity/taxonomy-registry.js'
 import type { SourceCategory } from '../../src/domain/source.js'
 import { likelySameOpportunity } from '../identity/opportunity-identity.js'
 import { z } from 'zod'
@@ -35,6 +36,44 @@ const draftEditSchema = z.object({
 export type DraftEditInput = z.infer<typeof draftEditSchema>
 export type DraftEvidenceEdit = z.infer<typeof evidenceEditSchema> & { observedAt: string; extractionMethod: 'editor'; reviewState: 'unreviewed' }
 
+async function normalizeActiveTaxonomy(db: D1Database, input: Pick<OpportunityRecord, 'type' | 'fields' | 'topics' | 'formats'>): Promise<{
+  ok: true; type: string; fields: string[]; topics: string[]; formats: string[]; fieldLabels: Map<string, string>
+} | { ok: false; field: string }> {
+  const taxonomy = await loadActiveTaxonomy(db)
+  const type = await canonicalizeTaxonomyValue(db, taxonomy, 'opportunity_type', input.type)
+  if (!type) return { ok: false, field: 'type' }
+  const fields: string[] = []
+  const fieldLabels = new Map<string, string>()
+  for (const value of input.fields) {
+    const fieldId = await canonicalizeTaxonomyValue(db, taxonomy, 'field', value)
+    const field = taxonomy.fields.find(item => item.id === fieldId)
+    if (!field || fields.includes(field.id)) return { ok: false, field: 'fields' }
+    fields.push(field.id); fieldLabels.set(field.id, field.label)
+  }
+  const topics: string[] = []
+  for (const value of input.topics) {
+    let match: string | null = null
+    for (const fieldId of fields) {
+      const topic = await canonicalizeTaxonomyValue(db, taxonomy, 'interest', value, fieldId)
+      if (topic) { match = topic; break }
+    }
+    if (!match && taxonomy.crossDisciplinaryInterests.some(topic => topic.toLocaleLowerCase('en-US') === value.toLocaleLowerCase('en-US'))) match = value
+    if (!match || topics.includes(match)) return { ok: false, field: 'topics' }
+    topics.push(match)
+  }
+  const formats: string[] = []
+  for (const value of input.formats) {
+    const format = await canonicalizeTaxonomyValue(db, taxonomy, 'participation_format', value)
+    if (!format || formats.includes(format)) return { ok: false, field: 'formats' }
+    formats.push(format)
+  }
+  return { ok: true, type, fields, topics, formats, fieldLabels }
+}
+
+function storageOpportunityType(value: string): { base: string; custom: string | null } {
+  return (opportunityTypes as readonly string[]).includes(value) ? { base: value, custom: null } : { base: 'other', custom: value }
+}
+
 export type EditorialDraftDetail = {
   opportunityId: string
   updatedAt: string
@@ -66,7 +105,7 @@ export type PromptWorkflowLeadMergeInput = {
 }
 export type ManualDraftCreationResult =
   | { ok: true; opportunityId: string }
-  | { ok: false; reason: 'database_unavailable' | 'invalid_record' | 'source_not_trusted' | 'database_error' }
+  | { ok: false; reason: 'database_unavailable' | 'invalid_record' | 'invalid_taxonomy' | 'source_not_trusted' | 'possible_duplicate' | 'database_error' }
 export type DraftSourceLinkResult =
   | { ok: true; linked: boolean }
   | { ok: false; reason: 'database_unavailable' | 'invalid_record' | 'source_not_trusted' | 'not_found' | 'stale_draft' | 'database_error' }
@@ -87,6 +126,7 @@ export type PublishedOpportunitySummary = {
 
 type OpportunityRow = {
   opportunity_id: string; title: string; organizer: string; opportunity_type: OpportunityRecord['type']
+  opportunity_type_custom?: string | null
   summary: string; location_mode: OpportunityRecord['location']['mode']; location_label: string
   open_state: OpportunityRecord['openState']; editorial_state: string; record_mode: string
   featured: number; keep_private: number; created_at: string; updated_at: string; checked_at: string | null; published_at: string | null
@@ -239,7 +279,7 @@ async function loadDraftBundle(db: D1Database, opportunityId: string): Promise<{
     extractionMethod: item.extraction_method, confidence: item.confidence, reviewState: item.review_state,
   }))
   const record: OpportunityRecord = {
-    id: opportunityId, title: row.title, organizer: row.organizer, type: row.opportunity_type,
+    id: opportunityId, title: row.title, organizer: row.organizer, type: row.opportunity_type_custom ?? row.opportunity_type,
     formats: formatRows.map(item => item.format_id), eventDate: date('event_date'), deadline: date('deadline'),
     location: { mode: row.location_mode, label: row.location_label },
     fields: specialtyRows.map(item => item.specialty_id) as OpportunityRecord['fields'],
@@ -320,7 +360,7 @@ const manualDraftSchema = z.object({
   }).strict().optional(),
   fields: opportunityRecordSchema.shape.fields.optional().refine(ids => !ids || new Set(ids).size === ids.length),
   topics: opportunityRecordSchema.shape.topics.optional().refine(topics => !topics || new Set(topics).size === topics.length),
-  formats: z.array(z.enum(participationFormats)).max(12).optional().refine(formats => !formats || new Set(formats).size === formats.length),
+  formats: z.array(z.string().regex(/^[a-z0-9]+(?:[_-][a-z0-9]+)*$/)).max(12).optional().refine(formats => !formats || new Set(formats).size === formats.length),
   pageUrl: evidenceRecordSchema.shape.pageUrl,
   excerpt: evidenceRecordSchema.shape.excerpt,
   evidence: z.array(evidenceEditSchema).max(100).optional(),
@@ -342,6 +382,10 @@ export async function createManualEditorialDraft(
 
   try {
     const db = env.CATALOGUE_DB
+    const normalizedTaxonomy = await normalizeActiveTaxonomy(db, {
+      type: parsed.data.type ?? 'other', fields: parsed.data.fields ?? [], topics: parsed.data.topics ?? [], formats: parsed.data.formats ?? [],
+    })
+    if (!normalizedTaxonomy.ok) return { ok: false, reason: 'invalid_taxonomy' }
     const row = await db.prepare(`
       SELECT source_id, name, homepage_url, trust_state, added_by, source_category, enabled, created_at, last_checked_at
       FROM sources WHERE source_id = ? LIMIT 1
@@ -363,6 +407,24 @@ export async function createManualEditorialDraft(
       return { ok: false, reason: 'invalid_record' }
     }
 
+    // The direct staff draft endpoint is also a creation path. Keep the shared
+    // identity gate here so manual entry cannot bypass the checks used by
+    // discovery and scheduled draft creation.
+    const existing = await db.prepare(`SELECT o.title, o.organizer, COALESCE(o.opportunity_type_custom, o.opportunity_type) AS opportunity_type,
+        COALESCE((SELECT starts_on FROM opportunity_claims c WHERE c.opportunity_id = o.opportunity_id AND c.claim_kind = 'deadline' LIMIT 1), '') AS deadline,
+        COALESCE((SELECT starts_on FROM opportunity_claims c WHERE c.opportunity_id = o.opportunity_id AND c.claim_kind = 'event_date' LIMIT 1), '') AS event_date,
+        COALESCE((SELECT page_url FROM evidence_observations e WHERE e.opportunity_id = o.opportunity_id ORDER BY e.observed_at DESC, e.evidence_id DESC LIMIT 1), '') AS source_url
+      FROM opportunities o WHERE o.editorial_state IN ('draft', 'in_review', 'published', 'archived')`)
+      .all<{ title: string; organizer: string; opportunity_type: string; deadline: string; event_date: string; source_url: string }>()
+    const duplicate = (existing.results ?? []).some(item => likelySameOpportunity({
+      title: item.title, organizer: item.organizer, sourceUrl: item.source_url, opportunityType: item.opportunity_type,
+      deadline: item.deadline || null, eventDate: item.event_date || null,
+    }, {
+      title: parsed.data.title, organizer: parsed.data.organizer ?? source.name, sourceUrl: parsed.data.pageUrl,
+      opportunityType: normalizedTaxonomy.type, deadline: parsed.data.deadline, eventDate: parsed.data.eventDate,
+    }))
+    if (duplicate) return { ok: false, reason: 'possible_duplicate' }
+
     const opportunityId = `opp-${crypto.randomUUID().replaceAll('-', '')}`
     const claimPrefix = `claim-${opportunityId}`
     const eventId = crypto.randomUUID()
@@ -380,13 +442,14 @@ export async function createManualEditorialDraft(
       const claimKind = claimKindByFieldPath[item.fieldPath]
       return claimKind ? [[`${claimPrefix}-${claimKind}`, opportunityId, item.id]] : []
     })
+    const storedType = storageOpportunityType(normalizedTaxonomy.type)
     const statements: D1PreparedStatement[] = [
       db.prepare(`INSERT INTO opportunities (
-        opportunity_id, title, organizer, opportunity_type, summary, location_mode, location_label,
+        opportunity_id, title, organizer, opportunity_type, opportunity_type_custom, summary, location_mode, location_label,
         open_state, editorial_state, record_mode, featured, created_at, updated_at, checked_at, published_at
-      ) SELECT ?, ?, ?, ?, ?, ?, ?, ?, 'draft', 'illustrative', 0, ?, ?, NULL, NULL
+      ) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, 'draft', 'illustrative', 0, ?, ?, NULL, NULL
         WHERE ${sourceGuard} AND ${staffGuard}`)
-        .bind(opportunityId, parsed.data.title, parsed.data.organizer ?? source.name, parsed.data.type ?? 'other', summary,
+        .bind(opportunityId, parsed.data.title, parsed.data.organizer ?? source.name, storedType.base, storedType.custom, summary,
           parsed.data.locationMode ?? 'unknown', parsed.data.locationLabel ?? 'Needs editor review', parsed.data.openState ?? 'unknown', now, now, source.id, input.editorId, input.editorId),
       db.prepare(`INSERT INTO source_opportunities (source_id, opportunity_id)
         SELECT ?, ? WHERE ${opportunityGuard} AND ${sourceGuard} AND ${staffGuard}`)
@@ -424,16 +487,16 @@ export async function createManualEditorialDraft(
       ...claimEvidenceRows.map(([claimId, evidenceOpportunityId, evidenceId]) => db.prepare(`INSERT OR IGNORE INTO claim_evidence (claim_id, opportunity_id, evidence_id)
         SELECT claim_id, ?, ? FROM opportunity_claims WHERE claim_id = ? AND opportunity_id = ? AND ${opportunityGuard} AND ${staffGuard}`)
         .bind(evidenceOpportunityId, evidenceId, claimId, evidenceOpportunityId, opportunityId, input.editorId, input.editorId)),
-      ...(parsed.data.fields ?? []).map(fieldId => {
-        const field = fields.find(item => item.id === fieldId)!
+      ...normalizedTaxonomy.fields.map(fieldId => {
+        const field = normalizedTaxonomy.fieldLabels.get(fieldId) ?? builtInFields.find(item => item.id === fieldId)?.label ?? fieldId
         return db.prepare(`INSERT INTO specialties (specialty_id, label, active) VALUES (?, ?, 1)
-          ON CONFLICT(specialty_id) DO UPDATE SET label = excluded.label, active = excluded.active`).bind(field.id, field.label)
+          ON CONFLICT(specialty_id) DO UPDATE SET label = excluded.label, active = excluded.active`).bind(fieldId, field)
       }),
-      ...(parsed.data.fields ?? []).map(fieldId => db.prepare(`INSERT INTO opportunity_specialties (opportunity_id, specialty_id)
+      ...normalizedTaxonomy.fields.map(fieldId => db.prepare(`INSERT INTO opportunity_specialties (opportunity_id, specialty_id)
         SELECT ?, ? WHERE ${opportunityGuard} AND ${staffGuard}`).bind(opportunityId, fieldId, opportunityId, input.editorId, input.editorId)),
-      ...(parsed.data.formats ?? []).map(formatId => db.prepare(`INSERT INTO opportunity_formats (opportunity_id, format_id)
+      ...normalizedTaxonomy.formats.map(formatId => db.prepare(`INSERT INTO opportunity_formats (opportunity_id, format_id)
         SELECT ?, ? WHERE ${opportunityGuard} AND ${staffGuard}`).bind(opportunityId, formatId, opportunityId, input.editorId, input.editorId)),
-      ...(parsed.data.topics ?? []).map(topic => db.prepare(`INSERT INTO opportunity_topics (opportunity_id, topic)
+      ...normalizedTaxonomy.topics.map(topic => db.prepare(`INSERT INTO opportunity_topics (opportunity_id, topic)
         SELECT ?, ? WHERE ${opportunityGuard} AND ${staffGuard}`).bind(opportunityId, topic, opportunityId, input.editorId, input.editorId)),
       db.prepare(`INSERT INTO administrative_audit (
         event_id, actor_staff_principal_id, action, target_type, target_id, details_json, occurred_at
@@ -766,6 +829,8 @@ export async function mergePromptWorkflowLeadIntoExisting(
     const locationLabel = input.lead.locationLabel?.trim()
     if (input.lead.eventDate && input.lead.eventDate !== current.eventDate.startsOn && current.eventDate.state !== 'conflicting') neededEvidenceFields.add('eventDate')
     if (input.lead.deadline && input.lead.deadline !== current.deadline.startsOn && current.deadline.state !== 'conflicting') neededEvidenceFields.add('deadline')
+    const todayInCairo = new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Cairo', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date())
+    if (input.lead.openState === 'closed' && input.lead.deadline && input.lead.deadline < todayInCairo) neededEvidenceFields.add('deadline')
     if (input.lead.locationMode && input.lead.locationMode !== 'unknown' && locationLabel && !['unknown', 'not found', 'not available'].includes(locationLabel.toLowerCase()) &&
       (current.location.mode === 'unknown' || current.location.mode !== input.lead.locationMode || current.location.label !== locationLabel)) neededEvidenceFields.add('location')
     if (['open', 'closed'].includes(input.lead.openState ?? 'unknown') && input.lead.openState !== current.openState) neededEvidenceFields.add('openState')
@@ -844,7 +909,8 @@ export async function mergePromptWorkflowLeadIntoExisting(
       location = { mode: input.lead.locationMode, label: locationLabel.slice(0, 160) }
       updatedFields.push(current.location.mode === 'unknown' ? 'location' : 'location updated')
     }
-    const statusEvidence = evidenceByField.get('openState')
+    const statusEvidence = evidenceByField.get('openState') ??
+      (input.lead.openState === 'closed' && input.lead.deadline && input.lead.deadline < todayInCairo ? evidenceByField.get('deadline') : undefined)
     if (statusEvidence && ['open', 'closed'].includes(input.lead.openState ?? 'unknown') && input.lead.openState !== openState) {
       openState = input.lead.openState!
       nextSummary = nextSummary.replace(/^Applications expected to open \d{4}-\d{2}-\d{2} — this opportunity is not open yet\.\s*/i, '').trim() || nextSummary
@@ -968,6 +1034,7 @@ export async function mergeConfirmedScheduledDuplicate(
   if (input.primaryOpportunityId === input.duplicateOpportunityId) return { ok: false, reason: 'not_duplicate' }
   const db = env.CATALOGUE_DB
   try {
+    const taxonomy = await loadActiveTaxonomy(db)
     const [primary, duplicate] = await Promise.all([
       loadDraftBundle(db, input.primaryOpportunityId), loadDraftBundle(db, input.duplicateOpportunityId),
     ])
@@ -1074,7 +1141,7 @@ export async function mergeConfirmedScheduledDuplicate(
         .bind(`claim-${input.primaryOpportunityId}-${kind}`, input.primaryOpportunityId, evidenceId, input.primaryOpportunityId, now))
     }
     for (const fieldId of mergedRecord.fields) {
-      const field = fields.find(item => item.id === fieldId)
+      const field = taxonomy.fields.find(item => item.id === fieldId)
       if (field) statements.push(db.prepare(`INSERT INTO specialties (specialty_id, label, active) VALUES (?, ?, 1)
         ON CONFLICT(specialty_id) DO UPDATE SET label = excluded.label, active = excluded.active`).bind(field.id, field.label))
       statements.push(db.prepare(`INSERT OR IGNORE INTO opportunity_specialties (opportunity_id, specialty_id)
@@ -1164,6 +1231,12 @@ export async function saveEditorialDraft(
     const loaded = await loadDraftBundle(db, input.opportunityId)
     if (!loaded) return { ok: false, reason: 'not_found' }
     if (loaded.row.updated_at !== parsed.data.expectedUpdatedAt) return { ok: false, reason: 'stale_draft' }
+    const normalizedTaxonomy = await normalizeActiveTaxonomy(db, parsed.data)
+    if (!normalizedTaxonomy.ok) return { ok: false, reason: 'invalid_record', details: [{ path: normalizedTaxonomy.field, message: 'Choose an active taxonomy value or resolve its pending suggestion first.' }] }
+    parsed.data.type = normalizedTaxonomy.type
+    parsed.data.fields = normalizedTaxonomy.fields
+    parsed.data.topics = normalizedTaxonomy.topics
+    parsed.data.formats = normalizedTaxonomy.formats
     const isPublishedEdit = loaded.row.editorial_state === 'published' && parsed.data.editorialState === 'published'
     if ((loaded.row.editorial_state === 'published') !== (parsed.data.editorialState === 'published')) return { ok: false, reason: 'invalid_record', details: [{ path: 'editorialState', message: 'The saved card state changed. Reload the card before publishing.' }] }
     const recordMode: OpportunityRecord['recordMode'] = isPublishedEdit ? 'verified' : 'illustrative'
@@ -1204,11 +1277,12 @@ export async function saveEditorialDraft(
     const variantEvidenceRows = variantRows.flatMap(item => item.evidenceIds.map(evidenceId => [item.id, input.opportunityId, evidenceId]))
     const guard = `EXISTS (SELECT 1 FROM opportunities WHERE opportunity_id = ? AND updated_at = ? AND editorial_state = '${parsed.data.editorialState}' AND record_mode = '${recordMode}')`
     const actorGuard = `EXISTS (SELECT 1 FROM staff_access WHERE staff_principal_id = ? AND active = 1 AND role IN ('editor', 'administrator'))`
-    const specialtyRows = fields.map(field => [field.id, field.label, 1])
+    const specialtyRows = normalizedTaxonomy.fields.map(id => [id, normalizedTaxonomy.fieldLabels.get(id) ?? builtInFields.find(field => field.id === id)?.label ?? id, 1])
+    const storedType = storageOpportunityType(record.type)
     const statements: D1PreparedStatement[] = [
-      db.prepare(`UPDATE opportunities SET title = ?, organizer = ?, opportunity_type = ?, summary = ?, location_mode = ?, location_label = ?, open_state = ?, editorial_state = ?, record_mode = ?, featured = ?, keep_private = ?, updated_at = ?, checked_at = CASE WHEN ? = 'published' THEN checked_at ELSE NULL END, published_at = CASE WHEN ? = 'published' THEN published_at ELSE NULL END
+      db.prepare(`UPDATE opportunities SET title = ?, organizer = ?, opportunity_type = ?, opportunity_type_custom = ?, summary = ?, location_mode = ?, location_label = ?, open_state = ?, editorial_state = ?, record_mode = ?, featured = ?, keep_private = ?, updated_at = ?, checked_at = CASE WHEN ? = 'published' THEN checked_at ELSE NULL END, published_at = CASE WHEN ? = 'published' THEN published_at ELSE NULL END
         WHERE opportunity_id = ? AND updated_at = ? AND ((editorial_state IN ('draft', 'in_review') AND record_mode = 'illustrative') OR (editorial_state = 'published' AND record_mode = 'verified' AND ? = 'published')) AND ${actorGuard}`)
-        .bind(record.title, record.organizer, record.type, record.summary, record.location.mode, record.location.label, record.openState, parsed.data.editorialState, recordMode, Number(record.featured), Number(keepPrivate), updatedAt, parsed.data.editorialState, parsed.data.editorialState, input.opportunityId, parsed.data.expectedUpdatedAt, parsed.data.editorialState, input.editorId),
+        .bind(record.title, record.organizer, storedType.base, storedType.custom, record.summary, record.location.mode, record.location.label, record.openState, parsed.data.editorialState, recordMode, Number(record.featured), Number(keepPrivate), updatedAt, parsed.data.editorialState, parsed.data.editorialState, input.opportunityId, parsed.data.expectedUpdatedAt, parsed.data.editorialState, input.editorId),
        db.prepare(`DELETE FROM opportunity_claims WHERE opportunity_id = ? AND ${guard}`).bind(input.opportunityId, input.opportunityId, updatedAt),
        db.prepare(`DELETE FROM evidence_observations WHERE opportunity_id = ? AND ${guard}`).bind(input.opportunityId, input.opportunityId, updatedAt),
        db.prepare(`DELETE FROM opportunity_specialties WHERE opportunity_id = ? AND ${guard}`).bind(input.opportunityId, input.opportunityId, updatedAt),
@@ -1298,10 +1372,14 @@ export async function publishScheduledEligibleDrafts(
   const reasons: Record<string, number> = {}
   const reason = (key: string) => { reasons[key] = (reasons[key] ?? 0) + 1; skipped++ }
   try {
-    const drafts = await db.prepare(`SELECT opportunity_id FROM opportunities
+    const drafts = await db.prepare(`SELECT opportunity_id FROM opportunities o
       WHERE editorial_state = 'draft' AND record_mode = 'illustrative' AND keep_private = 0
-      ORDER BY updated_at DESC, opportunity_id LIMIT ?`).bind(limit).all<{ opportunity_id: string }>()
-    const existingRows = await db.prepare(`SELECT o.opportunity_id, o.title, o.organizer, o.opportunity_type,
+      ORDER BY CASE WHEN EXISTS (
+        SELECT 1 FROM opportunity_claims c WHERE c.opportunity_id = o.opportunity_id
+          AND c.claim_kind = 'deadline' AND c.state IN ('confirmed', 'estimated')
+          AND c.starts_on >= ? AND c.starts_on <= date(?, '+7 days')
+      ) THEN 0 ELSE 1 END, updated_at ASC, opportunity_id ASC`).bind(input.asOfDate, input.asOfDate).all<{ opportunity_id: string }>()
+    const existingRows = await db.prepare(`SELECT o.opportunity_id, o.title, o.organizer, COALESCE(o.opportunity_type_custom, o.opportunity_type) AS opportunity_type,
         COALESCE((SELECT starts_on FROM opportunity_claims c WHERE c.opportunity_id = o.opportunity_id AND c.claim_kind = 'deadline'), '') AS deadline,
         COALESCE((SELECT starts_on FROM opportunity_claims c WHERE c.opportunity_id = o.opportunity_id AND c.claim_kind = 'event_date'), '') AS event_date,
         COALESCE((SELECT page_url FROM evidence_observations e WHERE e.opportunity_id = o.opportunity_id ORDER BY e.observed_at DESC LIMIT 1), '') AS source_url
@@ -1313,6 +1391,7 @@ export async function publishScheduledEligibleDrafts(
       deadline: row.deadline || null, eventDate: row.event_date || null,
     } }))
     for (const draft of drafts.results ?? []) {
+      if (published.length >= limit) break
       const loaded = await loadDraftBundle(db, draft.opportunity_id)
       if (!loaded || loaded.row.editorial_state !== 'draft' || loaded.row.record_mode !== 'illustrative') { reason('card_changed'); continue }
       const current = loaded.bundle.opportunities[0]

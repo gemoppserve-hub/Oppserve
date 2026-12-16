@@ -1,0 +1,36 @@
+.taxonomy-suggestions { margin: 0 0 28px; padding: 20px; border: 1px solid #d8e0d5; border-radius: 16px; background: #fbfcf8; color: #2c4138; }
+.taxonomy-suggestions-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+.taxonomy-eyebrow { color: #8c7545; font-size: 10px; font-weight: 750; letter-spacing: .11em; }
+.taxonomy-suggestions-head h3 { margin: 4px 0 0; color: #214a36; font-size: 19px; }
+.taxonomy-head-actions { display: flex; align-items: center; gap: 12px; color: #657267; font-size: 13px; font-weight: 650; }
+.taxonomy-head-actions button, .taxonomy-resolution button { min-height: 38px; padding: 7px 12px; border: 1px solid #cdd8cc; border-radius: 9px; background: #fff; color: #325541; font: inherit; font-size: 13px; font-weight: 650; cursor: pointer; }
+.taxonomy-head-actions button:disabled, .taxonomy-resolution button:disabled { opacity: .55; cursor: wait; }
+.taxonomy-intro { max-width: 820px; margin: 12px 0 5px; color: #59675c; line-height: 1.55; }
+.taxonomy-version { margin: 0 0 14px; color: #788278; font-size: 12px; }
+.taxonomy-empty { padding: 18px; border: 1px dashed #d0d9cc; border-radius: 12px; color: #647166; }
+.taxonomy-error { padding: 12px 14px; border-radius: 10px; background: #fbefec; color: #9a362c; }
+.taxonomy-list { display: grid; gap: 12px; }
+.taxonomy-card { display: grid; grid-template-columns: minmax(0, 1fr) minmax(230px, 300px); gap: 20px; padding: 16px; border: 1px solid #d8e0d5; border-radius: 13px; background: #fff; }
+.taxonomy-card-title { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.taxonomy-kind { color: #84672f; font-size: 11px; font-weight: 750; letter-spacing: .07em; text-transform: uppercase; }
+.taxonomy-duplicates { padding: 3px 8px; border-radius: 99px; background: #f2f4ec; color: #52695a; font-size: 11px; font-weight: 650; }
+.taxonomy-card h4 { margin: 7px 0 4px; color: #1e4733; font-size: 18px; }
+.taxonomy-parent, .taxonomy-rationale { margin: 5px 0; color: #516056; line-height: 1.45; }
+.taxonomy-parent { font-size: 13px; }
+.taxonomy-evidence { margin-top: 10px; padding: 8px 10px; border-radius: 9px; background: #f7f8f4; color: #516056; }
+.taxonomy-evidence summary { color: #52695a; font-size: 13px; font-weight: 650; cursor: pointer; }
+.taxonomy-evidence blockquote { margin: 10px 0; padding-left: 12px; border-left: 2px solid #c6d2c3; color: #43564a; font-size: 13px; font-style: italic; line-height: 1.5; }
+.taxonomy-evidence p { margin: 7px 0; font-size: 13px; }
+.taxonomy-evidence a { color: #336749; font-size: 13px; font-weight: 650; }
+.taxonomy-resolution { display: grid; align-content: start; gap: 9px; }
+.taxonomy-resolution label { display: grid; gap: 5px; color: #526257; font-size: 12px; font-weight: 650; }
+.taxonomy-resolution select, .taxonomy-resolution input { width: 100%; min-height: 38px; box-sizing: border-box; padding: 7px 9px; border: 1px solid #ccd6ca; border-radius: 8px; background: #fff; color: #304b3a; font: inherit; font-size: 13px; }
+.taxonomy-resolution .taxonomy-submit { border-color: #587861; background: #587861; color: #fff; }
+.taxonomy-feedback { margin: 0; color: #49664f; font-size: 12px; line-height: 1.4; }
+.taxonomy-suggestions button:focus-visible, .taxonomy-suggestions select:focus-visible, .taxonomy-suggestions input:focus-visible, .taxonomy-suggestions a:focus-visible, .taxonomy-suggestions summary:focus-visible { outline: 3px solid #a6baa3; outline-offset: 2px; }
+@media (max-width: 760px) {
+  .taxonomy-suggestions { padding: 16px; }
+  .taxonomy-card { grid-template-columns: 1fr; gap: 14px; }
+  .taxonomy-resolution { max-width: none; }
+  .taxonomy-suggestions-head { align-items: flex-start; }
+}

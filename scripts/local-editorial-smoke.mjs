@@ -83,8 +83,14 @@ async function main() {
     const { authorizeStaffRequest } = await vite.ssrLoadModule('/worker/identity/staff-access.ts')
     const { savePromptWorkflowReviewItems } = await vite.ssrLoadModule('/worker/identity/prompt-workflow-review-store.ts')
     const { likelySameOpportunity } = await vite.ssrLoadModule('/worker/identity/opportunity-identity.ts')
+    const { researchWorkflowPrompt } = await vite.ssrLoadModule('/src/domain/research-workflow-prompts.ts')
     const workerModule = await vite.ssrLoadModule('/worker/index.ts')
     const env = { CATALOGUE_DB: db }
+    const knownRchForPrompt = JSON.stringify([{ title: 'RCH 2027 Joint Transnational Call', organizer: 'European Partnership for Resilient Cultural Heritage', type: 'grant', deadline: '2027-01-11' }])
+    const formatPrompt = researchWorkflowPrompt('format', '[candidate]', knownRchForPrompt, '2026-12-07')
+    assert.match(formatPrompt, /Known opportunities already in Drafts, Published, In review, or Archived/)
+    assert.match(formatPrompt, /RCH 2027 Joint Transnational Call/)
+    assert.match(formatPrompt, /Do not create a new draft for an already-listed opportunity/)
     const duplicateRunId = `local-duplicate-smoke-${crypto.randomUUID()}`
     const duplicateNow = timestamp()
     await db.prepare('INSERT INTO prompt_workflow_runs (run_id, as_of_date, created_at, updated_at) VALUES (?, ?, ?, ?)')
@@ -100,7 +106,7 @@ async function main() {
       duplicateLead('LOCAL TEST RCH 2027 Joint Transnational Call', 'European Partnership for Resilient Cultural Heritage', 'https://heritage.example.test/call/rch-2027', 'Climate & collections'),
       duplicateLead('LOCAL TEST RCH 2027 Joint Transnational Call: Foundations for Climate-Resilient Cultural Heritage', 'Heritage Research Hub', 'https://heritage.example.test/call/rch-2027/details', 'Site management'),
     ] })
-    assert.equal(duplicateSave.ok, true, 'duplicate workflow leads save successfully')
+    assert.equal(duplicateSave.ok, true, `duplicate workflow leads save successfully: ${JSON.stringify(duplicateSave)}`)
     assert.equal(duplicateSave.created.length, 1, 'same opportunity from one run creates only one review item')
     assert.equal(duplicateSave.alreadyPresent.length, 1, 'second title variant is attached to the existing review item')
     const mergedReview = await db.prepare('SELECT title, item_json FROM prompt_workflow_review_items WHERE run_id = ? LIMIT 1')
@@ -123,6 +129,38 @@ async function main() {
       { title: 'RCH 2027 Joint Transnational Call', organizer: 'Heritage Research Hub', sourceUrl: 'https://heritage.example.test/call/rch', opportunityType: 'grant', deadline: '2027-01-11' },
       { title: 'RCH 2027 Joint Transnational Call', organizer: 'Heritage Research Hub', sourceUrl: 'https://heritage.example.test/call/rch', opportunityType: 'other', deadline: '2027-01-11' },
     ), true, 'classification differences do not create duplicate cards')
+    const crossSourceMarker = `SMOKE${crypto.randomUUID()}`
+    const cofundedRchDuplicate = {
+      title: `${crossSourceMarker} Foundations for Climate-Resilient Cultural Heritage – RCH 2027 Joint Transnational Call`,
+      organizer: 'Resilient Cultural Heritage Partnership; ANR and AEI',
+      sourceUrl: 'https://anr-cross.example.test/calls/rch-2027',
+      opportunityType: 'grant', deadline: '2027-01-11',
+    }
+    const knownRchRound = {
+      title: `${crossSourceMarker} RCH 2027 Joint Transnational Call – Foundations for Climate-Resilient Cultural Heritage`,
+      organizer: 'European Partnership for Resilient Cultural Heritage',
+      sourceUrl: 'https://heritage-cross.example.test/call/rch-2027',
+      opportunityType: 'grant', deadline: '2027-01-11',
+    }
+    assert.equal(likelySameOpportunity(knownRchRound, cofundedRchDuplicate), true,
+      'same edition with identical identifying title terms, type and deadline is caught across co-funder labels and source hosts')
+    assert.equal(likelySameOpportunity(
+      { title: 'E-RIHS – Next Call for Access, Spring 2027', organizer: 'European Research Infrastructure for Heritage Science (E-RIHS ERIC)', sourceUrl: 'https://eri.example.test/next-call', opportunityType: 'other' },
+      { title: 'E-RIHS Spring 2027 Call for Access', organizer: 'European Research Infrastructure for Heritage Science (E-RIHS)', sourceUrl: 'https://e-rihs.example.test/call-access', opportunityType: 'other' },
+    ), true, 'same-year cross-site E-RIHS call variants match despite the organizer legal-form suffix and added “next” wording')
+    const crossSourceRunId = `local-cross-source-duplicate-${crypto.randomUUID()}`
+    await db.prepare('INSERT INTO prompt_workflow_runs (run_id, as_of_date, created_at, updated_at) VALUES (?, ?, ?, ?)')
+      .bind(crossSourceRunId, '2026-12-07', duplicateNow, duplicateNow).run()
+    const crossSourceSave = await savePromptWorkflowReviewItems(env, { runId: crossSourceRunId, items: [
+      duplicateLead(knownRchRound.title, knownRchRound.organizer, knownRchRound.sourceUrl, 'Climate & collections'),
+      duplicateLead(cofundedRchDuplicate.title, cofundedRchDuplicate.organizer, cofundedRchDuplicate.sourceUrl, 'Site management'),
+    ] })
+    assert.equal(crossSourceSave.created.length, 1, `cross-source duplicate pair creates a single review item: ${JSON.stringify(crossSourceSave)}`)
+    assert.equal(crossSourceSave.alreadyPresent.length, 1, 'co-funder/title-order variant is recognized as the existing round')
+    assert.equal(likelySameOpportunity(
+      { title: 'Museum Research Fellowship 2027', organizer: 'Same Museum', sourceUrl: 'https://museum.example.test/fellowships', opportunityType: 'fellowship', deadline: '2027-01-11' },
+      { title: 'Museum Research Fellowship for Early Career Curators 2027', organizer: 'Same Museum', sourceUrl: 'https://museum.example.test/early-career', opportunityType: 'fellowship', deadline: '2027-01-11' },
+    ), false, 'a short generic title contained in a longer distinct title is not auto-merged')
     log('near-duplicate leads in one workflow run merge into one item and retain both leads’ taxonomy and evidence')
     const editorAccess = { getIdentity: async () => ({ user_uuid: editorSubject }) }
     const adminAccess = { getIdentity: async () => ({ user_uuid: adminSubject }) }
@@ -320,6 +358,17 @@ async function main() {
     ), 201, 'manual draft creation')
     const opportunityId = created.opportunityId
     assert.match(opportunityId, /^opp-[a-f0-9]{32}$/)
+    await expectStatus(await handleEditorialCandidatesRequest(
+      makeRequest('/api/editorial/drafts', {
+        method: 'POST',
+        body: {
+          sourceId,
+          title: `${titlePrefix}Evidence-backed symposium`,
+          pageUrl: 'https://example.org/local-editorial-smoke',
+          excerpt: 'LOCAL FIXTURE ONLY. Repeated announcement excerpt for checking duplicate prevention.',
+        },
+      }), env, editorAccess,
+    ), 409, 'direct staff draft creation rejects an already-listed opportunity')
 
     const firstPublicRead = await handleCatalogueRequest(makeRequest('/api/catalogue'), env)
     const publicBeforePublication = await expectStatus(firstPublicRead, 200, 'public catalogue before publication')
@@ -345,7 +394,7 @@ async function main() {
     data.cost = { state: 'not_found', displayLabel: 'No fee information — synthetic test', summary: 'Synthetic test value only.', amount: null, currency: null, evidenceIds: [claimEvidence.fee], competingClaims: [] }
     data.funding = { state: 'not_found', displayLabel: 'No funding information — synthetic test', summary: 'Synthetic test value only.', amount: null, currency: null, evidenceIds: [claimEvidence.funding], competingClaims: [] }
     data.fields = ['archaeology']
-    data.topics = ['Local workflow validation']
+    data.topics = ['Ancient Egypt']
     data.summary = 'LOCAL FIXTURE ONLY. This synthetic opportunity exercises evidence validation, editorial review, and publication through the local Worker routes.'
 
     const saved = await expectStatus(await handleEditorialCandidatesRequest(

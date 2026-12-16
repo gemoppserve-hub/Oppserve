@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
-import { researchWorkflowPrompt } from '../domain/research-workflow-prompts.js'
+import { researchAgentWorkflowPrompt, researchWorkflowPrompt } from '../domain/research-workflow-prompts.js'
+import type { ActiveTaxonomy } from '../../worker/identity/taxonomy-registry.js'
 import './PromptPlayground.css'
 
 type PromptWorkflowResult = {
@@ -13,6 +14,7 @@ type PromptWorkflowResult = {
 }
 
 type ApiCall = <T>(path: string, init?: RequestInit) => Promise<T>
+type InteractiveProvider = 'groq' | 'openrouter' | 'gemini' | 'cloudflare_workers_ai'
 type StageId = 'discover' | 'qualify' | 'classify' | 'format' | 'enrich'
 type Stage = { id: StageId; title: string; description: string; searches: boolean }
 type ReviewItem = Record<string, unknown> & { title: string; organizer: string; sourceUrl: string }
@@ -32,8 +34,8 @@ function asOfDate(): string {
   return new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Cairo', day: '2-digit', month: '2-digit', year: 'numeric' }).format(new Date())
 }
 
-function initialPrompt(id: StageId, previous: string, approved: string, date = asOfDate()): string {
-  return researchWorkflowPrompt(id, previous, approved, date)
+function initialPrompt(id: StageId, previous: string, approved: string, date = asOfDate(), taxonomy?: Pick<ActiveTaxonomy, 'fields' | 'opportunityTypes' | 'opportunityTypeLabels' | 'participationFormats' | 'participationFormatLabels'>): string {
+  return researchWorkflowPrompt(id, previous, approved, date, taxonomy)
 }
 
 function parseReviewItems(response: string | undefined): ReviewItem[] {
@@ -120,7 +122,7 @@ function compactApprovedItems(items: ReviewItem[]): ReviewItem[] {
   }))
 }
 
-function readWorkflowSession(): { activeStage: StageId; runId: string | null; provider: 'groq' | 'openrouter' | 'gemini'; asOfDate: string; prompts: Partial<Record<StageId, string>>; results: Partial<Record<StageId, PromptWorkflowResult>>; approvedItems: string; knownOpportunities?: string; manualOutput: string; manualSourceLabel: string; taskContext?: WeeklyPlaygroundTask } | null {
+function readWorkflowSession(): { activeStage: StageId; runId: string | null; provider: InteractiveProvider; asOfDate: string; prompts: Partial<Record<StageId, string>>; results: Partial<Record<StageId, PromptWorkflowResult>>; approvedItems: string; knownOpportunities?: string; manualOutput: string; manualSourceLabel: string; taskContext?: WeeklyPlaygroundTask } | null {
   if (typeof window === 'undefined') return null
   try {
     const stored = window.sessionStorage.getItem(workflowSessionKey)
@@ -151,7 +153,7 @@ function readWorkflowSession(): { activeStage: StageId; runId: string | null; pr
     return {
       activeStage: taskContext?.taskType === 'discover' ? taskContext.stage as StageId : value.activeStage as StageId,
       runId: taskRunId ?? (typeof value.runId === 'string' ? value.runId : null),
-      provider: value.provider === 'gemini' || value.provider === 'openrouter' ? value.provider : 'groq',
+      provider: value.provider === 'gemini' || value.provider === 'openrouter' || value.provider === 'cloudflare_workers_ai' ? value.provider : 'groq',
       asOfDate: typeof value.asOfDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value.asOfDate) ? value.asOfDate : asOfDate(),
       prompts: Object.fromEntries(validStages.flatMap(id => typeof prompts[id] === 'string' ? [[id, prompts[id]!]] : [])),
       results,
@@ -172,6 +174,13 @@ function describePromptError(error: unknown): string {
   if (code === 'search_requires_groq') return 'Oppserve rejected this stage result while saving it because live search was restricted to Groq. The provider may already have completed its request.'
   if (code === 'provider_output_truncated') return 'The model reached its output limit before completing the response. Oppserve did not save a partial result; split the work into smaller groups or try another model.'
   if (code === 'provider_prompt_too_large') return 'The complete prompt is over Oppserve’s 1,000,000-character request limit. Oppserve did not shorten it; split the work deliberately before sending it.'
+  if (code === 'cloudflare_workers_ai_not_configured') return 'Cloudflare Workers AI is not available in this deployment.'
+  if (code === 'cloudflare_web_search_not_enabled') return 'Cloudflare Web Search is not enabled. Its searches run through AI Gateway and are billed separately from the free daily Workers AI inference allocation.'
+  if (code === 'cloudflare_web_search_pages_unavailable') return 'Cloudflare search returned results, but Oppserve could not open any source pages. Try another search provider or paste a complete result manually.'
+  if (code === 'cloudflare_web_search_no_results') return 'Cloudflare Web Search did not find usable result pages for this task.'
+  if (code === 'cloudflare_search_query_invalid') return 'Cloudflare Workers AI could not prepare a usable search query for this task.'
+  if (code === 'cloudflare_web_search_failed') return 'Cloudflare Web Search could not complete the search. Check the AI Gateway search provider and its billing configuration.'
+  if (code === 'cloudflare_prompt_too_large') return 'This prompt is larger than Cloudflare Workers AI accepts. Nothing was shortened; choose another provider or split the work deliberately.'
   if (code === 'invalid_request') {
     const details = error instanceof Error && typeof error === 'object' && 'details' in error
       ? (error as Error & { details?: { issues?: Array<{ path?: string; code?: string }> } }).details
@@ -204,7 +213,7 @@ function describePromptError(error: unknown): string {
   if (code === 'provider_authentication_failure') return 'The provider rejected its configured API key.'
   if (code === 'provider_rate_limited') {
     const provider = typeof details?.provider === 'string' ? details.provider : ''
-    const providerName = provider === 'openrouter' ? 'OpenRouter' : provider === 'groq' ? 'Groq' : provider === 'gemini' ? 'Gemini' : 'The provider'
+    const providerName = provider === 'openrouter' ? 'OpenRouter' : provider === 'groq' ? 'Groq' : provider === 'gemini' ? 'Gemini' : provider === 'cloudflare_workers_ai' ? 'Cloudflare Workers AI' : 'The provider'
     const status = typeof details?.httpStatus === 'number' ? `HTTP ${details.httpStatus}` : ''
     const providerCode = typeof details?.providerErrorCode === 'string' && /^[a-zA-Z0-9_.-]{1,80}$/.test(details.providerErrorCode) ? details.providerErrorCode : ''
     const parameter = typeof details?.providerErrorParam === 'string' && /^[a-zA-Z0-9_.-]{1,80}$/.test(details.providerErrorParam) ? `field ${details.providerErrorParam}` : ''
@@ -215,7 +224,7 @@ function describePromptError(error: unknown): string {
   if (code === 'provider_payment_required') return 'The provider rejected this request because the account or selected route requires available credits.'
   if (code === 'provider_no_text') {
     const provider = typeof details?.provider === 'string' ? details.provider : ''
-    const providerName = provider === 'openrouter' ? 'OpenRouter' : provider === 'groq' ? 'Groq' : provider === 'gemini' ? 'Gemini' : 'The provider'
+    const providerName = provider === 'openrouter' ? 'OpenRouter' : provider === 'groq' ? 'Groq' : provider === 'gemini' ? 'Gemini' : provider === 'cloudflare_workers_ai' ? 'Cloudflare Workers AI' : 'The provider'
     const model = typeof details?.servedModel === 'string' ? details.servedModel : ''
     const status = typeof details?.httpStatus === 'number' ? `HTTP ${details.httpStatus}` : ''
     const finishReason = typeof details?.finishReason === 'string' ? details.finishReason : ''
@@ -239,10 +248,12 @@ function describePromptError(error: unknown): string {
 export default function PromptPlayground({ apiCall }: { apiCall: ApiCall }) {
   const [savedSession] = useState(readWorkflowSession)
   const [activeStage, setActiveStage] = useState<StageId>(savedSession?.activeStage ?? 'discover')
-  const [selectedProvider, setSelectedProvider] = useState<'groq' | 'openrouter' | 'gemini'>(savedSession?.provider ?? 'groq')
+  const [selectedProvider, setSelectedProvider] = useState<InteractiveProvider>(savedSession?.provider ?? 'groq')
   const [runId, setRunId] = useState<string | null>(savedSession?.runId ?? null)
-  const [taskContext] = useState(savedSession?.taskContext ?? null)
+  const [taskContext, setTaskContext] = useState(savedSession?.taskContext ?? null)
   const [taskCompletion, setTaskCompletion] = useState('')
+  const [taskPromptCopyStatus, setTaskPromptCopyStatus] = useState('')
+  const [taskPromptCopyBusy, setTaskPromptCopyBusy] = useState(false)
   const [taskComplete, setTaskComplete] = useState(savedSession?.taskContext?.status === 'complete')
   const [taskManualResult, setTaskManualResult] = useState(savedSession?.taskContext?.result ?? '')
   const [taskCitations, setTaskCitations] = useState(() => safeTaskCitations(savedSession?.taskContext?.citations))
@@ -262,9 +273,12 @@ export default function PromptPlayground({ apiCall }: { apiCall: ApiCall }) {
   const [results, setResults] = useState<Partial<Record<StageId, PromptWorkflowResult>>>(savedSession?.results ?? {})
   const [approvedItems, setApprovedItems] = useState(savedSession?.approvedItems ?? '')
   const [knownOpportunities, setKnownOpportunities] = useState(savedSession?.knownOpportunities ?? '')
+  const [activeTaxonomy, setActiveTaxonomy] = useState<Pick<ActiveTaxonomy, 'fields' | 'opportunityTypes' | 'opportunityTypeLabels' | 'participationFormats' | 'participationFormatLabels'> | undefined>()
   const [manualOutput, setManualOutput] = useState(savedSession?.manualOutput ?? '')
   const [manualSourceLabel, setManualSourceLabel] = useState(savedSession?.manualSourceLabel ?? '')
   const [copyStatus, setCopyStatus] = useState('')
+  const [agentPromptCopyStatus, setAgentPromptCopyStatus] = useState('')
+  const [agentPromptBusy, setAgentPromptBusy] = useState(false)
   const [enrichmentStatus, setEnrichmentStatus] = useState('')
   const [approvalPersisted, setApprovalPersisted] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -275,6 +289,27 @@ export default function PromptPlayground({ apiCall }: { apiCall: ApiCall }) {
   const [reviewItems, setReviewItems] = useState<SavedReviewItem[]>([])
   const [error, setError] = useState('')
 
+  useEffect(() => {
+    const controller = new AbortController()
+    fetch('/api/taxonomy', { signal: controller.signal, cache: 'no-store' }).then(async response => {
+      if (!response.ok) return
+      const payload = await response.json() as { fields?: ActiveTaxonomy['fields']; opportunityTypes?: string[]; opportunityTypeLabels?: Record<string, string>; participationFormats?: string[]; participationFormatLabels?: Record<string, string> }
+      if (!Array.isArray(payload.fields) || !Array.isArray(payload.opportunityTypes) || !Array.isArray(payload.participationFormats)) return
+      const taxonomy = { fields: payload.fields, opportunityTypes: payload.opportunityTypes, opportunityTypeLabels: payload.opportunityTypeLabels ?? {}, participationFormats: payload.participationFormats, participationFormatLabels: payload.participationFormatLabels ?? {} }
+      setActiveTaxonomy(taxonomy)
+      if (!savedSession?.prompts && Object.keys(savedSession?.results ?? {}).length === 0) {
+        setPrompts({
+          discover: initialPrompt('discover', '', knownOpportunities, runAsOfDate, taxonomy),
+          qualify: initialPrompt('qualify', '', '', runAsOfDate, taxonomy),
+          classify: initialPrompt('classify', '', '', runAsOfDate, taxonomy),
+          format: initialPrompt('format', '', '', runAsOfDate, taxonomy),
+          enrich: initialPrompt('enrich', '', '', runAsOfDate, taxonomy),
+        })
+      }
+    }).catch(() => undefined)
+    return () => controller.abort()
+  }, [savedSession?.prompts, savedSession?.results, knownOpportunities, runAsOfDate])
+
   const persistReviewItems = useCallback(async (selectedRunId: string, response: string): Promise<SavedReviewItem[]> => {
     setApprovedItems('')
     setApprovalPersisted(false)
@@ -283,7 +318,7 @@ export default function PromptPlayground({ apiCall }: { apiCall: ApiCall }) {
     let reviewItems: SavedReviewItem[] | undefined
     for (let attempt = 0; attempt < 3; attempt += 1) {
       try {
-        const result = await apiCall<{ drafts?: Array<{ itemId: string; title: string; sourceUrl: string; opportunityId: string }>; failed?: Array<{ itemId: string; title: string; reason: string }>; rejected?: Array<{ title: string; reason: string }>; merged?: Array<{ title: string; sourceUrl: string; opportunityId: string; updatedFields: string[] }>; taxonomyWarnings?: Array<{ title: string; removedFields: string[]; removedTopics: string[]; removedFormats: string[] }>; organizerWarnings?: Array<{ title: string; originalOrganizer: string; savedOrganizer: string }> }>(
+        const result = await apiCall<{ drafts?: Array<{ itemId: string; title: string; sourceUrl: string; opportunityId: string }>; failed?: Array<{ itemId: string; title: string; reason: string }>; rejected?: Array<{ title: string; reason: string }>; merged?: Array<{ title: string; sourceUrl: string; opportunityId: string; updatedFields: string[] }>; taxonomyWarnings?: Array<{ title: string; suggestedFields: string[]; suggestedTopics: string[]; suggestedFormats: string[]; suggestedOpportunityType?: string; captureFailed?: boolean }>; organizerWarnings?: Array<{ title: string; originalOrganizer: string; savedOrganizer: string }> }>(
           `/api/admin/research-workflow/runs/${selectedRunId}/review-items`,
           { method: 'POST', body: JSON.stringify({ items }) },
         )
@@ -292,7 +327,7 @@ export default function PromptPlayground({ apiCall }: { apiCall: ApiCall }) {
           result.merged?.length ? `${result.merged.length} matching card${result.merged.length === 1 ? '' : 's'} updated in place${result.merged.some(item => item.updatedFields.length) ? ` with ${[...new Set(result.merged.flatMap(item => item.updatedFields))].join(', ')}` : '; no supported missing details were found'}.` : '',
           result.failed?.length ? `${result.failed.length} lead${result.failed.length === 1 ? '' : 's'} could not be added to Drafts (${result.failed.map(item => item.reason).join(', ')}).` : '',
           result.rejected?.length ? `${result.rejected.length} lead${result.rejected.length === 1 ? '' : 's'} already exist and were not duplicated (${result.rejected.map(item => item.reason).join(', ')}).` : '',
-          result.taxonomyWarnings?.length ? `Some optional taxonomy labels were omitted because they do not belong to the selected fields: ${result.taxonomyWarnings.map(item => `${item.title}: ${[...item.removedFields, ...item.removedTopics, ...item.removedFormats].join(', ')}`).join('; ')}.` : '',
+          result.taxonomyWarnings?.length ? `${result.taxonomyWarnings.some(item => item.captureFailed) ? 'Some taxonomy suggestions could not be saved; the drafts were retained, but retry taxonomy capture after the service is available. ' : 'Source-supported taxonomy terms that are not active were saved for staff review and will not activate automatically. '}${result.taxonomyWarnings.map(item => `${item.title}: ${[...item.suggestedFields, ...item.suggestedTopics, ...item.suggestedFormats, ...(item.suggestedOpportunityType ? [item.suggestedOpportunityType] : [])].join(', ')}`).join('; ')}.` : '',
           result.organizerWarnings?.length ? `Long organizer labels were compacted to fit saved records while keeping all organization names: ${result.organizerWarnings.map(item => `${item.title}: ${item.originalOrganizer} → ${item.savedOrganizer}`).join('; ')}.` : '',
         ].filter(Boolean)
         setEnrichmentStatus(messages.length
@@ -383,7 +418,7 @@ export default function PromptPlayground({ apiCall }: { apiCall: ApiCall }) {
   function selectStage(id: StageId) {
     setActiveStage(id)
     const prior = id === 'qualify' ? results.discover?.response : id === 'classify' ? results.qualify?.response : id === 'format' ? results.classify?.response : ''
-    setPrompts(current => ({ ...current, [id]: initialPrompt(id, prior ?? '', id === 'discover' ? knownOpportunities : approvedItems, runAsOfDate) }))
+    setPrompts(current => ({ ...current, [id]: initialPrompt(id, prior ?? '', id === 'discover' ? knownOpportunities : approvedItems, runAsOfDate, activeTaxonomy) }))
     setError('')
   }
 
@@ -397,10 +432,10 @@ export default function PromptPlayground({ apiCall }: { apiCall: ApiCall }) {
       const index = prompt.lastIndexOf(boundary)
       if (index >= 0) return `${prompt.slice(0, index + boundary.length)}${previous.trim() || '[Complete the prior stage first.]'}`
     }
-    return initialPrompt(id, previous, '', runAsOfDate)
+    return initialPrompt(id, previous, '', runAsOfDate, activeTaxonomy)
   }
 
-  async function callProvider(provider: 'groq' | 'openrouter' | 'gemini', prompt: string, webSearch: boolean) {
+  async function callProvider(provider: InteractiveProvider, prompt: string, webSearch: boolean) {
     return apiCall<PromptWorkflowResult>('/api/admin/operations/prompt-test', {
       method: 'POST', body: JSON.stringify({ provider, prompt, webSearch }),
     })
@@ -412,6 +447,47 @@ export default function PromptPlayground({ apiCall }: { apiCall: ApiCall }) {
       setCopyStatus('Prompt copied.')
     } catch {
       setCopyStatus('Could not access the clipboard. Select and copy the prompt text above.')
+    }
+  }
+
+  async function copyFullAgentPrompt() {
+    setAgentPromptBusy(true)
+    setAgentPromptCopyStatus('')
+    try {
+      const context = await apiCall<{ asOfDate: string; knownOpportunities: string; taxonomy?: Pick<ActiveTaxonomy, 'fields' | 'opportunityTypes' | 'opportunityTypeLabels' | 'participationFormats' | 'participationFormatLabels'> }>('/api/admin/research-workflow/agent-prompt-context')
+      const prompt = researchAgentWorkflowPrompt(context.knownOpportunities, context.asOfDate, context.taxonomy)
+      await navigator.clipboard.writeText(prompt)
+      setRunAsOfDate(context.asOfDate)
+      setKnownOpportunities(context.knownOpportunities)
+      setAgentPromptCopyStatus('Full agent workflow prompt copied with today’s date and current catalogue records.')
+    } catch {
+      setAgentPromptCopyStatus('Could not prepare or copy the full agent prompt. Check your connection and clipboard access, then try again.')
+    } finally {
+      setAgentPromptBusy(false)
+    }
+  }
+
+  async function refreshWeeklyTaskContext() {
+    if (!taskContext) throw new Error('weekly_task_context_missing')
+    const result = await apiCall<{ tasks?: Array<WeeklyPlaygroundTask & { taskId: string }> }>('/api/admin/research-workflow/schedule')
+    const freshTask = result.tasks?.find(task => task.taskId === taskContext.taskId)
+    if (!freshTask?.prompt) throw new Error('weekly_task_prompt_unavailable')
+    setTaskContext(freshTask)
+    return freshTask
+  }
+
+  async function copyWeeklyTaskPrompt() {
+    if (!taskContext) return
+    setTaskPromptCopyBusy(true)
+    setTaskPromptCopyStatus('')
+    try {
+      const freshTask = await refreshWeeklyTaskContext()
+      await navigator.clipboard.writeText(freshTask.prompt!)
+      setTaskPromptCopyStatus('Latest task prompt copied with the current records and JSON rules. Paste it into your external agent.')
+    } catch {
+      setTaskPromptCopyStatus('Could not refresh or copy the task prompt. Check your connection and clipboard access, then try again.')
+    } finally {
+      setTaskPromptCopyBusy(false)
     }
   }
 
@@ -443,7 +519,7 @@ export default function PromptPlayground({ apiCall }: { apiCall: ApiCall }) {
       else if (currentIndex < stageOrder.indexOf('format')) {
         setApprovedItems(''); setApprovalPersisted(false)
         setReviewItems([])
-        setPrompts(current => ({ ...current, enrich: initialPrompt('enrich', '', '', runAsOfDate) }))
+        setPrompts(current => ({ ...current, enrich: initialPrompt('enrich', '', '', runAsOfDate, activeTaxonomy) }))
       }
       setManualOutput('')
       setWorkflowRuns(current => current.map(run => run.runId === runId
@@ -507,7 +583,7 @@ export default function PromptPlayground({ apiCall }: { apiCall: ApiCall }) {
     }
     else if (currentIndex < stageOrder.indexOf('format')) {
       setApprovedItems(''); setApprovalPersisted(false); setReviewItems([])
-      setPrompts(current => ({ ...current, enrich: initialPrompt('enrich', '', '', runAsOfDate) }))
+      setPrompts(current => ({ ...current, enrich: initialPrompt('enrich', '', '', runAsOfDate, activeTaxonomy) }))
     }
     setWorkflowRuns(current => current.map(run => run.runId === selectedRunId
       ? { ...run, updatedAt: new Date().toISOString(), completedStages: stageOrder.slice(0, currentIndex + 1).filter(id => id === stageId || run.completedStages.includes(id)) }
@@ -520,8 +596,16 @@ export default function PromptPlayground({ apiCall }: { apiCall: ApiCall }) {
     try {
       return await callProvider(selectedProvider, prompt, stageInfo.searches)
     } catch (providerFailure) {
-      if (stageInfo.searches || selectedProvider !== 'groq') throw providerFailure
-      return callProvider('openrouter', prompt, false)
+      if (!stageInfo.searches && selectedProvider === 'groq') {
+        try { return await callProvider('openrouter', prompt, false) } catch { /* Continue to Cloudflare's free-quota inference fallback. */ }
+      }
+      if (selectedProvider !== 'cloudflare_workers_ai') {
+        try { return await callProvider('cloudflare_workers_ai', prompt, stageInfo.searches) }
+        catch (cloudflareFailure) {
+          if (cloudflareFailure instanceof Error && cloudflareFailure.message === 'cloudflare_web_search_not_enabled') throw cloudflareFailure
+        }
+      }
+      throw providerFailure
     }
   }
 
@@ -588,8 +672,8 @@ export default function PromptPlayground({ apiCall }: { apiCall: ApiCall }) {
     try {
       const created = await apiCall<{ runId: string; asOfDate: string; createdAt: string; updatedAt: string; knownOpportunities: string }>('/api/admin/research-workflow/runs', { method: 'POST', body: '{}' })
       const nextPrompts: Record<StageId, string> = {
-        discover: initialPrompt('discover', '', created.knownOpportunities, created.asOfDate), qualify: initialPrompt('qualify', '', '', created.asOfDate),
-        classify: initialPrompt('classify', '', '', created.asOfDate), format: initialPrompt('format', '', '', created.asOfDate), enrich: initialPrompt('enrich', '', '', created.asOfDate),
+        discover: initialPrompt('discover', '', created.knownOpportunities, created.asOfDate, activeTaxonomy), qualify: initialPrompt('qualify', '', '', created.asOfDate, activeTaxonomy),
+        classify: initialPrompt('classify', '', '', created.asOfDate, activeTaxonomy), format: initialPrompt('format', '', '', created.asOfDate, activeTaxonomy), enrich: initialPrompt('enrich', '', '', created.asOfDate, activeTaxonomy),
       }
       setRunId(created.runId); setKnownOpportunities(created.knownOpportunities); setActiveStage('discover'); setResults({}); setApprovedItems(''); setApprovalPersisted(false); setReviewItems([]); setManualOutput(''); setManualSourceLabel(''); setEnrichmentStatus(''); setWorkflowProgress(''); setPrompts(nextPrompts)
       setRunAsOfDate(created.asOfDate)
@@ -629,7 +713,7 @@ export default function PromptPlayground({ apiCall }: { apiCall: ApiCall }) {
         return reviewItem && item ? [item] : []
       }))
       const serializedApprovals = JSON.stringify(hydratedApprovals, null, 2)
-      setRunId(selectedRunId); setRunAsOfDate(run.as_of_date); setKnownOpportunities(known); setResults(nextResults); setReviewItems(effectiveReviewItems); setApprovedItems(serializedApprovals); setApprovalPersisted(approvedItemsInitialized && hydratedApprovals.length === savedApprovals.length); setPrompts({ discover: initialPrompt('discover', '', known, run.as_of_date), qualify: initialPrompt('qualify', '', '', run.as_of_date), classify: initialPrompt('classify', '', '', run.as_of_date), format: initialPrompt('format', '', '', run.as_of_date), ...nextPrompts, enrich: initialPrompt('enrich', '', serializedApprovals, run.as_of_date) }); if (selectedRunId !== runId) setActiveStage(reviewQueueRecoveryFailed ? 'format' : 'discover')
+      setRunId(selectedRunId); setRunAsOfDate(run.as_of_date); setKnownOpportunities(known); setResults(nextResults); setReviewItems(effectiveReviewItems); setApprovedItems(serializedApprovals); setApprovalPersisted(approvedItemsInitialized && hydratedApprovals.length === savedApprovals.length); setPrompts({ discover: initialPrompt('discover', '', known, run.as_of_date, activeTaxonomy), qualify: initialPrompt('qualify', '', '', run.as_of_date, activeTaxonomy), classify: initialPrompt('classify', '', '', run.as_of_date, activeTaxonomy), format: initialPrompt('format', '', '', run.as_of_date, activeTaxonomy), ...nextPrompts, enrich: initialPrompt('enrich', '', serializedApprovals, run.as_of_date, activeTaxonomy) }); if (selectedRunId !== runId) setActiveStage(reviewQueueRecoveryFailed ? 'format' : 'discover')
     } catch { setError('Oppserve could not load that saved research run.') }
     finally { setBusy(false) }
   }
@@ -637,7 +721,7 @@ export default function PromptPlayground({ apiCall }: { apiCall: ApiCall }) {
   function clearWorkflow() {
     const date = asOfDate()
     setActiveStage('discover'); setRunId(null); setRunAsOfDate(date); setKnownOpportunities('')
-    setPrompts({ discover: initialPrompt('discover', '', '', date), qualify: initialPrompt('qualify', '', '', date), classify: initialPrompt('classify', '', '', date), format: initialPrompt('format', '', '', date), enrich: initialPrompt('enrich', '', '', date) })
+    setPrompts({ discover: initialPrompt('discover', '', '', date, activeTaxonomy), qualify: initialPrompt('qualify', '', '', date, activeTaxonomy), classify: initialPrompt('classify', '', '', date, activeTaxonomy), format: initialPrompt('format', '', '', date, activeTaxonomy), enrich: initialPrompt('enrich', '', '', date, activeTaxonomy) })
     setResults({}); setApprovedItems(''); setApprovalPersisted(false); setReviewItems([]); setManualOutput(''); setManualSourceLabel(''); setEnrichmentStatus(''); setWorkflowProgress(''); setError('')
     try { window.sessionStorage.removeItem(workflowSessionKey) } catch { /* Session storage may be disabled. */ }
   }
@@ -646,12 +730,17 @@ export default function PromptPlayground({ apiCall }: { apiCall: ApiCall }) {
     if (!taskContext?.prompt || busy || taskComplete) return
     setBusy(true); setTaskCompletion('Running the scoped weekly task…')
     try {
+      const freshTask = await refreshWeeklyTaskContext()
       const webSearch = !['classify', 'publish'].includes(taskContext.taskType)
       let result: PromptWorkflowResult
-      try { result = await callProvider(selectedProvider, taskContext.prompt, webSearch) }
+      try { result = await callProvider(selectedProvider, freshTask.prompt!, webSearch) }
       catch (error) {
-        if (webSearch || selectedProvider !== 'groq') throw error
-        result = await callProvider('openrouter', taskContext.prompt, false)
+        if (!webSearch && selectedProvider === 'groq') {
+          try { result = await callProvider('openrouter', freshTask.prompt!, false) }
+          catch { result = await callProvider('cloudflare_workers_ai', freshTask.prompt!, false) }
+        } else if (selectedProvider !== 'cloudflare_workers_ai') {
+          result = await callProvider('cloudflare_workers_ai', freshTask.prompt!, webSearch)
+        } else throw error
       }
       setTaskManualResult(result.response)
       setTaskCitations(result.citations)
@@ -659,8 +748,7 @@ export default function PromptPlayground({ apiCall }: { apiCall: ApiCall }) {
       setTaskResultModel(result.servedModel ?? result.requestedModel)
       setTaskCompletion('Task result ready. Review it and its cited pages, then apply it below.')
     } catch (reason) {
-      const code = reason instanceof Error ? reason.message : ''
-      setTaskCompletion(code ? `The task could not be run (${code}). You can paste a complete result below.` : 'The task could not be run. You can paste a complete result below.')
+      setTaskCompletion(`${describePromptError(reason)} You can paste a complete result below.`)
     } finally { setBusy(false) }
   }
 
@@ -673,7 +761,7 @@ export default function PromptPlayground({ apiCall }: { apiCall: ApiCall }) {
     if (!fromWorkflow) setBusy(true)
     setTaskCompletion('Validating and saving the task…')
     try {
-      const result = await apiCall<{ status: string; applied: number; mergedDuplicates: number; unresolvedDuplicates: number; unresolvedFindings: number }>(
+      const result = await apiCall<{ status: string; applied: number; mergedDuplicates: number; unresolvedDuplicates: number; unresolvedFindings: number; issues?: Array<{ kind?: string; title?: string; opportunityId?: string; reason?: string }> }>(
         `/api/admin/research-workflow/schedule/tasks/${encodeURIComponent(taskContext.taskId)}/complete`,
         { method: 'POST', body: JSON.stringify({
           ...(taskManualResult.trim() ? { result: taskManualResult } : {}),
@@ -681,17 +769,25 @@ export default function PromptPlayground({ apiCall }: { apiCall: ApiCall }) {
         }) },
       )
       setTaskComplete(true)
-      setTaskCompletion(taskContext.taskType === 'publish'
-        ? `Publication gate complete: ${result.applied} published, ${result.unresolvedFindings} left in Drafts.`
+      const completionSummary = taskContext.taskType === 'publish'
+        ? `Publication complete: ${result.applied} eligible draft${result.applied === 1 ? '' : 's'} published; ${result.unresolvedFindings} remain in Drafts.`
         : taskContext.taskType === 'classify'
           ? `Classification task complete: ${result.applied} card${result.applied === 1 ? '' : 's'} updated.`
-          : `Task complete: ${result.applied} detail${result.applied === 1 ? '' : 's'} applied${result.mergedDuplicates ? `; ${result.mergedDuplicates} duplicate${result.mergedDuplicates === 1 ? '' : 's'} merged` : ''}.`)
+          : `Task complete: ${result.applied} detail${result.applied === 1 ? '' : 's'} applied${result.mergedDuplicates ? `; ${result.mergedDuplicates} duplicate${result.mergedDuplicates === 1 ? '' : 's'} merged` : ''}.`
+      const warnings = result.issues?.slice(0, 6).map(issue =>
+        `${issue.title || issue.opportunityId || (issue.kind === 'duplicate' ? 'Duplicate check' : 'Finding')}: ${issue.reason || 'This finding was left unchanged.'}`) ?? []
+      setTaskCompletion([completionSummary, ...(warnings.length ? ['Some findings were left unchanged:', ...warnings.map(item => `• ${item}`)] : [])].join('\n'))
     } catch (reason) {
       const code = reason instanceof Error ? reason.message : ''
+      const details = typeof reason === 'object' && reason !== null && 'details' in reason
+        ? (reason as Error & { details?: { applied?: number; issues?: Array<{ kind?: string; title?: string; opportunityId?: string; reason?: string }> } }).details
+        : undefined
+      const issueText = details?.issues?.slice(0, 6).map(issue =>
+        `${issue.title || issue.opportunityId || (issue.kind === 'duplicate' ? 'Duplicate check' : 'Finding')}: ${issue.reason || 'Could not be verified.'}`)
       setTaskCompletion(code.includes('task_findings_need_review')
-        ? 'Some findings could not be verified against an official source, so they were left unchanged. Review the citations or edit the result and retry.'
+        ? [`${details?.applied ? `${details.applied} verified detail${details.applied === 1 ? '' : 's'} saved. ` : ''}Some findings were left unchanged; fix the specific issues and retry.`, ...(issueText ?? [])].join('\n• ')
         : code.includes('invalid_task_result')
-          ? 'The result does not match this task’s required JSON format. It is still here; correct it and retry.'
+          ? ['The result does not match this task’s required JSON format. It is still here; correct the listed items and retry.', ...(issueText ?? [])].join('\n• ')
           : code.includes('discovery_stages_incomplete')
             ? 'Finish the remaining lead-finding stages before completing this weekly task.'
             : code ? `The task could not be completed (${code}). The result is still here; retry after correcting it.`
@@ -713,7 +809,7 @@ export default function PromptPlayground({ apiCall }: { apiCall: ApiCall }) {
         <p>{taskContext?.scope ?? 'Use the task prompt and its supplied records to complete this focused task.'}</p>
         {taskContext?.status && <span className={`staff-weekly-task-state is-${taskContext.status.replace(/[^a-z0-9_-]/gi, '')}`}>{taskContext.status.replaceAll('_', ' ')}</span>}
       </div>
-      {taskContext?.prompt && <details className="staff-weekly-task-prompt"><summary>Task instructions and records</summary><pre>{taskContext.prompt}</pre></details>}
+      {taskContext?.prompt && <details className="staff-weekly-task-prompt"><summary>Task instructions and records</summary><div className="staff-weekly-task-prompt-copy-row"><span>Complete prompt · ready to paste</span><button type="button" className="staff-weekly-task-copy" onClick={() => void copyWeeklyTaskPrompt()} disabled={taskPromptCopyBusy}>{taskPromptCopyBusy ? 'Copying…' : 'Copy prompt'}</button></div><pre>{taskContext.prompt}</pre>{taskPromptCopyStatus && <p className="staff-weekly-task-prompt-copy-status" role="status" aria-live="polite">{taskPromptCopyStatus}</p>}</details>}
       {!taskContext?.prompt && taskContext?.taskType !== 'publish' && <p className="staff-prompt-playground-error" role="status">The scheduled task has not produced its scoped prompt yet. Refresh Weekly Tasks after the task starts.</p>}
       {taskContext?.taskType !== 'publish' && <section className={`staff-weekly-task-manual${taskContext?.manualRequired ? ' is-required' : ''}`} aria-labelledby="staff-weekly-task-manual-title">
         <div><span className="staff-eyebrow">TASK RESULT</span><h5 id="staff-weekly-task-manual-title">{taskContext?.manualRequired ? 'Finish this task with a pasted result' : 'Paste or review an AI result'}</h5><p>{taskContext?.manualRequired ? 'This task needs a manual step. Copy the instructions above, run them in another AI, then paste its complete response here.' : 'You can run the task with AI below, or paste a complete response from another AI here. Review the result before saving.'}</p></div>
@@ -727,9 +823,9 @@ export default function PromptPlayground({ apiCall }: { apiCall: ApiCall }) {
       {taskContext?.taskType !== 'publish' && <>
         <label htmlFor="staff-weekly-task-provider">AI model for this task</label>
         <select id="staff-weekly-task-provider" value={selectedProvider} onChange={event => setSelectedProvider(event.target.value as typeof selectedProvider)} disabled={busy || taskComplete}>
-          <option value="groq">Groq · openai/gpt-oss-120b</option><option value="openrouter">OpenRouter · openrouter/free</option><option value="gemini">Gemini · gemini-3.5-flash-lite</option>
+          <option value="groq">Groq · openai/gpt-oss-120b</option><option value="openrouter">OpenRouter · openrouter/free</option><option value="gemini">Gemini · gemini-3.5-flash-lite</option><option value="cloudflare_workers_ai">Cloudflare Workers AI · Qwen 3.8 27B</option>
         </select>
-        <p className="staff-prompt-playground-cost-note">{taskContext?.taskType === 'classify' ? 'Text-only classification review; source facts are not searched or changed.' : 'This task uses live search. Only findings with citations and quotes confirmed on the linked official source can change a card.'}</p>
+        <p className="staff-prompt-playground-cost-note">{taskContext?.taskType === 'classify' ? 'Text-only classification review; source facts are not searched or changed.' : 'This task uses live search. Cloudflare inference uses its free daily neuron allocation; Cloudflare Web Search uses AI Gateway billing and must be enabled for this account. Only findings with citations and quotes confirmed on the linked official source can change a card.'}</p>
         <button type="button" className="staff-weekly-task-run" onClick={() => void runWeeklyTaskPrompt()} disabled={busy || taskComplete || !taskContext?.prompt}>
           <svg aria-hidden="true" viewBox="0 0 20 20" focusable="false"><path d="M10 2.5 11.8 8.2 17.5 10l-5.7 1.8L10 17.5l-1.8-5.7L2.5 10l5.7-1.8L10 2.5Z"/><path d="m15.4 2 .8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8.8-2.2Z"/></svg>
           {busy && taskCompletion.startsWith('Running') ? 'Running task…' : taskContext?.manualRequired ? 'Retry task with AI' : 'Run this task with AI'}
@@ -739,7 +835,7 @@ export default function PromptPlayground({ apiCall }: { apiCall: ApiCall }) {
       <div className="staff-weekly-task-workspace-actions">
         {taskContext?.taskType === 'publish' && <button type="button" className="staff-weekly-task-apply" onClick={() => void completeWeeklyTask()} disabled={busy || taskComplete}>
           {taskComplete ? <svg aria-hidden="true" viewBox="0 0 20 20" focusable="false"><path d="m4.5 10.3 3.6 3.6 7.4-7.5"/></svg> : null}
-          {taskComplete ? 'Task complete' : 'Run publication gate'}
+          {taskComplete ? 'Publication complete' : 'Publish eligible drafts'}
         </button>}
         <a href="#staff-drafts" className="staff-weekly-task-drafts-link">Open Drafts <span aria-hidden="true">→</span></a>
       </div>
@@ -780,17 +876,23 @@ export default function PromptPlayground({ apiCall }: { apiCall: ApiCall }) {
         <option value="groq">Groq · openai/gpt-oss-120b</option>
         <option value="openrouter">OpenRouter · openrouter/free</option>
         <option value="gemini">Gemini · gemini-3.5-flash-lite</option>
+        <option value="cloudflare_workers_ai">Cloudflare Workers AI · Qwen 3.8 27B</option>
       </select>
-      {selectedProvider === 'gemini' && <p className="staff-prompt-playground-cost-note">Gemini uses Google Search when this stage searches. Google may charge for grounding according to the project’s billing and quota; no other provider is used as a fallback.</p>}
-      <div className="staff-workflow-prompt-label"><label htmlFor="staff-workflow-prompt">Stage prompt · editable</label><button type="button" onClick={() => void copyCurrentPrompt()}>Copy prompt</button></div>
+      {selectedProvider === 'gemini' && <p className="staff-prompt-playground-cost-note">Gemini uses Google Search when this stage searches. Google may charge for grounding according to the project’s billing and quota.</p>}
+      {selectedProvider === 'cloudflare_workers_ai' && <p className="staff-prompt-playground-cost-note">Cloudflare Workers AI inference uses the account’s free daily neuron allocation. Live search uses Cloudflare Web Search through AI Gateway, which is billed separately and must be enabled for this account.</p>}
+      <div className="staff-workflow-prompt-label"><label htmlFor="staff-workflow-prompt">Stage prompt · editable</label><div className="staff-workflow-prompt-actions">
+        <button type="button" onClick={() => void copyCurrentPrompt()}>Copy prompt</button>
+        {activeStage === 'discover' && <button type="button" onClick={() => void copyFullAgentPrompt()} disabled={agentPromptBusy}>{agentPromptBusy ? 'Preparing…' : 'Copy full agent prompt'}</button>}
+      </div></div>
       <textarea id="staff-workflow-prompt" value={prompts[activeStage]} onChange={event => setPrompts(current => ({ ...current, [activeStage]: event.target.value }))}
         rows={10} required />
       {copyStatus && <p className="staff-prompt-playground-cost-note" role="status">{copyStatus}</p>}
+      {agentPromptCopyStatus && <p className="staff-prompt-playground-cost-note" role="status">{agentPromptCopyStatus}</p>}
       {!priorReady && <p className="staff-prompt-playground-error" role="status">Run the previous stage first so its result can be checked here.</p>}
-      {stage.searches && <p className="staff-prompt-playground-cost-note">Live search is required for this stage and will use the selected provider’s built-in search option.</p>}
-      {!stage.searches && selectedProvider === 'groq' && <p className="staff-prompt-playground-cost-note">If Groq cannot complete this text-only stage, Oppserve may retry it with the fixed OpenRouter free route.</p>}
+      {stage.searches && <p className="staff-prompt-playground-cost-note">Live search is required for this stage. Cloudflare search is available only when its AI Gateway billing route is enabled; if the selected provider fails, Oppserve also tries Cloudflare when configured.</p>}
+      {!stage.searches && <p className="staff-prompt-playground-cost-note">If the selected provider cannot complete this text-only stage, Oppserve retries with Cloudflare Workers AI using its free daily inference allocation.</p>}
       <div className="staff-prompt-playground-controls">
-        <span>{stage.searches ? `${selectedProvider === 'gemini' ? 'Gemini Google Search' : selectedProvider === 'groq' ? 'Groq browser search' : 'OpenRouter native search'} required` : `${selectedProvider === 'gemini' ? 'Gemini' : selectedProvider === 'groq' ? 'Groq' : 'OpenRouter'} selected`}</span>
+        <span>{stage.searches ? `${selectedProvider === 'gemini' ? 'Gemini Google Search' : selectedProvider === 'groq' ? 'Groq browser search' : selectedProvider === 'openrouter' ? 'OpenRouter native search' : 'Cloudflare Web Search'} required` : `${selectedProvider === 'gemini' ? 'Gemini' : selectedProvider === 'groq' ? 'Groq' : selectedProvider === 'openrouter' ? 'OpenRouter' : 'Cloudflare Workers AI'} selected`}</span>
         <button type="submit" disabled={busy || !runId || !prompts[activeStage].trim() || !priorReady || !enrichmentReady}>{busy ? 'Waiting for provider…' : results[activeStage] ? 'Run stage again' : 'Run stage'}</button>
       </div>
     </form>

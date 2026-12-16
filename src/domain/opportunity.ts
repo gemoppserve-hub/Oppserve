@@ -1,7 +1,5 @@
 import { z } from 'zod'
-import { fields, opportunityTypes, participationFormats } from './taxonomy'
 
-const fieldIds = fields.map(field => field.id)
 const slugSchema = z.string().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/, 'Use a lowercase, hyphenated stable ID')
 const utcTimestampSchema = z.string().refine(value => {
   const match = value.match(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.(\d{1,3}))?Z$/)
@@ -101,13 +99,13 @@ export const opportunityRecordSchema = z.object({
   id: slugSchema,
   title: z.string().trim().min(4).max(240),
   organizer: z.string().trim().min(2).max(180),
-  type: z.enum(opportunityTypes),
-  formats: z.array(z.enum(participationFormats)).min(1).max(12),
+  type: z.string().regex(/^[a-z0-9]+(?:[_-][a-z0-9]+)*$/),
+  formats: z.array(z.string().regex(/^[a-z0-9]+(?:[_-][a-z0-9]+)*$/)).min(1).max(12),
   eventDate: dateClaimSchema,
   deadline: dateClaimSchema,
   location: z.object({ mode: z.enum(['in_person', 'online', 'hybrid', 'unknown']), label: z.string().trim().min(1).max(160) }).strict(),
-  fields: z.array(z.enum(fieldIds)).min(1),
-  topics: z.array(z.string().trim().min(2).max(70)).max(36),
+  fields: z.array(z.string().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/)).min(1).max(50),
+  topics: z.array(z.string().trim().min(2).max(100)).max(36),
   summary: z.string().trim().min(30).max(1_200),
   eligibility: eligibilityClaimSchema,
   cost: costClaimSchema,

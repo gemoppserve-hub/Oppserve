@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react'
-import { alertCategories, fields, type AlertCategory } from '../domain/taxonomy'
+import { fields as builtInFields, type AlertCategory } from '../domain/taxonomy'
 import { Glyph } from '../ui/Glyph'
 import { useModalFocus } from '../ui/useModalFocus'
 import './TelegramAlerts.css'
@@ -10,8 +10,9 @@ const generalTopics: Array<{ id: AlertCategory; label: string; detail: string }>
   { id: 'funding_support', label: 'Funding and fee support', detail: 'New or updated participation support' },
 ]
 
-export default function TelegramAlerts({ selected, onChange, onClose }: {
+export default function TelegramAlerts({ selected, onChange, onClose, fields = builtInFields }: {
   selected: AlertCategory[]
+  fields?: ReadonlyArray<{ id: string; label: string }>
   onChange: (value: AlertCategory[]) => void
   onClose: () => void
 }) {
@@ -70,7 +71,7 @@ export default function TelegramAlerts({ selected, onChange, onClose }: {
     } finally { setBusy(false) }
   }
 
-  const selectedCount = selected.filter(category => (alertCategories as readonly string[]).includes(category)).length
+  const selectedCount = selected.filter(category => fields.some(field => field.id === category) || ['new_opportunities', 'upcoming_deadlines', 'funding_support'].includes(category)).length
 
   return <div className="telegram-alert-backdrop" role="presentation" onMouseDown={event => { if (event.target === event.currentTarget) onClose() }}>
     <section ref={dialogRef} className="telegram-alert-panel" role="dialog" tabIndex={-1} aria-modal="true" aria-labelledby="telegram-alert-title">

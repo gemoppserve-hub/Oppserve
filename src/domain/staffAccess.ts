@@ -9,6 +9,7 @@ export type StaffCapability =
   | 'operations.control'
   | 'staff.manage'
   | 'opportunities.verify'
+  | 'taxonomy.manage'
 
 const roleCapabilities: Record<StaffRole, ReadonlySet<StaffCapability>> = {
   editor: new Set(['candidates.review', 'sources.manage', 'opportunities.publish']),
@@ -20,6 +21,7 @@ const roleCapabilities: Record<StaffRole, ReadonlySet<StaffCapability>> = {
     'operations.control',
     'staff.manage',
     'opportunities.verify',
+    'taxonomy.manage',
   ]),
 }
 

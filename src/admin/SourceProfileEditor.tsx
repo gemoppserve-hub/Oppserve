@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react'
+import { useEffect, useState, type FormEvent } from 'react'
 import { fields, type FieldId } from '../domain/taxonomy.js'
 import { sourceCategories, sourceCategoryLabels, type SourceCategory } from '../domain/source.js'
 
@@ -11,12 +11,23 @@ type SourceProfileEditorProps = {
 }
 
 export default function SourceProfileEditor({ sourceId, sourceCategory: initialCategory, sourceSpecialties: initialSpecialties, profileVersion: initialVersion, onSaved }: SourceProfileEditorProps) {
+  const [activeFields, setActiveFields] = useState<Array<{ id: string; label: string }>>(fields.map(field => ({ id: field.id, label: field.label })))
   const [sourceCategory, setSourceCategory] = useState(initialCategory)
   const [sourceSpecialties, setSourceSpecialties] = useState(initialSpecialties)
   const [profileVersion, setProfileVersion] = useState(initialVersion)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
+
+  useEffect(() => {
+    const controller = new AbortController()
+    fetch('/api/taxonomy', { signal: controller.signal, cache: 'no-store' }).then(async response => {
+      if (!response.ok) return
+      const payload = await response.json() as { fields?: Array<{ id: string; label: string }> }
+      if (Array.isArray(payload.fields)) setActiveFields(payload.fields)
+    }).catch(() => undefined)
+    return () => controller.abort()
+  }, [])
 
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -45,7 +56,7 @@ export default function SourceProfileEditor({ sourceId, sourceCategory: initialC
     {error && <div className="source-profile-message error" role="alert">{error}</div>}
     {notice && <div className="source-profile-message" role="status">{notice}</div>}
     <label>Source type<select value={sourceCategory} onChange={event => setSourceCategory(event.target.value as SourceCategory)}>{sourceCategories.map(category => <option key={category} value={category}>{sourceCategoryLabels[category]}</option>)}</select></label>
-    <fieldset className="source-profile-fields"><legend>Relevant fields</legend><div>{fields.map(field => <label key={field.id}><input type="checkbox" checked={sourceSpecialties.includes(field.id)} onChange={() => setSourceSpecialties(current => current.includes(field.id) ? current.filter(id => id !== field.id) : [...current, field.id])} />{field.label}</label>)}</div></fieldset>
+    <fieldset className="source-profile-fields"><legend>Relevant fields</legend><div>{activeFields.map(field => <label key={field.id}><input type="checkbox" checked={sourceSpecialties.includes(field.id)} onChange={() => setSourceSpecialties(current => current.includes(field.id) ? current.filter(id => id !== field.id) : [...current, field.id])} />{field.label}</label>)}</div></fieldset>
     <button type="submit" disabled={busy}>{busy ? 'Saving…' : 'Save source classification'}</button>
   </form>
 }

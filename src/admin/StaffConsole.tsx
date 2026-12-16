@@ -5,6 +5,7 @@ import SourceProfileEditor from './SourceProfileEditor.js'
 import SourcePolicyEditor from './SourcePolicyEditor.js'
 import EditorialDraftEditor from './EditorialDraftEditor.js'
 import PromptPlayground from './PromptPlayground.js'
+import TaxonomySuggestionsPanel from './TaxonomySuggestionsPanel.js'
 import { fields, type FieldId } from '../domain/taxonomy.js'
 import { sourceCategories, sourceCategoryLabels, type SourceCategory } from '../domain/source.js'
 import { Glyph } from '../ui/Glyph.js'
@@ -77,6 +78,7 @@ const staffSectionHeadings: Record<string, StaffSectionHeading> = {
   'staff-weekly-tasks': { title: 'Weekly AI tasks', description: 'Review scheduled research, progress, and retries.' },
   'staff-playground': { title: 'AI playground', description: 'Run prompt-led research, review prepared leads, and use pasted AI results when needed.' },
   'staff-access': { title: 'Staff access', description: 'Manage administrator and editor permissions.' },
+  'staff-taxonomy': { title: 'Taxonomy suggestions', description: 'Review new classification terms before they become part of Oppserve.' },
 }
 type AiExtractionResult = {
   state: 'ready_for_review' | 'deferred' | 'failed'
@@ -567,12 +569,12 @@ export default function StaffConsole() {
   const [, setAuthRevision] = useState(0)
   const [activeSection, setActiveSection] = useState(() => {
     const requested = window.location.hash.slice(1)
-    return ['staff-drafts', 'staff-sources', 'staff-published', 'staff-archived', 'staff-operations', 'staff-playground', 'staff-weekly-tasks', 'staff-access'].includes(requested)
+    return ['staff-drafts', 'staff-sources', 'staff-published', 'staff-archived', 'staff-operations', 'staff-playground', 'staff-weekly-tasks', 'staff-access', 'staff-taxonomy'].includes(requested)
       ? requested
       : 'staff-drafts'
   })
   const [openOrganizer, setOpenOrganizer] = useState<'edit' | 'admin' | null>(() =>
-    ['staff-operations', 'staff-playground', 'staff-access'].includes(activeSection) ? 'admin' : 'edit')
+    ['staff-operations', 'staff-playground', 'staff-access', 'staff-taxonomy'].includes(activeSection) ? 'admin' : 'edit')
   const navTabsRef = useRef<HTMLDivElement>(null)
   const [navScrollState, setNavScrollState] = useState({ canScrollLeft: false, canScrollRight: false })
   const focusSectionHeading = useRef(false)
@@ -1246,7 +1248,7 @@ export default function StaffConsole() {
   useEffect(() => {
     const allowedSections = new Set([
       'staff-drafts', 'staff-sources', 'staff-published', 'staff-archived',
-      ...(role === 'administrator' ? ['staff-operations', 'staff-weekly-tasks', 'staff-playground', 'staff-access'] : []),
+      ...(role === 'administrator' ? ['staff-operations', 'staff-weekly-tasks', 'staff-playground', 'staff-access', 'staff-taxonomy'] : []),
     ])
     const syncFromLocation = () => {
       const requested = window.location.hash.slice(1)
@@ -1257,7 +1259,7 @@ export default function StaffConsole() {
         window.scrollTo({ top: 0, behavior: 'auto' })
       }
       setActiveSection(destination)
-      setOpenOrganizer(['staff-operations', 'staff-playground', 'staff-access'].includes(destination) ? 'admin' : 'edit')
+      setOpenOrganizer(['staff-operations', 'staff-playground', 'staff-access', 'staff-taxonomy'].includes(destination) ? 'admin' : 'edit')
     }
     syncFromLocation()
     window.addEventListener('popstate', syncFromLocation)
@@ -1331,6 +1333,7 @@ export default function StaffConsole() {
     { id: 'staff-operations', label: 'System health' },
     { id: 'staff-weekly-tasks', label: 'Weekly tasks' },
     { id: 'staff-playground', label: 'AI playground' },
+    { id: 'staff-taxonomy', label: 'Taxonomy' },
     { id: 'staff-access', label: 'Staff access' },
   ]
   const navigateToSection = (destination: string) => {
@@ -1338,7 +1341,7 @@ export default function StaffConsole() {
     window.history.pushState(null, '', `${window.location.pathname}${window.location.search}#${destination}`)
     focusSectionHeading.current = true
     setActiveSection(destination)
-    setOpenOrganizer(['staff-operations', 'staff-weekly-tasks', 'staff-playground', 'staff-access'].includes(destination) ? 'admin' : 'edit')
+    setOpenOrganizer(['staff-operations', 'staff-weekly-tasks', 'staff-playground', 'staff-access', 'staff-taxonomy'].includes(destination) ? 'admin' : 'edit')
     const behavior: ScrollBehavior = window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth'
     window.scrollTo({ top: 0, behavior })
   }
@@ -1660,6 +1663,12 @@ export default function StaffConsole() {
         {session.role === 'administrator' && activeSection === 'staff-playground' && <section id="staff-playground" className="staff-section staff-admin-section" aria-labelledby="playground-title">
           <div className="staff-section-head"><div><div className="staff-eyebrow">ADMINISTRATION</div><h2 id="playground-title" tabIndex={-1}>AI playground</h2></div></div>
           <PromptPlayground apiCall={api} />
+        </section>}
+
+        {session.role === 'administrator' && activeSection === 'staff-taxonomy' && <section id="staff-taxonomy" className="staff-section staff-admin-section" aria-labelledby="taxonomy-title">
+          <div className="staff-section-head"><div><div className="staff-eyebrow">ADMINISTRATION</div><h2 id="taxonomy-title" tabIndex={-1}>Taxonomy</h2></div></div>
+          <p className="staff-section-intro">AI may surface useful research terms that are not yet registered. Review each suggestion here; approved values become available across future research prompts, classification, filters, and staff editing.</p>
+          <TaxonomySuggestionsPanel apiCall={api} onChanged={() => void load()} />
         </section>}
 
         {session.role === 'administrator' && activeSection === 'staff-weekly-tasks' && <WeeklyTaskMonitor apiCall={api} onOpenPlayground={(task) => {

@@ -1,5 +1,4 @@
 import { z } from 'zod'
-import { crossDisciplinaryInterests, fields, type FieldId } from '../../src/domain/taxonomy.js'
 
 /** Provider-neutral suggestions only: a model cannot make editorial decisions. */
 const claimValueSchema = z.object({
@@ -25,20 +24,17 @@ const claimSchema = z.object({
   }
 })
 
-const fieldIds = fields.map(field => field.id) as [FieldId, ...FieldId[]]
 const fieldTagSchema = z.object({
-  text: z.enum(fieldIds),
+  text: z.string().trim().min(2).max(100),
   quote: z.string().trim().min(1).max(500),
 }).strict()
-const interestLabels = [...new Set([...fields.flatMap(field => field.interests), ...crossDisciplinaryInterests])]
-const interestIds = interestLabels as [string, ...string[]]
 const interestTagSchema = z.object({
-  text: z.enum(interestIds),
+  text: z.string().trim().min(2).max(100),
   quote: z.string().trim().min(1).max(500),
 }).strict()
 const researchFieldsClaimSchema = z.object({
   state: z.enum(['supported', 'unknown']),
-  values: z.array(fieldTagSchema).max(fields.length),
+  values: z.array(fieldTagSchema).max(50),
 }).strict().superRefine((claim, context) => {
   if (claim.state === 'supported' && claim.values.length === 0) {
     context.addIssue({ code: 'custom', path: ['values'], message: 'A supported field classification needs at least one field' })
@@ -52,7 +48,7 @@ const researchFieldsClaimSchema = z.object({
 })
 const interestTagsClaimSchema = z.object({
   state: z.enum(['supported', 'unknown']),
-  values: z.array(interestTagSchema).max(interestLabels.length),
+  values: z.array(interestTagSchema).max(100),
 }).strict().superRefine((claim, context) => {
   if (claim.state === 'supported' && claim.values.length === 0) {
     context.addIssue({ code: 'custom', path: ['values'], message: 'A supported interest classification needs at least one interest' })

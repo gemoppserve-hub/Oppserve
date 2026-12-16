@@ -6,6 +6,7 @@ export type Opportunity = {
   title: string
   host: string
   kind: 'Conference' | 'Journal' | 'Grant' | 'Workshop'
+  typeLabel: string
   format: string
   date: string
   deadline: string
@@ -48,7 +49,7 @@ const formatLabels: Record<OpportunityRecord['formats'][number], string> = {
   short_talk: 'Short presentation', training: 'Training', other: 'Other format',
 }
 
-export function toOpportunityView(record: OpportunityRecord, bundle: CatalogueBundle): Opportunity {
+export function toOpportunityView(record: OpportunityRecord, bundle: CatalogueBundle, typeLabels: Record<string, string> = {}): Opportunity {
   const sources = record.sourceIds.map(id => bundle.sources.find(source => source.id === id)).filter((value): value is CatalogueBundle['sources'][number] => Boolean(value))
   const linkedSources = sources.map(source => source.name)
   const funding = record.funding.state === 'confirmed' ? 'Confirmed' : record.funding.state === 'not_found' ? 'Not found' : 'Unclear'
@@ -80,6 +81,7 @@ export function toOpportunityView(record: OpportunityRecord, bundle: CatalogueBu
     title: record.title,
     host: record.organizer,
     kind: displayKind(record.type),
+    typeLabel: typeLabels[record.type] ?? record.type.replace(/[-_]+/g, ' ').replace(/\b\p{L}/gu, letter => letter.toLocaleUpperCase('en-US')),
     format: record.formats.map(format => formatLabels[format]).join(' · '),
     date: availableDate(record.eventDate),
     deadline: availableDate(record.deadline),

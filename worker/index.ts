@@ -23,6 +23,7 @@ import { handleInterestRequest } from './interest-route.js'
 import { handleOpportunityVerificationRequest } from './identity/opportunity-verification.js'
 import { handleAdminResearchWorkflowRequest } from './identity/research-workflow-route.js'
 import { processManualDiscoveryRun } from './ingestion/manual-discovery-run.js'
+import { handleAdminTaxonomyRequest, handlePublicTaxonomyRequest } from './identity/taxonomy-route.js'
 
 type AppEnv = CatalogueApiEnv & SourceSchedulerEnv & TelegramOptInEnv & TelegramDeliveryEnv & {
   AI?: Ai
@@ -55,6 +56,7 @@ export default {
     if (url.pathname.startsWith('/api/source-logos/')) return withWorkerSecurityHeaders(await handlePublicSourceLogoRequest(request, env.CATALOGUE_DB))
     if (url.pathname === '/api/discovery') return withWorkerSecurityHeaders(await handleDiscoveryRequest(request, env))
     if (url.pathname === '/api/interests') return withWorkerSecurityHeaders(await handleInterestRequest(request, env))
+    if (url.pathname === '/api/taxonomy') return withWorkerSecurityHeaders(await handlePublicTaxonomyRequest(request, env.CATALOGUE_DB))
     if (url.pathname.startsWith('/api/admin/opportunities/')) return withWorkerSecurityHeaders(await handleOpportunityVerificationRequest(request, env, ctx.access))
     if (url.pathname === '/api/alerts/telegram/link') return withWorkerSecurityHeaders(await handleTelegramOptInRequest(request, env))
     if (url.pathname === '/api/telegram/webhook') return withWorkerSecurityHeaders(await handleTelegramWebhookRequest(request, env))
@@ -69,6 +71,9 @@ export default {
     }
     if (url.pathname === '/api/admin/research-workflow' || url.pathname.startsWith('/api/admin/research-workflow/')) {
       return withWorkerSecurityHeaders(await handleAdminResearchWorkflowRequest(request, env, ctx.access))
+    }
+    if (url.pathname === '/api/admin/taxonomy' || url.pathname.startsWith('/api/admin/taxonomy/')) {
+      return withWorkerSecurityHeaders(await handleAdminTaxonomyRequest(request, env, ctx.access))
     }
     if (url.pathname === '/api/admin/operations' || url.pathname.startsWith('/api/admin/operations/')) {
       return withWorkerSecurityHeaders(await handleAdminOperationsRequest(request, env, ctx.access))

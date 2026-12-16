@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { alertCategories } from '../../src/domain/taxonomy.js'
+import { loadActiveTaxonomy } from '../identity/taxonomy-registry.js'
 import {
   importTelegramRoutingKeys,
   protectTelegramChatId,
@@ -12,16 +12,11 @@ const maxWebhookBodyBytes = 16_384
 const pairingLifetimeMs = 15 * 60 * 1_000
 const sharedHeaders = { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' }
 
-const allowedAlertCategories = new Set<string>(alertCategories)
-
 const linkRequestSchema = z.object({
   categories: z.array(z.string().min(1).max(40)).min(1).max(12),
 }).strict().superRefine((value, context) => {
   if (new Set(value.categories).size !== value.categories.length) {
     context.addIssue({ code: 'custom', path: ['categories'], message: 'Alert categories must be unique' })
-  }
-  if (value.categories.some(category => !allowedAlertCategories.has(category))) {
-    context.addIssue({ code: 'custom', path: ['categories'], message: 'Unknown alert category' })
   }
 })
 
@@ -183,6 +178,9 @@ export async function handleTelegramOptInRequest(request: Request, env: Telegram
   const body = await readBoundedJson(request, maxLinkBodyBytes)
   const parsed = linkRequestSchema.safeParse(body)
   if (!parsed.success) return response({ error: 'invalid_request' }, 400)
+  const activeTaxonomy = await loadActiveTaxonomy(env.CATALOGUE_DB)
+  const allowedAlertCategories = new Set([...activeTaxonomy.fields.map(field => field.id), 'new_opportunities', 'upcoming_deadlines', 'funding_support'])
+  if (parsed.data.categories.some(category => !allowedAlertCategories.has(category))) return response({ error: 'invalid_request' }, 400)
 
   const now = new Date()
   const createdAt = now.toISOString()
@@ -317,6 +315,8 @@ export async function handleTelegramWebhookRequest(request: Request, env: Telegr
     }
 
     const categories = z.array(z.string().min(1).max(40)).min(1).max(12).parse(JSON.parse(challenge.alert_categories_json))
+    const activeTaxonomy = await loadActiveTaxonomy(env.CATALOGUE_DB)
+    const allowedAlertCategories = new Set([...activeTaxonomy.fields.map(field => field.id), 'new_opportunities', 'upcoming_deadlines', 'funding_support'])
     if (categories.some(category => !allowedAlertCategories.has(category))) throw new Error('invalid_alert_categories')
     const protectedChat = await protectTelegramChatId(chatId, challenge.subscription_id, keys)
     const results = await env.CATALOGUE_DB.batch([

@@ -2,6 +2,8 @@ import { GeminiTriageAdapter, GeminiTriageError, OpenRouterFreeTriageAdapter, Op
 import type { UrlInferenceResult } from './batch-url-inference.js'
 import { prepareHighConfidenceCandidateDraft, type AutoPublishEnv } from './auto-publish-opportunity.js'
 import { recordAiProviderUsage } from './provider-usage.js'
+import { loadActiveTaxonomy } from '../identity/taxonomy-registry.js'
+import { captureTaxonomySuggestions } from '../identity/taxonomy-route.js'
 
 export interface GeminiTriageServiceEnv extends AutoPublishEnv {
   AI_EXTRACTION_ENABLED?: string
@@ -61,7 +63,8 @@ export async function triageGeminiResults(
   })
   if (items.length !== results.length) return { state: 'failed', candidates: results.length, reason: 'candidate_unavailable' }
 
-  const adapter = new GeminiTriageAdapter(env.GEMINI_API_KEY, env.GEMINI_TRIAGE_MODEL ?? env.GEMINI_URL_CONTEXT_MODEL!)
+  const taxonomy = await loadActiveTaxonomy(env.CATALOGUE_DB)
+  const adapter = new GeminiTriageAdapter(env.GEMINI_API_KEY, env.GEMINI_TRIAGE_MODEL ?? env.GEMINI_URL_CONTEXT_MODEL!, taxonomy)
   try {
     let response: Awaited<ReturnType<GeminiTriageAdapter['triage']>>
     try { response = await adapter.triage(items) }
@@ -74,7 +77,7 @@ export async function triageGeminiResults(
           ? `triage_provider_http_${error.status}` : 'triage_provider_error' }
       }
 
-      const fallback = new OpenRouterFreeTriageAdapter(env.OPENROUTER_API_KEY)
+      const fallback = new OpenRouterFreeTriageAdapter(env.OPENROUTER_API_KEY, taxonomy)
       let fallbackResponse: Awaited<ReturnType<OpenRouterFreeTriageAdapter['triage']>>
       try { fallbackResponse = await fallback.triage(items) }
       catch (fallbackError) {
@@ -95,6 +98,34 @@ export async function triageGeminiResults(
       outcome: 'succeeded', observedAt: now, ...response.reportedUsage })
 
     const decisions = new Map(response.results.map(item => [item.candidateId, item]))
+    const taxonomyItems = results.flatMap(result => {
+      const decision = decisions.get(result.candidateId)
+      if (!decision || decision.disposition === 'suppress' || !result.retrievedUrl) return []
+      const suggestion = result.suggestion
+      const title = suggestion.title.values[0]?.text ?? result.candidateId
+      const organizer = suggestion.organizer.values[0]?.text
+      const summary = suggestion.summary.values[0]
+      const selectedFields = suggestion.fields.values.flatMap(value => {
+        const found = taxonomy.fields.find(field => field.id === value.text || field.label.toLocaleLowerCase() === value.text.toLocaleLowerCase())
+        return found ? [found.id] : []
+      })
+      const taxonomySuggestions: Array<{ kind: 'field' | 'interest' | 'opportunity_type' | 'participation_format'; label: string; parentFieldId?: string; quote?: string }> = []
+      for (const value of suggestion.fields.values) {
+        if (!taxonomy.fields.some(field => field.id === value.text || field.label.toLocaleLowerCase() === value.text.toLocaleLowerCase())) taxonomySuggestions.push({ kind: 'field', label: value.text, quote: value.quote })
+      }
+      for (const value of suggestion.interestTags.values) {
+        if (!taxonomy.fields.some(field => field.interests.some(interest => interest.toLocaleLowerCase() === value.text.toLocaleLowerCase()))) taxonomySuggestions.push({ kind: 'interest', label: value.text, parentFieldId: selectedFields[0], quote: value.quote })
+      }
+      for (const value of suggestion.opportunityType.values) {
+        if (!taxonomy.opportunityTypes.some(type => type.toLocaleLowerCase() === value.text.toLocaleLowerCase() || type.replaceAll('_', ' ').toLocaleLowerCase() === value.text.toLocaleLowerCase())) taxonomySuggestions.push({ kind: 'opportunity_type', label: value.text, quote: value.quote })
+      }
+      for (const value of suggestion.participationFormat.values) {
+        if (!taxonomy.participationFormats.some(format => format.toLocaleLowerCase() === value.text.toLocaleLowerCase() || format.replaceAll('_', ' ').toLocaleLowerCase() === value.text.toLocaleLowerCase())) taxonomySuggestions.push({ kind: 'participation_format', label: value.text, quote: value.quote })
+      }
+      return taxonomySuggestions.length ? [{ title, organizer, sourceUrl: result.retrievedUrl, excerpt: summary?.quote,
+        taxonomySuggestions, classificationReason: decision.reasonCode }] : []
+    })
+    if (taxonomyItems.length) await captureTaxonomySuggestions(env.CATALOGUE_DB, { sourceWorkflow: 'monitored_source_triage', items: taxonomyItems })
     const writes: Array<{ candidateId: string; outcome: 'draft_created' | 'auto_published' | 'staff_review' | 'suppressed'; opportunityId: string | null; decision: GeminiTriageResult & { appliedOutcome: string; appliedReason: string } }> = []
     for (const item of items) {
       const decision = decisions.get(item.candidateId)

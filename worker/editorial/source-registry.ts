@@ -1,15 +1,15 @@
 import { z } from 'zod'
 import { configuredStaffIdentityVerifier, type AccessIdentityContext } from '../identity/cloudflare-access.js'
 import { authorizeStaffRequest } from '../identity/staff-access.js'
-import { fields, type FieldId } from '../../src/domain/taxonomy.js'
+import { type FieldId } from '../../src/domain/taxonomy.js'
+import { loadActiveTaxonomy } from '../identity/taxonomy-registry.js'
 import { sourceCategories } from '../../src/domain/source.js'
 
 const responseHeaders = { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' }
 // eslint-disable-next-line no-control-regex -- reject control characters in user-submitted source names.
 const sourceName = z.string().trim().min(2).max(180).refine(value => !/[\u0000-\u001f\u007f]/.test(value))
 const hostname = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/
-const sourceSpecialtyIds = fields.map(field => field.id) as [FieldId, ...FieldId[]]
-const sourceSpecialtiesSchema = z.array(z.enum(sourceSpecialtyIds)).max(fields.length)
+const sourceSpecialtiesSchema = z.array(z.string().trim().min(2).max(100)).max(50)
   .refine(ids => new Set(ids).size === ids.length, 'Source fields must be unique')
 const createSchema = z.object({
   name: sourceName,
@@ -206,6 +206,8 @@ export async function handleSourceRegistryRequest(
     if (!originMatches(request)) return json({ error: 'invalid_request' }, 400)
     const parsed = createSchema.safeParse(await readJson(request))
     if (!parsed.success) return json({ error: 'invalid_request' }, 400)
+    const activeFieldIds = new Set((await loadActiveTaxonomy(env.CATALOGUE_DB)).fields.map(field => field.id))
+    if (parsed.data.sourceSpecialties.some(field => !activeFieldIds.has(field))) return json({ error: 'invalid_source_fields' }, 422)
     const homepageUrl = validHomepage(parsed.data.homepageUrl)
     if (!homepageUrl) return json({ error: 'invalid_homepage_url' }, 400)
     const sourceId = `suggested-${crypto.randomUUID().replaceAll('-', '')}`
@@ -247,6 +249,8 @@ export async function handleSourceRegistryRequest(
     if (!originMatches(request)) return json({ error: 'invalid_request' }, 400)
     const parsed = sourceProfileSchema.safeParse(await readJson(request))
     if (!parsed.success) return json({ error: 'invalid_request' }, 400)
+    const activeFieldIds = new Set((await loadActiveTaxonomy(env.CATALOGUE_DB)).fields.map(field => field.id))
+    if (parsed.data.sourceSpecialties.some(field => !activeFieldIds.has(field))) return json({ error: 'invalid_source_fields' }, 422)
     const sourceId = profileMatch[1]
     const eventId = crypto.randomUUID()
     const now = new Date().toISOString()

@@ -1,5 +1,6 @@
-import { displayOpportunityKinds, fields, opportunityTypes } from '../src/domain/taxonomy.js'
+import { displayOpportunityKinds } from '../src/domain/taxonomy.js'
 import { validateCatalogueBundle, type CatalogueBundle } from '../src/domain/opportunity.js'
+import { loadActiveTaxonomy } from './identity/taxonomy-registry.js'
 
 export interface CatalogueApiEnv {
   CATALOGUE_DB?: D1Database
@@ -76,7 +77,6 @@ type TopicRow = { opportunity_id: string; topic: string }
 type DiscoverySection = 'deadlines' | 'support' | 'recentlyChecked' | 'newlyAdded'
 type DiscoverySelectionRow = OpportunityRow & { section: DiscoverySection }
 
-const allowedTypes = new Set<string>(opportunityTypes)
 const allowedKinds = new Set<string>(displayOpportunityKinds)
 const opportunityTypesByKind: Record<string, string[]> = {
   Conference: ['conference', 'poster_session'],
@@ -84,7 +84,6 @@ const opportunityTypesByKind: Record<string, string[]> = {
   Grant: ['fellowship', 'grant'],
   Workshop: ['workshop', 'training', 'other'],
 }
-const allowedFields = new Set<string>(fields.map(field => field.id))
 const fundingStates = new Set(['confirmed', 'not_found', 'unclear', 'conflicting', 'not_applicable'])
 const locationModes = new Set(['in_person', 'online', 'hybrid', 'unknown'])
 const openStates = new Set(['open', 'closed', 'unknown'])
@@ -290,6 +289,9 @@ async function hydrateCatalogueBundle(db: D1Database, page: OpportunityRow[]): P
 export async function handleCatalogueRequest(request: Request, env: CatalogueApiEnv): Promise<Response> {
   if (request.method !== 'GET') return json({ error: 'method_not_allowed' }, 405)
   if (!env.CATALOGUE_DB) return json({ error: 'catalogue_unavailable' }, 503)
+  const taxonomy = await loadActiveTaxonomy(env.CATALOGUE_DB)
+  const allowedTypes = new Set<string>(taxonomy.opportunityTypes)
+  const allowedFields = new Set<string>(taxonomy.fields.map(field => field.id))
 
   const params = new URL(request.url).searchParams
   const limit = parseInteger(params.get('limit'), 20, 50)
@@ -363,10 +365,10 @@ export async function handleCatalogueRequest(request: Request, env: CatalogueApi
   if (opportunityId) { conditions.push('o.opportunity_id = ?'); bindings.push(opportunityId) }
   if (kind && kind !== 'all') {
     const matchingTypes = opportunityTypesByKind[kind]
-    conditions.push(`o.opportunity_type IN (${placeholders(matchingTypes.length)})`)
+    conditions.push(`COALESCE(o.opportunity_type_custom, o.opportunity_type) IN (${placeholders(matchingTypes.length)})`)
     bindings.push(...matchingTypes)
   }
-  if (type && type !== 'all') { conditions.push('o.opportunity_type = ?'); bindings.push(type) }
+  if (type && type !== 'all') { conditions.push('COALESCE(o.opportunity_type_custom, o.opportunity_type) = ?'); bindings.push(type) }
   if (field && field !== 'all') {
     conditions.push('EXISTS (SELECT 1 FROM opportunity_specialties os WHERE os.opportunity_id = o.opportunity_id AND os.specialty_id = ?)')
     bindings.push(field)
@@ -431,7 +433,7 @@ export async function handleCatalogueRequest(request: Request, env: CatalogueApi
         ) THEN 0 ELSE 1 END,
         COALESCE((SELECT MAX(ts.trust_rating) FROM source_opportunities tso JOIN sources ts ON ts.source_id = tso.source_id WHERE tso.opportunity_id = o.opportunity_id), 0) DESC,
         COALESCE((SELECT dc.starts_on FROM opportunity_claims dc WHERE dc.opportunity_id = o.opportunity_id AND dc.claim_kind = 'deadline'), '9999-12-31'), o.opportunity_id`
-  const sql = `SELECT o.opportunity_id, o.title, o.organizer, o.opportunity_type, o.summary, o.location_mode, o.location_label, o.open_state, o.editorial_state, o.record_mode, o.featured, o.created_at, o.updated_at, o.checked_at,
+  const sql = `SELECT o.opportunity_id, o.title, o.organizer, COALESCE(o.opportunity_type_custom, o.opportunity_type) AS opportunity_type, o.summary, o.location_mode, o.location_label, o.open_state, o.editorial_state, o.record_mode, o.featured, o.created_at, o.updated_at, o.checked_at,
       o.admin_verified, (SELECT COUNT(*) FROM opportunity_interest_marks im WHERE im.opportunity_id = o.opportunity_id) AS interest_count
     FROM opportunities o WHERE ${conditions.join(' AND ')} ORDER BY ${ordering} LIMIT ? OFFSET ?`
 
@@ -513,7 +515,7 @@ export async function handleDiscoveryRequest(request: Request, env: CatalogueApi
             o.created_at DESC, o.opportunity_id LIMIT 3
         ) candidate
       )
-      SELECT o.opportunity_id, o.title, o.organizer, o.opportunity_type, o.summary, o.location_mode, o.location_label,
+      SELECT o.opportunity_id, o.title, o.organizer, COALESCE(o.opportunity_type_custom, o.opportunity_type) AS opportunity_type, o.summary, o.location_mode, o.location_label,
         o.open_state, o.editorial_state, o.record_mode, o.featured, o.created_at, o.updated_at, o.checked_at, sc.section,
         o.admin_verified, (SELECT COUNT(*) FROM opportunity_interest_marks im WHERE im.opportunity_id = o.opportunity_id) AS interest_count
       FROM section_candidates sc INNER JOIN opportunities o ON o.opportunity_id = sc.opportunity_id

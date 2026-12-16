@@ -4,6 +4,7 @@ import { isAiExtractionProviderConfigured } from '../ingestion/ai-provider-confi
 import { checkProviderConnectivity } from '../ingestion/provider-connectivity.js'
 import { z } from 'zod'
 import type { Ai } from '@cloudflare/workers-types'
+import { requestCloudflarePrompt } from './cloudflare-prompt-provider.js'
 
 export interface OperationsRouteEnv {
   CATALOGUE_DB?: D1Database
@@ -22,6 +23,9 @@ export interface OperationsRouteEnv {
   TELEGRAM_LINK_ACTIVE_CHALLENGE_CAP?: string
   AI_EXTRACTION_ENABLED?: string
   AI?: Ai
+  CLOUDFLARE_WEB_SEARCH_ENABLED?: string
+  CLOUDFLARE_WEB_SEARCH_GATEWAY_ID?: string
+  CLOUDFLARE_WEB_SEARCH_PROVIDER?: string
   GEMINI_URL_CONTEXT_ENABLED?: string
   GEMINI_URL_CONTEXT_MODEL?: string
   GEMINI_API_KEY?: string
@@ -247,9 +251,21 @@ export async function handleAdminOperationsRequest(
     if (typeof payload === 'object' && payload !== null && typeof (payload as Record<string, unknown>).prompt === 'string' && ((payload as Record<string, unknown>).prompt as string).length > 1_000_000) {
       return json({ error: 'provider_prompt_too_large', diagnostics: { maximumCharacters: 1_000_000 } }, 413)
     }
-    const parsed = z.object({ provider: z.enum(['openrouter', 'groq', 'gemini']).default('groq'), prompt: z.string().trim().min(1).max(1_000_000), webSearch: z.boolean() }).strict().safeParse(payload)
+    const parsed = z.object({ provider: z.enum(['openrouter', 'groq', 'gemini', 'cloudflare_workers_ai']).default('groq'), prompt: z.string().trim().min(1).max(1_000_000), webSearch: z.boolean() }).strict().safeParse(payload)
     if (!parsed.success) return json({ error: 'invalid_request' }, 400)
     const provider = parsed.data.provider
+    if (provider === 'cloudflare_workers_ai') {
+      try {
+        const result = await requestCloudflarePrompt(env, parsed.data.prompt, parsed.data.webSearch)
+        return json({ provider, ...result, webSearchRequested: parsed.data.webSearch })
+      } catch (failure) {
+        const error = failure instanceof Error ? failure.message : 'cloudflare_workers_ai_request_failed'
+        const status = error === 'cloudflare_workers_ai_not_configured' || error === 'cloudflare_web_search_not_enabled' ? 503
+          : error === 'cloudflare_prompt_too_large' ? 413
+            : error === 'provider_rate_limited' ? 429 : 502
+        return json({ error, diagnostics: { provider, phase: error.startsWith('cloudflare_web_search') ? 'web_search' : 'inference' } }, status)
+      }
+    }
     const apiKey = provider === 'groq' ? env.GROQ_API_KEY : provider === 'gemini' ? env.GEMINI_API_KEY : env.OPENROUTER_API_KEY
     const model = provider === 'groq' ? 'openai/gpt-oss-120b' : provider === 'gemini' ? env.GEMINI_URL_CONTEXT_MODEL?.trim() || 'gemini-3.5-flash-lite' : 'openrouter/free'
     if (!apiKey?.trim()) return json({ error: `${provider}_not_configured` }, 503)

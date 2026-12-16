@@ -246,21 +246,48 @@ async function main() {
       ],
     } })
     assert.equal(created.ok, true, 'synthetic existing opportunity draft is created')
-    const duplicateCreated = await createManualEditorialDraft({ CATALOGUE_DB: db }, { editorId: 'system:prompt-workflow', payload: {
-      sourceId, title: 'Local scheduled update test opportunity', organizer: 'Scheduled Test Source', type: 'grant',
-      summary: 'An additional synthetic note explaining that this same research opportunity offers a defined project period and archive access.',
-      locationMode: 'unknown', locationLabel: 'Needs editor review', openState: 'unknown', fields: ['conservation'],
-      topics: ['Conservation science'], formats: ['grant_application'], pageUrl: sourceUrl,
-      excerpt: 'Archive access is available for this project.',
-      evidence: [{ id: `ev-${crypto.randomUUID().replaceAll('-', '')}`, sourceId, fieldPath: 'other', authorityRole: 'primary',
-        pageUrl: sourceUrl, excerpt: 'Archive access is available for this project.', confidence: 0.7 }],
-    } })
-    assert.equal(duplicateCreated.ok, true, 'synthetic duplicate draft is created')
+    // Seed a legacy duplicate directly: current creation paths correctly reject
+    // duplicates, while this update task must still consolidate older records.
+    const duplicateOpportunityId = `opp-${crypto.randomUUID().replaceAll('-', '')}`
+    const duplicateEvidenceId = `ev-${crypto.randomUUID().replaceAll('-', '')}`
+    await db.batch([
+      db.prepare(`INSERT INTO opportunities(opportunity_id, title, organizer, opportunity_type, summary, location_mode, location_label,
+        open_state, editorial_state, record_mode, featured, created_at, updated_at, checked_at, published_at)
+        VALUES (?, 'Local scheduled update test opportunity', 'Scheduled Test Source', 'grant',
+          'An additional synthetic note explaining that this same research opportunity offers a defined project period and archive access.',
+          'unknown', 'Needs editor review', 'unknown', 'draft', 'illustrative', 0, ?, ?, NULL, NULL)`)
+        .bind(duplicateOpportunityId, now, now),
+      db.prepare('INSERT INTO source_opportunities(source_id, opportunity_id) VALUES (?, ?)').bind(sourceId, duplicateOpportunityId),
+      db.prepare(`INSERT INTO opportunity_claims(claim_id, opportunity_id, claim_kind, state, display_label, starts_on, summary)
+        VALUES (?, ?, 'deadline', 'estimated', 'AI proposed 2027-01-15; verify source', '2027-01-15', 'Synthetic duplicate deadline.')`)
+        .bind(`claim-${duplicateOpportunityId}-deadline`, duplicateOpportunityId),
+      db.prepare(`INSERT INTO opportunity_claims(claim_id, opportunity_id, claim_kind, state, display_label, summary)
+        VALUES (?, ?, 'event_date', 'unclear', 'Needs editor review', 'Not reviewed yet.')`)
+        .bind(`claim-${duplicateOpportunityId}-event_date`, duplicateOpportunityId),
+      db.prepare(`INSERT INTO opportunity_claims(claim_id, opportunity_id, claim_kind, state, display_label, summary)
+        VALUES (?, ?, 'eligibility', 'not_stated', 'Needs editor review', 'Not reviewed yet.')`)
+        .bind(`claim-${duplicateOpportunityId}-eligibility`, duplicateOpportunityId),
+      db.prepare(`INSERT INTO opportunity_claims(claim_id, opportunity_id, claim_kind, state, display_label, summary)
+        VALUES (?, ?, 'fee', 'unclear', 'Needs editor review', 'Not reviewed yet.')`)
+        .bind(`claim-${duplicateOpportunityId}-fee`, duplicateOpportunityId),
+      db.prepare(`INSERT INTO opportunity_claims(claim_id, opportunity_id, claim_kind, state, display_label, summary)
+        VALUES (?, ?, 'funding', 'not_found', 'Not available', 'No funding information found.')`)
+        .bind(`claim-${duplicateOpportunityId}-funding`, duplicateOpportunityId),
+      db.prepare(`INSERT INTO evidence_observations(evidence_id, opportunity_id, source_id, field_path, authority_role, page_url, excerpt,
+        observed_at, extraction_method, confidence, review_state)
+        VALUES (?, ?, ?, 'other', 'primary', ?, 'Archive access is available for this project.', ?, 'ai', 0.7, 'unreviewed')`)
+        .bind(duplicateEvidenceId, duplicateOpportunityId, sourceId, sourceUrl, now),
+      db.prepare('INSERT INTO opportunity_specialties(opportunity_id, specialty_id) VALUES (?, ?)').bind(duplicateOpportunityId, 'conservation'),
+      db.prepare('INSERT INTO opportunity_topics(opportunity_id, topic) VALUES (?, ?)').bind(duplicateOpportunityId, 'Conservation science'),
+      db.prepare('INSERT INTO opportunity_formats(opportunity_id, format_id) VALUES (?, ?)').bind(duplicateOpportunityId, 'grant_application'),
+    ])
+    const duplicateCreated = { ok: true, opportunityId: duplicateOpportunityId }
     for (const opportunityId of [created.opportunityId, duplicateCreated.opportunityId]) {
       await db.prepare(`UPDATE opportunities SET editorial_state = 'published', record_mode = 'verified', published_at = ?, checked_at = ? WHERE opportunity_id = ?`)
         .bind(now, now, opportunityId).run()
       await db.prepare(`UPDATE evidence_observations SET review_state = 'accepted' WHERE opportunity_id = ?`).bind(opportunityId).run()
     }
+    const createdVersion = (await db.prepare('SELECT updated_at FROM opportunities WHERE opportunity_id = ?').bind(created.opportunityId).first()).updated_at
     const recheckId = `recheck-${crypto.randomUUID()}`
     await db.prepare(`INSERT INTO opportunity_rechecks (recheck_id, opportunity_id, field_name, source_url, source_quote, expected_on, next_check_on, status, created_at, updated_at)
       VALUES (?, ?, 'deadline', ?, 'The deadline update will be announced later.', ?, ?, 'waiting', ?, ?)`)
@@ -280,7 +307,7 @@ async function main() {
       }
       return Response.json({
         model: 'openai/gpt-oss-120b',
-        choices: [{ finish_reason: 'stop', message: { content: JSON.stringify({ updates: [{ opportunityId: created.opportunityId, sourceUrl,
+        choices: [{ finish_reason: 'stop', message: { content: JSON.stringify({ checkedOpportunityIds: [created.opportunityId, duplicateCreated.opportunityId], updates: [{ opportunityId: created.opportunityId, recordVersion: createdVersion, recordTitle: 'Local scheduled update test opportunity', recordOrganizer: 'Scheduled Test Source', sourceUrl,
           sourceAuthority: 'official', deadline: '2027-01-15', openState: 'closed', evidence: [
             { field: 'deadline', url: sourceUrl, quote: exactQuote, authorityRole: 'primary' },
             { field: 'openState', url: sourceUrl, quote: statusQuote, authorityRole: 'primary' },
@@ -316,6 +343,30 @@ async function main() {
     assert.equal(mergedPrimary.editorial_state, 'published', 'the surviving canonical card remains public')
     assert.ok(Date.parse(mergedPrimary.checked_at) >= Date.parse(now), 'automated findings refresh the published card check timestamp')
     log('scheduled official-source findings update published cards, resolve promised-later rechecks, and merge confirmed duplicates')
+
+    await db.prepare('DELETE FROM weekly_research_tasks WHERE task_date = ?').bind(today).run()
+    const urgentId = 'weekly-scheduler-urgent-publication-smoke'
+    const urgentDeadline = new Date(`${today}T00:00:00Z`)
+    urgentDeadline.setUTCDate(urgentDeadline.getUTCDate() + 5)
+    await db.batch([
+      db.prepare(`INSERT INTO opportunities(opportunity_id, title, organizer, opportunity_type, summary, location_mode, location_label,
+        open_state, editorial_state, record_mode, featured, created_at, updated_at)
+        VALUES (?, 'Synthetic urgent publication candidate', 'Synthetic organizer', 'grant', 'A synthetic deadline candidate.', 'unknown',
+          'Not available', 'open', 'draft', 'illustrative', 0, ?, ?)`)
+        .bind(urgentId, now, now),
+      db.prepare(`INSERT INTO opportunity_claims(claim_id, opportunity_id, claim_kind, state, display_label, starts_on, summary)
+        VALUES (?, ?, 'deadline', 'confirmed', ?, ?, 'Synthetic near-term deadline.')`)
+        .bind(`claim-${urgentId}-deadline`, urgentId, `Deadline ${urgentDeadline.toISOString().slice(0, 10)}`, urgentDeadline.toISOString().slice(0, 10)),
+    ])
+    await createScheduledPromptWorkflowRun(env)
+    const urgentTask = await db.prepare('SELECT task_id, task_order FROM weekly_research_tasks WHERE task_date = ? AND task_type = \'publish\'').bind(today).first()
+    assert.deepEqual({ taskId: urgentTask?.task_id, order: urgentTask?.task_order }, { taskId: `scheduled-${today}-urgent-publish`, order: 2 },
+      'a draft deadline within seven days creates an additional urgent publication task')
+    await advanceScheduledPromptWorkflow(env)
+    const urgentResult = await db.prepare('SELECT status, provider_id, requested_model_id FROM weekly_research_tasks WHERE task_id = ?').bind(urgentTask.task_id).first()
+    assert.deepEqual(urgentResult, { status: 'complete', provider_id: 'system', requested_model_id: 'deterministic-publication-gate' },
+      'urgent publication is handled by the deterministic gate without an AI provider call')
+    log('a seven-day deadline exception creates and runs a deterministic publication task')
   } finally {
     globalThis.fetch = originalFetch
     if (vite) await vite.close()

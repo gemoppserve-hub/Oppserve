@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { alertCategories } from '../../src/domain/taxonomy.js'
+import { loadActiveTaxonomy } from '../identity/taxonomy-registry.js'
 import { createTelegramBotApi } from './telegram-bot-api.js'
 import { importTelegramRoutingKeys, revealTelegramChatId } from './telegram-routing-crypto.js'
 import type { TelegramOptInEnv } from './telegram-opt-in.js'
@@ -10,7 +10,6 @@ const maxDigestsPerSweep = 3
 const leaseMs = 15 * 60_000
 const staleReservationMs = 15 * 60_000
 const scheduledHourUtc = 9
-const allowedCategories = new Set<string>(alertCategories)
 const budgetSchema = z.number().int().min(1).max(10_000)
 
 export interface TelegramDeliveryEnv extends TelegramOptInEnv {
@@ -62,7 +61,7 @@ function jsonCategories(value: string): string[] | null {
   try {
     const parsed: unknown = JSON.parse(value)
     if (!Array.isArray(parsed) || parsed.length < 1 || parsed.length > 12 ||
-      parsed.some(item => typeof item !== 'string' || !allowedCategories.has(item))) return null
+      parsed.some(item => typeof item !== 'string' || item.length < 1 || item.length > 40)) return null
     return [...new Set(parsed as string[])]
   } catch { return null }
 }
@@ -389,11 +388,12 @@ async function loadDigestItems(env: TelegramDeliveryEnv, digestId: string, now: 
   } catch { return null }
 }
 
-function categoryMatches(item: DigestItemRow, categories: string[]): boolean {
+function categoryMatches(item: DigestItemRow, categories: string[], activeFields: Set<string>): boolean {
   const fields = (item.specialties ?? '').split(',').filter(Boolean)
-  if (item.event_kind === 'new_opportunity') return categories.includes('new_opportunities') || fields.some(field => categories.includes(field))
+  const selectedFields = categories.filter(category => activeFields.has(category))
+  if (item.event_kind === 'new_opportunity') return categories.includes('new_opportunities') || fields.some(field => selectedFields.includes(field))
   if (item.event_kind === 'funding_support') return categories.includes('funding_support')
-  return categories.includes('upcoming_deadlines') || fields.some(field => categories.includes(field))
+  return categories.includes('upcoming_deadlines') || fields.some(field => selectedFields.includes(field))
 }
 
 function itemIsCurrent(item: DigestItemRow, now: Date): boolean {
@@ -503,12 +503,13 @@ async function deliverOne(env: TelegramDeliveryEnv, digest: LeasedDigest, now: D
     await releaseClaim(env, digest.digest_id, new Date(now.getTime() + 60_000).toISOString(), now, null)
     return 'retry'
   }
+  const activeFields = new Set((await loadActiveTaxonomy(db)).fields.map(field => field.id))
   const categories = jsonCategories(subscription.alert_categories_json)
   if (!categories) {
     await cancelItems(env, items, 'preferences_changed', now)
     return 'blocked'
   }
-  const current = items.filter(item => itemIsCurrent(item, now) && categoryMatches(item, categories))
+  const current = items.filter(item => itemIsCurrent(item, now) && categoryMatches(item, categories, activeFields))
   const invalid = items.filter(item => !current.includes(item))
   const stale = invalid.filter(item => !itemIsCurrent(item, now))
   const preferencesChanged = invalid.filter(item => itemIsCurrent(item, now))

@@ -28,6 +28,7 @@
 .staff-workflow-stage-summary strong { font-size: 15px; }
 .staff-workflow-stage-summary p { margin: 4px 0 0; color: #59675d; font-size: 13px; line-height: 1.5; }
 .staff-workflow-prompt-label { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.staff-workflow-prompt-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px; }
 .staff-workflow-prompt-label button { padding: 6px 9px; border: 1px solid #cad7c9; border-radius: 8px; background: #fffefa; color: #405b49; font: inherit; font-size: 12px; cursor: pointer; }
 .staff-workflow-manual-entry { display: grid; gap: 10px; margin-top: 14px; padding: 13px; border: 1px solid #d2ddd0; border-radius: 10px; background: #fffefa; }
 .staff-workflow-manual-entry summary { color: #405b49; font-size: 14px; font-weight: 650; cursor: pointer; }
@@ -54,6 +55,12 @@
 .staff-weekly-task-manual>.staff-weekly-task-apply{justify-self:start}
 .staff-weekly-task-prompt{border:1px solid #dce4d9;border-radius:11px;background:#f7f9f5}
 .staff-weekly-task-prompt summary{padding:12px 14px;color:#405b49;font-weight:650;cursor:pointer}
+.staff-weekly-task-prompt-copy-row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:0 14px 10px;color:#637267;font-size:12px}
+.staff-weekly-task-copy{display:inline-flex;align-items:center;justify-content:center;min-height:38px;padding:0 12px;border:1px solid #cbd8ca;border-radius:9px;background:#fffefa;color:#405b49;font:650 12px/1.25 'DM Sans',sans-serif;cursor:pointer;transition:background .16s ease,border-color .16s ease,box-shadow .16s ease,transform .16s ease}
+.staff-weekly-task-copy:hover:not(:disabled){border-color:#8eaa92;background:#f1f5ef;box-shadow:0 3px 8px #29463112;transform:translateY(-1px)}
+.staff-weekly-task-copy:focus-visible{outline:3px solid #b58b48;outline-offset:2px}
+.staff-weekly-task-copy:disabled{color:#89958b;cursor:wait}
+.staff-weekly-task-prompt-copy-status{margin:0;padding:0 14px 10px;color:#506c55;font-size:12px;line-height:1.45}
 .staff-weekly-task-prompt pre{max-height:360px;overflow:auto;margin:0;padding:14px;border-top:1px solid #e1e8df;color:#45554a;font:12px/1.55 ui-monospace,SFMono-Regular,Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere}
 .staff-weekly-task-workspace>label{color:#405b49;font-size:13px;font-weight:650}
 .staff-weekly-task-workspace>select,.staff-weekly-task-workspace>textarea{box-sizing:border-box;width:100%;min-height:46px;padding:10px 12px;border:1px solid #cad7c9;border-radius:10px;background:#fff;color:#263b2e;font:inherit;font-size:14px}
@@ -73,8 +80,8 @@
 .staff-weekly-task-drafts-link{display:inline-flex;align-items:center;justify-content:center;gap:9px;min-height:44px;padding:0 14px;border:1px solid #d4dfd2;border-radius:10px;background:#fffefa;color:#405f49;font-size:13px;font-weight:650;text-decoration:none;transition:background .16s ease,border-color .16s ease,color .16s ease}
 .staff-weekly-task-drafts-link:hover{border-color:#afc3af;background:#f4f7f2;color:#2e503c}
 .staff-weekly-task-drafts-link span{font-size:17px;line-height:1}
-.staff-weekly-task-feedback{margin:0;padding:11px 13px;border-radius:10px;background:#f2f6ef;color:#4d6754;font-size:13px;line-height:1.5}
-@media(max-width:620px){.staff-weekly-task-workspace{padding:15px}.staff-weekly-task-workspace-head h4{font-size:19px}.staff-weekly-task-run,.staff-weekly-task-apply{width:100%}.staff-weekly-task-workspace-actions{align-items:stretch}.staff-weekly-task-workspace-actions .staff-weekly-task-apply{width:100%}.staff-weekly-task-workspace-actions .staff-weekly-task-drafts-link{align-self:flex-start}.staff-weekly-task-manual{padding:13px}.staff-weekly-task-manual>.staff-weekly-task-apply{width:100%}}
+.staff-weekly-task-feedback{margin:0;padding:11px 13px;border-radius:10px;background:#f2f6ef;color:#4d6754;font-size:13px;line-height:1.5;white-space:pre-line}
+@media(max-width:620px){.staff-weekly-task-workspace{padding:15px}.staff-weekly-task-workspace-head h4{font-size:19px}.staff-weekly-task-run,.staff-weekly-task-apply{width:100%}.staff-weekly-task-workspace-actions{align-items:stretch}.staff-weekly-task-workspace-actions .staff-weekly-task-apply{width:100%}.staff-weekly-task-workspace-actions .staff-weekly-task-drafts-link{align-self:flex-start}.staff-weekly-task-manual{padding:13px}.staff-weekly-task-manual>.staff-weekly-task-apply{width:100%}.staff-weekly-task-prompt-copy-row{align-items:flex-start;flex-direction:column}.staff-weekly-task-copy{align-self:flex-start}}
 .staff-workflow-submit-review { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; }
 .staff-workflow-submit-review button { min-height: 42px; padding: 0 16px; border: 1px solid #58745c; border-radius: 10px; background: #58745c; color: #fff; font: inherit; font-size: 14px; font-weight: 650; cursor: pointer; }
 .staff-workflow-submit-review button:disabled { opacity: .6; cursor: wait; }

@@ -216,7 +216,12 @@ function HeaderIcon({ kind }: { kind: 'device' | 'telegram' | 'interests' }) {
   return <svg className="header-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 6h16M4 12h16M4 18h16" /><circle cx="9" cy="6" r="2" /><circle cx="15" cy="12" r="2" /><circle cx="8" cy="18" r="2" /></svg>
 }
 
+type RuntimeResearchField = { id: string; label: string; icon: string; interests: string[] }
+
 function App() {
+  const [researchFields, setResearchFields] = useState<RuntimeResearchField[]>(fields.map(field => ({ ...field, interests: [...field.interests] })))
+  const [researchInterests, setResearchInterests] = useState<string[]>([...crossDisciplinaryInterests])
+  const [opportunityTypeLabels, setOpportunityTypeLabels] = useState<Record<string, string>>({})
   const [discoveryClock, setDiscoveryClock] = useState(() => new Date())
   const [initialShareState] = useState(() => readShareableView(window.location.hash))
   const [preferences, setPreferences] = useState<Preferences>(readPreferences)
@@ -275,6 +280,19 @@ function App() {
   useEffect(() => {
     const timer = window.setInterval(() => setDiscoveryClock(new Date()), 60 * 60 * 1000)
     return () => window.clearInterval(timer)
+  }, [])
+  useEffect(() => {
+    const controller = new AbortController()
+    fetch('/api/taxonomy', { signal: controller.signal, cache: 'no-store' }).then(async response => {
+      if (!response.ok) return
+      const value = await response.json() as { fields?: Array<{ id: string; label: string; icon: string; interests: string[] }>; crossDisciplinaryInterests?: string[]; opportunityTypeLabels?: Record<string, string> }
+      if (Array.isArray(value.fields) && value.fields.every(field => typeof field.id === 'string' && typeof field.label === 'string' && Array.isArray(field.interests))) {
+        setResearchFields(value.fields)
+      }
+      if (Array.isArray(value.crossDisciplinaryInterests)) setResearchInterests(value.crossDisciplinaryInterests)
+      if (value.opportunityTypeLabels && typeof value.opportunityTypeLabels === 'object') setOpportunityTypeLabels(value.opportunityTypeLabels)
+    }).catch(() => undefined)
+    return () => controller.abort()
   }, [])
   const [selected, setSelected] = useState<Opportunity | null>(null)
   const [selectedId, setSelectedId] = useState<string | null>(initialShareState.opportunityId)
@@ -454,13 +472,13 @@ function App() {
     const existing = catalogue.opportunities.find(record => record.id === selectedId)
     if (existing) {
       // eslint-disable-next-line react/set-state-in-effect -- resolve a hash-linked detail from already loaded catalogue data.
-      setSelected(toOpportunityView(existing, catalogue))
+      setSelected(toOpportunityView(existing, catalogue, opportunityTypeLabels))
       return
     }
     const inBrowseResults = browseCatalogue?.opportunities.find(record => record.id === selectedId)
     if (inBrowseResults && browseCatalogue) {
       // eslint-disable-next-line react/set-state-in-effect -- resolve a hash-linked detail from already loaded browse data.
-      setSelected(toOpportunityView(inBrowseResults, browseCatalogue))
+      setSelected(toOpportunityView(inBrowseResults, browseCatalogue, opportunityTypeLabels))
       return
     }
     if (catalogueMode !== 'live' || (screen === 'Browse' && !browseCatalogue && !browseFailed)) return
@@ -479,11 +497,11 @@ function App() {
           evidence: [...current.evidence, ...bundle.evidence.filter(item => !current.evidence.some(existingEvidence => existingEvidence.id === item.id))],
           opportunities: [...current.opportunities, ...bundle.opportunities.filter(item => !current.opportunities.some(existingItem => existingItem.id === item.id))],
         }))
-        setSelected(toOpportunityView(record, bundle))
+        setSelected(toOpportunityView(record, bundle, opportunityTypeLabels))
       })
       .catch(() => { if (!controller.signal.aborted) setSelected(null) })
     return () => controller.abort()
-  }, [selectedId, catalogue, browseCatalogue, catalogueMode, screen, browseLoading, browseFailed])
+  }, [selectedId, catalogue, browseCatalogue, catalogueMode, screen, browseLoading, browseFailed, opportunityTypeLabels])
 
   useEffect(() => {
     const preferencesStored = clearingLocal
@@ -497,8 +515,8 @@ function App() {
   }, [preferences, saved, clearingLocal])
 
   const toggleItem = <T extends string>(list: T[], item: T): T[] => list.includes(item) ? list.filter(value => value !== item) : [...list, item]
-  const selectedFields = fields.filter(field => preferences.fields.includes(field.id))
-  const suggestedInterests = selectedFields.length ? selectedFields.flatMap(field => field.interests) : crossDisciplinaryInterests
+  const selectedFields = researchFields.filter(field => preferences.fields.includes(field.id))
+  const suggestedInterests = selectedFields.length ? selectedFields.flatMap(field => field.interests) : researchInterests
   const availableTypes = ['Conference', 'Journal', 'Grant', 'Workshop']
   const visibleOpportunities = useMemo(() => {
     const activeCatalogue = screen === 'Browse' && catalogueMode === 'live'
@@ -508,7 +526,7 @@ function App() {
         : catalogue
     let records = screen === 'Saved' ? catalogue.opportunities.filter(item => saved.includes(item.id)) : [...activeCatalogue.opportunities]
     if (screen === 'Explore' && preferences.completed) {
-      records = records.filter(record => preferences.types.includes(toOpportunityView(record, activeCatalogue).kind))
+      records = records.filter(record => preferences.types.includes(toOpportunityView(record, activeCatalogue, opportunityTypeLabels).kind))
     }
     records = filterAndSortCatalogue(records, {
       fields: screen === 'Browse' && fieldFilter !== 'all' ? [fieldFilter] : undefined,
@@ -552,8 +570,8 @@ function App() {
           (a.deadline.startsOn ?? '9999-12-31').localeCompare(b.deadline.startsOn ?? '9999-12-31') || a.id.localeCompare(b.id)
       })
     }
-    return records.map(record => toOpportunityView(record, activeCatalogue))
-  }, [screen, saved, preferences, kindFilter, fieldFilter, fundingFilter, openFilter, locationFilter, sortFilter, query, catalogue, browseCatalogue, catalogueMode, discoveryClock])
+    return records.map(record => toOpportunityView(record, activeCatalogue, opportunityTypeLabels))
+  }, [screen, saved, preferences, kindFilter, fieldFilter, fundingFilter, openFilter, locationFilter, sortFilter, query, catalogue, browseCatalogue, catalogueMode, discoveryClock, opportunityTypeLabels])
 
   useEffect(() => {
     const today = discoveryClock.toISOString().slice(0, 10)
@@ -626,10 +644,10 @@ function App() {
   const pastDeadlineOpportunities = useMemo(() => {
     const bundle = pastDeadlineCatalogue ?? catalogue
     return bundle.opportunities
-      .map(record => toOpportunityView(record, bundle))
+      .map(record => toOpportunityView(record, bundle, opportunityTypeLabels))
       .filter(item => hasPassedDeadline(item, discoveryClock))
       .sort((a, b) => (b.deadlineSort ?? '').localeCompare(a.deadlineSort ?? '') || a.id.localeCompare(b.id))
-  }, [pastDeadlineCatalogue, catalogue, discoveryClock])
+  }, [pastDeadlineCatalogue, catalogue, discoveryClock, opportunityTypeLabels])
   const todayDate = discoveryClock.toISOString().slice(0, 10)
   const pastCatalogueIsCurrent = pastDeadlineCatalogueComplete && pastDeadlineCatalogueDate === todayDate
   const pastDeadlinesLoading = pastDeadlinesOpen && catalogueMode === 'live' && !pastCatalogueIsCurrent && !pastDeadlinesLoadError
@@ -771,7 +789,7 @@ function App() {
     }
   }
   const matchingReason = (item: Opportunity) => {
-    const matchedField = fields.find(field => preferences.fields.includes(field.id) && item.fields.includes(field.id))
+    const matchedField = researchFields.find(field => preferences.fields.includes(field.id) && item.fields.includes(field.id))
     if (matchedField) return `Matches ${matchedField.label}`
     const searchable = [item.title, item.summary, ...item.tags].map(value => value.toLowerCase())
     const matchedInterest = preferences.interests.find(interest => searchable.some(value => value.includes(interest.toLowerCase()) || interest.toLowerCase().includes(value)))
@@ -823,7 +841,7 @@ function App() {
     if (catalogueMode !== 'live' && catalogueMode !== 'loading') {
       setPastDeadlineCatalogue(catalogue)
       setPastDeadlineCatalogueComplete(true)
-      setPastDeadlinesAvailable(catalogue.opportunities.some(record => hasPassedDeadline(toOpportunityView(record, catalogue), discoveryClock)))
+      setPastDeadlinesAvailable(catalogue.opportunities.some(record => hasPassedDeadline(toOpportunityView(record, catalogue, opportunityTypeLabels), discoveryClock)))
     }
   }
   const browseDeadlines = () => { clearBrowseFilters(); setOpenFilter('open'); setScreen('Browse') }
@@ -858,7 +876,7 @@ function App() {
           <div className="progress-track"><i style={{ width: wizardStep === 1 ? '50%' : '100%' }} /></div>
           {wizardStep === 1 ? <>
             <div className="setup-step">STEP 01 · YOUR FIELD</div><h2>What kind of work<br />do you do?</h2><p className="setup-description">Choose every area that feels relevant. You can change this whenever you like.</p>
-            <div className="field-grid">{fields.map(field => <button key={field.id} className={`field-choice ${preferences.fields.includes(field.id) ? 'is-selected' : ''}`} onClick={() => togglePreference('fields', field.id)} aria-pressed={preferences.fields.includes(field.id)}><span className="field-symbol"><Glyph>{field.icon}</Glyph></span><span>{field.label}</span><span className="check-dot">✓</span></button>)}</div>
+            <div className="field-grid">{researchFields.map(field => <button key={field.id} className={`field-choice ${preferences.fields.includes(field.id) ? 'is-selected' : ''}`} onClick={() => togglePreference('fields', field.id)} aria-pressed={preferences.fields.includes(field.id)}><span className="field-symbol"><Glyph>{field.icon}</Glyph></span><span>{field.label}</span><span className="check-dot">✓</span></button>)}</div>
             <div className="setup-actions"><button className="text-button" onClick={() => setWizardStep(2)}>I’m exploring / not sure yet</button><button className="primary-button" onClick={() => setWizardStep(2)}>Continue <Glyph className="glyph-compact">→</Glyph></button></div>
           </> : <>
             <div className="setup-step">STEP 02 · WHAT SPARKS YOUR INTEREST?</div><h2>What would you<br />like to discover?</h2><p className="setup-description">Pick a few themes and formats. We’ll use these to shape your first feed.</p>
@@ -934,7 +952,7 @@ function App() {
             <div className="browse-primary-controls">
               <label className="search-field"><Glyph>⌕</Glyph><input value={query} maxLength={100} onChange={event => setQuery(event.target.value)} placeholder="Search opportunities, topics or hosts" aria-label="Search opportunities" />{query && <button onClick={() => setQuery('')} aria-label="Clear search"><Glyph className="glyph-compact">×</Glyph></button>}</label>
               <div className="filter-select-wrap"><label htmlFor="kind-filter">TYPE</label><select id="kind-filter" aria-label="Filter by opportunity type" value={kindFilter} onChange={event => setKindFilter(event.target.value)}><option>All opportunities</option>{availableTypes.map(type => <option key={type}>{type}</option>)}</select></div>
-              <div className="filter-select-wrap"><label htmlFor="field-filter">FIELD</label><select id="field-filter" aria-label="Filter by research field" value={fieldFilter} onChange={event => setFieldFilter(event.target.value)}><option value="all">All fields</option>{fields.map(field => <option key={field.id} value={field.id}>{field.label}</option>)}</select></div>
+              <div className="filter-select-wrap"><label htmlFor="field-filter">FIELD</label><select id="field-filter" aria-label="Filter by research field" value={fieldFilter} onChange={event => setFieldFilter(event.target.value)}><option value="all">All fields</option>{researchFields.map(field => <option key={field.id} value={field.id}>{field.label}</option>)}</select></div>
               <button className="filter-more-button" type="button" aria-expanded={showMoreFilters} aria-controls="browse-more-filters" onClick={() => setShowMoreFilters(value => !value)}>{showMoreFilters ? 'Fewer filters' : 'More filters'}{advancedFilterCount > 0 && <span className="filter-count-badge">{advancedFilterCount}</span>}<span aria-hidden="true">{showMoreFilters ? '−' : '+'}</span></button>
             </div>
             {showMoreFilters && <div className="browse-refinements" id="browse-more-filters">
@@ -955,7 +973,7 @@ function App() {
     </main>
     {selected && selected.id === selectedId && <OpportunityDetail item={selected} saved={saved.includes(selected.id)} interestCount={interestCounts.get(selected.id) ?? selected.interestCount} onSave={() => toggleSaved(selected.id)} onShare={copyOpportunityLink} shareMessage={shareMessage} onClose={() => { setSelected(null); setSelectedId(null); setShareMessage('') }} />}
     {showInterestConsent && <InterestSharingConsent sharing={interestSharing} hasPendingSave={pendingInterestSave !== null} onChoose={resolveInterestConsent} onClose={() => { setShowInterestConsent(false); setPendingInterestSave(null) }} />}
-    {showTelegramAlerts && <Suspense fallback={null}><TelegramAlerts selected={preferences.alertCategories} onChange={updateAlertCategories} onClose={() => setShowTelegramAlerts(false)} /></Suspense>}
+    {showTelegramAlerts && <Suspense fallback={null}><TelegramAlerts fields={researchFields} selected={preferences.alertCategories} onChange={updateAlertCategories} onClose={() => setShowTelegramAlerts(false)} /></Suspense>}
     <nav className="mobile-nav" aria-label="Main navigation">{navigationItems.map(item => <button key={item.screen} onClick={() => { setScreen(item.screen); setSelected(null); setSelectedId(null); if (item.screen !== 'Browse') clearBrowseFilters() }} className={screen === item.screen ? 'active' : ''} aria-current={screen === item.screen ? 'page' : undefined}><Glyph>{item.icon}</Glyph><span>{item.label}</span></button>)}</nav>
   </div>
 }
@@ -1057,7 +1075,7 @@ function OpportunityCard({ item, index, saved, interestCount, onSave, onOpen, co
     : item.date !== 'Not available' ? { value: item.date, kind: 'Event date' } : null
   const sourceLogos = item.sources.filter(source => source.logoUrl)
   return <article className={`opportunity-card ${compact ? 'compact-card' : ''} ${historical ? 'past-deadline-card' : ''}`} style={{ animationDelay: `${index * 70}ms` }}>
-    <div className="card-top"><div className="card-labels"><span className={`kind-tag kind-${item.kind.toLowerCase()}`}><i />{item.kind}</span>{availabilityLabel && <span className={`availability-tag availability-${availabilityClass}`}>{availabilityLabel}</span>}{item.recordMode === 'verified' && item.sourceTrust === 'trusted' && <span className="source-trust-tag source-trust-trusted">Trusted source</span>}</div><div className="save-control">{item.recordMode === 'verified' && <span className="interest-count" title={`${interestCount} shared saves`}>{interestCount} saved</span>}<button className={`save-button ${saved ? 'saved' : ''}`} aria-label={saved ? 'Remove from saved opportunities' : 'Save opportunity'} aria-pressed={saved} onClick={() => onSave(item.id)}><Glyph>{saved ? '♥' : '♡'}</Glyph></button></div></div>
+    <div className="card-top"><div className="card-labels"><span className={`kind-tag kind-${item.kind.toLowerCase()}`}><i />{item.typeLabel}</span>{availabilityLabel && <span className={`availability-tag availability-${availabilityClass}`}>{availabilityLabel}</span>}{item.recordMode === 'verified' && item.sourceTrust === 'trusted' && <span className="source-trust-tag source-trust-trusted">Trusted source</span>}</div><div className="save-control">{item.recordMode === 'verified' && <span className="interest-count" title={`${interestCount} shared saves`}>{interestCount} saved</span>}<button className={`save-button ${saved ? 'saved' : ''}`} aria-label={saved ? 'Remove from saved opportunities' : 'Save opportunity'} aria-pressed={saved} onClick={() => onSave(item.id)}><Glyph>{saved ? '♥' : '♡'}</Glyph></button></div></div>
     <button className="card-main" onClick={() => onOpen(item)}><span className="card-source-line"><span className="card-host">{item.host}</span>{sourceLogos.length > 0 && <span className="card-source-logos">{sourceLogos.map(source => <SourceLogo key={source.logoUrl} className="card-source-logo" src={source.logoUrl ?? ''} alt="" title={source.name} loading="lazy" referrerPolicy="no-referrer" onError={event => { event.currentTarget.hidden = true }} />)}</span>}</span><h3>{item.title}{item.adminVerified && <AdminVerifiedBadge />}</h3><p>{item.summary}</p></button>
     {reason && <div className="card-match"><Glyph>✳</Glyph>{reason}</div>}
     <div className="card-tags">{item.tags.slice(0, compact ? 4 : 3).map(tag => <span key={tag}>{tag}</span>)}</div>
@@ -1096,7 +1114,7 @@ function OpportunityDetail({ item, saved, interestCount, onSave, onShare, shareM
         <Brand />
       </header>
       <div className="detail-content">
-        <span className={`kind-tag kind-${item.kind.toLowerCase()}`}><i />{item.kind}</span>
+        <span className={`kind-tag kind-${item.kind.toLowerCase()}`}><i />{item.typeLabel}</span>
         <div className="eyebrow detail-eyebrow"><span className="eyebrow-line" /> OPPORTUNITY DETAILS</div>
         <h2 id="detail-title">{item.title}{item.adminVerified && <AdminVerifiedBadge />}</h2>
         {item.recordMode === 'verified' && item.sourceTrust === 'trusted' && <p className="source-trust-note source-trust-note-trusted">The linked source is on Oppserve’s trusted-source list.</p>}
