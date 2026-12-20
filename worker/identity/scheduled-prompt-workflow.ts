@@ -6,6 +6,7 @@ import { mergeConfirmedScheduledDuplicate, mergePromptWorkflowLeadIntoExisting, 
 import { explainOfficialPageQuoteCheck, quotesAppearOnLinkedOfficialPage } from '../ingestion/official-source-verification.js'
 import { captureTaxonomySuggestions } from './taxonomy-route.js'
 import { canonicalizeTaxonomyValue, loadActiveTaxonomy } from './taxonomy-registry.js'
+import { opportunityTypeClassificationGuidance, opportunityTypes as builtInOpportunityTypes } from '../../src/domain/taxonomy.js'
 
 type ScheduledStage = 'discover' | 'qualify' | 'classify' | 'format' | 'enrich'
 export type WorkflowEnv = {
@@ -32,6 +33,21 @@ const modelByProvider = { groq: 'openai/gpt-oss-120b' } as const
 const OPENROUTER_FREE_MODEL = 'openrouter/free'
 const CLOUDFLARE_FREE_QUOTA_MODEL = '@cf/qwen/qwen3.8-27b'
 const CLOUDFLARE_MAX_PROMPT_BYTES = 20_000
+const MIN_AUTO_TYPE_EVIDENCE_CONFIDENCE = 0.9
+
+function typeEvidenceSupportsCorrection(currentType: string, nextType: string, quote: string): boolean {
+  if (currentType === nextType) return true
+  const destinationEvidence: Record<string, RegExp> = {
+    conference: /\b(conference|congress|symposium|colloquium|annual meeting)\b/i,
+    journal_call: /\b(journal|special issue|publication call)\b/i,
+    fellowship: /\bfellowship\b/i,
+    grant: /\bgrant\b/i,
+    workshop: /\bworkshop\b/i,
+    training: /\b(training|course|training programme|training program)\b/i,
+    poster_session: /\bposter session\b/i,
+  }
+  return destinationEvidence[nextType]?.test(quote) ?? false
+}
 
 function dateInCairo(): string {
   return new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Cairo', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date())
@@ -48,10 +64,11 @@ function weeklyTaskPrompt(taskType: WeeklyTaskType, asOfDate: string, records: s
 Research field IDs and their allowed nested interests:
 ${taxonomy.fields.map(field => `- ${field.id} (${field.label}): ${field.interests.join(', ')}`).join('\n')}
 Allowed opportunity types: ${taxonomy.opportunityTypes.join(', ')}.
+${opportunityTypeClassificationGuidance}
 Allowed participation formats: ${taxonomy.participationFormats.join(', ')}.
 For fields, return the lowercase field IDs above, never factual categories such as eligibility, deadline, funding, location, or applicationRoute. Each topic must be copied exactly from an interest belonging to one of the selected fields. Formats are participation types (such as paper, poster, grant_application), not location modes (in_person, online, hybrid).`
   const outputShape = taskType === 'classify'
-    ? `Return valid JSON only. The root object must contain exactly these four keys: {"checkedOpportunityIds":[],"updates":[],"followUpChecks":[],"duplicateChecks":[]}. checkedOpportunityIds lists only supplied opportunityIds whose current taxonomy you actually inspected. Each update must contain exactly opportunityId, recordVersion, addFields, removeFields, addTopics, removeTopics, addFormats, removeFormats, and classificationReason. Use the exact supplied opportunityId and recordVersion. This is a change proposal: add arrays contain labels to add and remove arrays contain labels you propose removing; preserve current labels unless explicitly listed for removal. Empty add/remove arrays mean no change in that category. If records were inspected but no changes are supported, list their exact IDs in checkedOpportunityIds and return updates: []. If no records were inspected, use checkedOpportunityIds: []. Do not include source URLs or citations for classification proposals; these proposals are reviewed before applying.\n\n${taxonomyRules}`
+    ? `Return valid JSON only. The root object must contain exactly these four keys: {"checkedOpportunityIds":[],"updates":[],"followUpChecks":[],"duplicateChecks":[]}. checkedOpportunityIds lists only supplied opportunityIds whose current taxonomy you actually inspected. Each update must contain exactly opportunityId, recordVersion, addFields, removeFields, addTopics, removeTopics, addFormats, removeFormats, classificationReason, and optionally opportunityType plus typeEvidence. Use the exact supplied opportunityId and recordVersion. Add arrays contain labels to add and remove arrays contain labels you propose removing; preserve current labels unless explicitly listed for removal. Empty add/remove arrays mean no change in that category. Only propose opportunityType when an accepted primary evidence quote supplied for that same record directly establishes the opportunity's destination (for example, a conference event versus a journal publication call). Copy typeEvidence.url and typeEvidence.quote exactly from that record's accepted primary evidence. Do not use title keywords, participation format, or a generic “call for papers” phrase by itself to infer a conference. An unsupported or ambiguous type stays unchanged. High-confidence type corrections are applied automatically only when the exact quote is accepted, primary, the exact HTTPS URL and quote match an accepted primary evidence observation stored with confidence at least 0.9; unregistered type labels are suggested for staff taxonomy review and stay under Other. If records were inspected but no changes are supported, list their exact IDs in checkedOpportunityIds and return updates: []. If no records were inspected, use checkedOpportunityIds: [].\n\n${taxonomyRules}`
     : `OUTPUT CONTRACT — factual ${taskType} task
 Return one JSON object only: no prose, headings, comments, or markdown fences. The root must have exactly these four keys, in this order, and every value must be an array:
 {"checkedOpportunityIds":[],"updates":[],"followUpChecks":[],"duplicateChecks":[]}
@@ -74,7 +91,7 @@ Before returning, check the JSON against the contract: parseable JSON; exactly t
   const taskInstructions: Record<WeeklyTaskType, string> = {
     verify: 'Verify application status, opening date, deadline, event date, eligibility, costs and participant support for the highest-priority draft and published records. Search the exact title and organizer and open official announcements or linked application pages. Preserve OPEN_NOW, OPENING_LATER and STATUS_UNCONFIRMED distinctions. Flag expired or conflicting information instead of guessing.',
     refine: 'Find the most consequential missing information in draft records, prioritizing application status, deadline, event date, eligibility, location, and participant cost support. Search the official source already linked to each card and use an HTML page on its linked host. Application-route details cannot be saved by this task, so do not report them as findings. Return only supported additions and exact quotes; do not repeat facts already in the supplied record.',
-    classify: 'Review the supplied current taxonomy against each card’s concrete opportunity facts. Use only supplied canonical taxonomy values. Return add/remove deltas; preserve all existing labels unless you explicitly propose removing a label and give a reason. Include recordVersion and classificationReason. Do not search or invent source facts. These proposals are saved for Playground review and are not applied automatically.',
+    classify: 'Review the supplied current taxonomy against each card’s concrete opportunity facts. Use only supplied canonical taxonomy values. Return add/remove deltas; preserve all existing labels unless you explicitly propose removing a label and give a reason. Include recordVersion and classificationReason. Correct opportunityType only when one supplied accepted primary evidence quote directly supports the change; include that exact quote and URL as typeEvidence. Such high-confidence corrections may be applied automatically, including to published cards. Unsupported or ambiguous types remain unchanged; unregistered type labels are sent to staff taxonomy review and remain in the public Other category.',
     update: 'Recheck published and draft records for announced-later details and material changes. Prioritize the promisedDetails register first, then records whose opening/deadline is approaching. Compare title, organizer, year, event/deadline, and source page for possible duplicates. Investigate uncertain matches with the official source; return confirmed_same only when the opened source establishes that both cards describe the same opportunity and annual round. Return confirmed changes and exact evidence, conflicts, and only source-stated future announcement dates.',
     publish: 'Identify draft records that could qualify for automatic publication. A record is eligible only when all essential details are confirmed by an independently verified official announcement or linked application portal; the application status is open_now or opening_later; exact supporting evidence URLs and quotes are attached; no conflicting facts, unresolved duplicate, or Keep private flag exists. Return a readiness decision and list every unmet gate. Never mark a record eligible from an aggregator alone or from missing data.'
   }
@@ -138,6 +155,11 @@ async function weeklyTaskRecords(db: D1Database, asOfDate: string, taskType: Wee
       (SELECT page_url FROM evidence_observations e WHERE e.opportunity_id = o.opportunity_id ORDER BY e.observed_at DESC, e.evidence_id DESC LIMIT 1) AS sourceUrl,
       (SELECT excerpt FROM evidence_observations e WHERE e.opportunity_id = o.opportunity_id ORDER BY e.observed_at DESC, e.evidence_id DESC LIMIT 1) AS sourceExcerpt,
       COALESCE((SELECT authority_role FROM evidence_observations e WHERE e.opportunity_id = o.opportunity_id ORDER BY e.observed_at DESC, e.evidence_id DESC LIMIT 1), 'unknown') AS sourceAuthority,
+      (SELECT json_group_array(json_object('url', source_evidence.page_url, 'quote', source_evidence.excerpt)) FROM (
+        SELECT e.page_url, e.excerpt FROM evidence_observations e
+        WHERE e.opportunity_id = o.opportunity_id AND e.review_state = 'accepted' AND e.authority_role = 'primary' AND e.confidence >= ${MIN_AUTO_TYPE_EVIDENCE_CONFIDENCE}
+        ORDER BY e.observed_at DESC, e.evidence_id DESC LIMIT 8
+      ) source_evidence) AS acceptedPrimaryEvidenceJson,
       (SELECT json_group_array(json_object('name', s.name, 'homepageUrl', s.homepage_url,
         'allowedHosts', (SELECT json_group_array(h.hostname) FROM source_allowed_hosts h WHERE h.source_id = s.source_id)))
         FROM source_opportunities so JOIN sources s ON s.source_id = so.source_id WHERE so.opportunity_id = o.opportunity_id) AS linkedSourcesJson,
@@ -149,7 +171,9 @@ async function weeklyTaskRecords(db: D1Database, asOfDate: string, taskType: Wee
     let claims: Record<string, unknown> = {}
     try { linkedSources = JSON.parse(String(row.linkedSourcesJson ?? '[]')) as unknown[] } catch { /* Keep missing registry data visible. */ }
     try { claims = JSON.parse(String(row.claimsJson ?? '{}')) as Record<string, unknown> } catch { /* Keep claims empty. */ }
-    return { ...row, linkedSources, claims, fields: jsonArray(row.fieldsJson), topics: jsonArray(row.topicsJson), formats: jsonArray(row.formatsJson) } as Record<string, unknown>
+    let acceptedPrimaryEvidence: unknown[] = []
+    try { acceptedPrimaryEvidence = JSON.parse(String(row.acceptedPrimaryEvidenceJson ?? '[]')) as unknown[] } catch { /* Type corrections require exact stored primary evidence. */ }
+    return { ...row, linkedSources, claims, acceptedPrimaryEvidence, fields: jsonArray(row.fieldsJson), topics: jsonArray(row.topicsJson), formats: jsonArray(row.formatsJson) } as Record<string, unknown>
   })
   if (selectedIds === null) {
     allRows.sort((a, b) => {
@@ -228,6 +252,8 @@ const weeklyTaskResultSchema = z.object({
     fields: z.array(z.string().trim().min(2).max(100)).max(50).optional(),
     topics: z.array(z.string().trim().min(2).max(100)).max(36).optional(),
     formats: z.array(z.string().trim().min(2).max(100)).max(12).optional(),
+    opportunityType: z.string().trim().min(2).max(100).optional(),
+    typeEvidence: z.object({ url: z.string().url().max(2_048), quote: z.string().trim().min(1).max(2_000) }).strict().optional(),
     addFields: z.array(z.string().trim().min(2).max(100)).max(50).optional(),
     removeFields: z.array(z.string().trim().min(2).max(100)).max(50).optional(),
     addTopics: z.array(z.string().trim().min(2).max(100)).max(36).optional(),
@@ -256,7 +282,8 @@ function parseWeeklyTaskResult(response: string, taskType: WeeklyTaskType) {
           typeof item !== 'object' || item === null || Array.isArray(item) || (item as Record<string, unknown>).resolved !== false) } : {}),
         updates: root.updates.map(item => {
         if (typeof item !== 'object' || item === null || Array.isArray(item)) return item
-        const { fields: _fields, topics: _topics, formats: _formats, classificationReason: _classificationReason, ...update } = item as Record<string, unknown>
+        const { fields: _fields, topics: _topics, formats: _formats, classificationReason: _classificationReason,
+          opportunityType: _opportunityType, typeEvidence: _typeEvidence, ...update } = item as Record<string, unknown>
         if (Array.isArray(update.evidence)) {
           const factualEvidenceFields = new Set(['eventDate', 'deadline', 'openState', 'location', 'eligibility', 'fee', 'funding'])
           update.evidence = update.evidence.filter(entry => typeof entry === 'object' && entry !== null && !Array.isArray(entry) &&
@@ -602,9 +629,10 @@ export async function completeManualWeeklyResearchTask(
     const now = new Date().toISOString()
     for (const update of parsed.data.updates) {
       if (!parsed.data.checkedOpportunityIds.includes(update.opportunityId)) { unresolvedFindings++; continue }
-      const record = await db.prepare(`SELECT editorial_state, record_mode, updated_at AS recordVersion FROM opportunities
+      const record = await db.prepare(`SELECT editorial_state, record_mode, updated_at AS recordVersion,
+          COALESCE(opportunity_type_custom, opportunity_type) AS opportunityType FROM opportunities
         WHERE opportunity_id = ? AND editorial_state IN ('draft', 'published') AND record_mode IN ('illustrative', 'verified') LIMIT 1`)
-        .bind(update.opportunityId).first<{ editorial_state: string; record_mode: string; recordVersion: string }>()
+        .bind(update.opportunityId).first<{ editorial_state: string; record_mode: string; recordVersion: string; opportunityType: string }>()
       if (!record || !allowedOpportunityIds.has(update.opportunityId)) { unresolvedFindings++; continue }
       if (!update.recordVersion || update.recordVersion !== record.recordVersion) { unresolvedFindings++; continue }
       const existingFields = new Set((await db.prepare('SELECT specialty_id FROM opportunity_specialties WHERE opportunity_id = ?').bind(update.opportunityId).all<{ specialty_id: string }>()).results?.map(item => item.specialty_id) ?? [])
@@ -616,8 +644,28 @@ export async function completeManualWeeklyResearchTask(
       const removeTopicsRaw = update.removeTopics ?? []
       const addFormatsRaw = [...(update.addFormats ?? []), ...(update.formats ?? [])]
       const removeFormatsRaw = update.removeFormats ?? []
-      const hasChanges = addFieldsRaw.length + removeFieldsRaw.length + addTopicsRaw.length + removeTopicsRaw.length + addFormatsRaw.length + removeFormatsRaw.length > 0
+      const hasChanges = addFieldsRaw.length + removeFieldsRaw.length + addTopicsRaw.length + removeTopicsRaw.length + addFormatsRaw.length + removeFormatsRaw.length > 0 || Boolean(update.opportunityType)
       if (!hasChanges) continue
+      let normalizedOpportunityType: string | undefined
+      let typeEvidenceAccepted = false
+      let rejectedTypeProposal = false
+      const unknownOpportunityTypes: string[] = []
+      if (update.opportunityType && update.opportunityType !== record.opportunityType) {
+        normalizedOpportunityType = await canonicalizeTaxonomyValue(db, taxonomy, 'opportunity_type', update.opportunityType) ?? undefined
+        if (!normalizedOpportunityType) { unknownOpportunityTypes.push(update.opportunityType); rejectedTypeProposal = true; unresolvedFindings++ }
+        if (normalizedOpportunityType) {
+          let isHttpsEvidence = false
+          try { isHttpsEvidence = new URL(update.typeEvidence?.url ?? '').protocol === 'https:' } catch { /* Missing or malformed exact evidence is not accepted. */ }
+          if (isHttpsEvidence && update.typeEvidence?.quote) {
+          const evidence = await db.prepare(`SELECT 1 FROM evidence_observations e
+              WHERE e.opportunity_id = ? AND e.page_url = ? AND e.excerpt = ?
+                AND e.review_state = 'accepted' AND e.authority_role = 'primary' AND e.confidence >= ? LIMIT 1`)
+              .bind(update.opportunityId, update.typeEvidence.url, update.typeEvidence.quote, MIN_AUTO_TYPE_EVIDENCE_CONFIDENCE).first()
+            typeEvidenceAccepted = Boolean(evidence) && typeEvidenceSupportsCorrection(record.opportunityType, normalizedOpportunityType, update.typeEvidence.quote)
+          }
+          if (!typeEvidenceAccepted) { normalizedOpportunityType = undefined; rejectedTypeProposal = true; unresolvedFindings++ }
+        }
+      }
       const updateFields = new Set(existingFields)
       const unknownFields: string[] = []
       for (const field of addFieldsRaw) {
@@ -668,17 +716,23 @@ export async function completeManualWeeklyResearchTask(
         else unresolvedFindings++
       }
       for (const format of removeFormats) normalizedFormats.delete(format)
-      if (unknownFields.length || unknownTopics.length || unknownFormats.length) {
+      if (unknownFields.length || unknownTopics.length || unknownFormats.length || unknownOpportunityTypes.length) {
         const target = await db.prepare('SELECT title, organizer FROM opportunities WHERE opportunity_id = ?').bind(update.opportunityId).first<{ title: string; organizer: string }>()
         await captureTaxonomySuggestions(db, { sourceWorkflow: 'weekly_classify', items: [{ title: target?.title ?? update.opportunityId,
-          organizer: target?.organizer, fields: unknownFields, topics: unknownTopics, formats: unknownFormats,
+          organizer: target?.organizer, fields: unknownFields, topics: unknownTopics, formats: unknownFormats, opportunityType: unknownOpportunityTypes[0],
           classificationReason: update.classificationReason }] })
       }
       if (!update.classificationReason) { unresolvedFindings++; continue }
+      if (rejectedTypeProposal && addFieldsRaw.length + removeFieldsRaw.length + addTopicsRaw.length + removeTopicsRaw.length + addFormatsRaw.length + removeFormatsRaw.length === 0) continue
       const guard = `EXISTS (SELECT 1 FROM opportunities WHERE opportunity_id = ? AND updated_at = ? AND editorial_state = '${record.editorial_state}' AND record_mode = '${record.record_mode}')`
       const statements: D1PreparedStatement[] = [
-        db.prepare(`UPDATE opportunities SET updated_at = ? WHERE opportunity_id = ? AND updated_at = ? AND editorial_state = ? AND record_mode = ?`)
-          .bind(now, update.opportunityId, record.recordVersion, record.editorial_state, record.record_mode),
+        db.prepare(`UPDATE opportunities SET opportunity_type = COALESCE(?, opportunity_type),
+          opportunity_type_custom = CASE WHEN ? = 1 THEN ? ELSE opportunity_type_custom END, updated_at = ?
+          WHERE opportunity_id = ? AND updated_at = ? AND editorial_state = ? AND record_mode = ?`)
+          .bind(normalizedOpportunityType ? (builtInOpportunityTypes.includes(normalizedOpportunityType as (typeof builtInOpportunityTypes)[number]) ? normalizedOpportunityType : 'other') : null,
+            normalizedOpportunityType ? 1 : 0,
+            normalizedOpportunityType && !builtInOpportunityTypes.includes(normalizedOpportunityType as (typeof builtInOpportunityTypes)[number]) ? normalizedOpportunityType : null,
+            now, update.opportunityId, record.recordVersion, record.editorial_state, record.record_mode),
         ...taxonomy.fields.map(field => db.prepare(`INSERT INTO specialties (specialty_id, label, active) VALUES (?, ?, 1)
           ON CONFLICT(specialty_id) DO UPDATE SET label = excluded.label, active = 1`).bind(field.id, field.label)),
         db.prepare(`DELETE FROM opportunity_specialties WHERE opportunity_id = ? AND ${guard}`).bind(update.opportunityId, update.opportunityId, now),

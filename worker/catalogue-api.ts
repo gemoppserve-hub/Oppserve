@@ -1,4 +1,4 @@
-import { displayOpportunityKinds } from '../src/domain/taxonomy.js'
+import { displayOpportunityKinds, opportunityTypesForBrowseGroup } from '../src/domain/taxonomy.js'
 import { validateCatalogueBundle, type CatalogueBundle } from '../src/domain/opportunity.js'
 import { loadActiveTaxonomy } from './identity/taxonomy-registry.js'
 
@@ -78,12 +78,6 @@ type DiscoverySection = 'deadlines' | 'support' | 'recentlyChecked' | 'newlyAdde
 type DiscoverySelectionRow = OpportunityRow & { section: DiscoverySection }
 
 const allowedKinds = new Set<string>(displayOpportunityKinds)
-const opportunityTypesByKind: Record<string, string[]> = {
-  Conference: ['conference', 'poster_session'],
-  Journal: ['journal_call', 'call_for_papers'],
-  Grant: ['fellowship', 'grant'],
-  Workshop: ['workshop', 'training', 'other'],
-}
 const fundingStates = new Set(['confirmed', 'not_found', 'unclear', 'conflicting', 'not_applicable'])
 const locationModes = new Set(['in_person', 'online', 'hybrid', 'unknown'])
 const openStates = new Set(['open', 'closed', 'unknown'])
@@ -364,9 +358,18 @@ export async function handleCatalogueRequest(request: Request, env: CatalogueApi
   const bindings: unknown[] = []
   if (opportunityId) { conditions.push('o.opportunity_id = ?'); bindings.push(opportunityId) }
   if (kind && kind !== 'all') {
-    const matchingTypes = opportunityTypesByKind[kind]
-    conditions.push(`COALESCE(o.opportunity_type_custom, o.opportunity_type) IN (${placeholders(matchingTypes.length)})`)
-    bindings.push(...matchingTypes)
+    if (kind === 'Other') {
+      const mappedTypes = displayOpportunityKinds.filter(group => group !== 'Other')
+        .flatMap(group => opportunityTypesForBrowseGroup(group, taxonomy.opportunityTypes))
+      conditions.push(mappedTypes.length
+        ? `COALESCE(o.opportunity_type_custom, o.opportunity_type) NOT IN (${placeholders(mappedTypes.length)})`
+        : '1 = 1')
+      bindings.push(...mappedTypes)
+    } else {
+      const matchingTypes = opportunityTypesForBrowseGroup(kind as typeof displayOpportunityKinds[number], taxonomy.opportunityTypes)
+      conditions.push(`COALESCE(o.opportunity_type_custom, o.opportunity_type) IN (${placeholders(matchingTypes.length)})`)
+      bindings.push(...matchingTypes)
+    }
   }
   if (type && type !== 'all') { conditions.push('COALESCE(o.opportunity_type_custom, o.opportunity_type) = ?'); bindings.push(type) }
   if (field && field !== 'all') {

@@ -32,7 +32,40 @@ export type OpportunityType = string
 export const participationFormats = ['paper', 'poster', 'panel', 'article', 'review', 'fellowship_application', 'grant_application', 'workshop', 'short_talk', 'training', 'other'] as const
 export type ParticipationFormat = string
 
-export const displayOpportunityKinds = ['Conference', 'Journal', 'Grant', 'Workshop'] as const
+export const displayOpportunityKinds = ['Conference', 'Journal', 'Grant', 'Workshop', 'Calls', 'Other'] as const
+export type DisplayOpportunityKind = typeof displayOpportunityKinds[number]
+
+/**
+ * Opportunity type describes what is being offered. Participation format
+ * describes how someone takes part; never use format to derive this group.
+ */
+const builtInOpportunityBrowseGroups: Record<(typeof opportunityTypes)[number], DisplayOpportunityKind> = {
+  conference: 'Conference',
+  journal_call: 'Journal',
+  call_for_papers: 'Calls',
+  fellowship: 'Grant',
+  grant: 'Grant',
+  workshop: 'Workshop',
+  training: 'Workshop',
+  poster_session: 'Conference',
+  other: 'Other',
+}
+
+export function opportunityBrowseGroup(type: string): DisplayOpportunityKind {
+  return Object.hasOwn(builtInOpportunityBrowseGroups, type)
+    ? builtInOpportunityBrowseGroups[type as keyof typeof builtInOpportunityBrowseGroups]
+    : 'Other'
+}
+
+export function isOpportunityTypeBrowseMapped(type: string): boolean {
+  return Object.hasOwn(builtInOpportunityBrowseGroups, type)
+}
+
+export function opportunityTypesForBrowseGroup(group: DisplayOpportunityKind, activeTypes: readonly string[] = opportunityTypes): string[] {
+  return activeTypes.filter(type => opportunityBrowseGroup(type) === group)
+}
+
+export const opportunityTypeClassificationGuidance = `Classify opportunityType by the kind of opportunity, not the submission route. Use conference for an event such as a conference, congress, or symposium even when it invites papers or posters. Use journal_call only for a call to publish in a journal or special issue. Use call_for_papers for a genuinely generic call when the source does not establish whether it is an event or journal. Use formats separately for paper, poster, article, review, and other participation routes. Do not infer type from format or title keywords alone; use the source-supported destination.`
 
 export const alertCategories = [
   ...fields.map(field => field.id),

@@ -1,5 +1,5 @@
 import type { Ai } from '@cloudflare/workers-types'
-import { fields } from '../../src/domain/taxonomy.js'
+import { fields, opportunityTypeClassificationGuidance } from '../../src/domain/taxonomy.js'
 import type { ActiveTaxonomy } from '../identity/taxonomy-registry.js'
 import type { ExtractionModelAdapter } from './run-extraction.js'
 
@@ -45,7 +45,7 @@ Each ordinary detail field other than actionability and fields must be {"state":
 For actionability, decide whether this page announces a current or future opportunity that someone can apply to, submit to, attend, present at, or receive support from. Its value text must be exactly actionable_opportunity or not_an_opportunity, with one exact supporting quote and state supported; use state unknown with no values when evidence is insufficient.
 For fields, use these active field IDs and labels when they fit: ${activeFields.map(field => `${field.id} (${field.label})`).join('; ')}. Return {"state":"supported","values":[{"text":"active field ID, or concise source-supported unregistered field label","quote":"exact support from source"}]} for one or more relevant fields, or {"state":"unknown","values":[]} when no field is supported. Do not use conflicting for fields. Each field value must be unique. If an important supported field is not represented, preserve its concise label for staff review; do not activate it automatically.
 For interestTags, use only active interests under their stated parent fields when suitable: ${activeFields.map(field => `${field.id}: ${field.interests.join(', ')}`).join(' | ')}. Return {"state":"supported","values":[{"text":"active interest, or concise source-supported unregistered interest","quote":"exact support from source"}]} or {"state":"unknown","values":[]}. Do not invent terms; unsupported terms are sent for staff review only.
-For opportunityType and participationFormat, use active values when suitable. Active types: ${activeTypes.join(', ')}. Active formats: ${activeFormats.join(', ')}. If the source clearly supports a useful unregistered type or format, preserve its concise wording for staff review.
+For opportunityType and participationFormat, use active values when suitable. Active types: ${activeTypes.join(', ')}. Active formats: ${activeFormats.join(', ')}. ${opportunityTypeClassificationGuidance} If the source clearly supports a useful unregistered type or format, preserve its concise wording for staff review.
 For eventDate and deadline, normalize an unambiguous single calendar date to YYYY-MM-DD in text and quote the source wording exactly. Preserve source wording in text for date ranges or ambiguous formats so the result can be reviewed.
 Each value text and quote must be concise and no longer than 500 characters. Do not add any other fields or markdown.`
 }

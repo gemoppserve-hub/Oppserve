@@ -246,7 +246,7 @@ async function main() {
     data.cost = { state: 'not_found', displayLabel: 'No fee information — synthetic test', summary: 'Synthetic test value only.', amount: null, currency: null, evidenceIds: [evidenceIds.fee], competingClaims: [] }
     data.funding = { state: 'not_found', displayLabel: 'No funding information — synthetic test', summary: 'Synthetic test value only.', amount: null, currency: null, evidenceIds: [evidenceIds.funding], competingClaims: [] }
     data.fields = ['archaeology']
-    data.topics = ['Local source-to-catalogue validation']
+    data.topics = ['Archaeological fieldwork']
     data.summary = 'LOCAL FIXTURE ONLY. This opportunity was collected from a synthetic feed, promoted by an editor, and completed with synthetic evidence for a private publication check.'
 
     try {

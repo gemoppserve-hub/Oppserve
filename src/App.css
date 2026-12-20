@@ -166,7 +166,7 @@
 .source-trust-note-trusted { background: #edf3eb; color: #41654d; }
 .kind-tag { display: inline-flex; align-items: center; gap: 5px; color: #627766; font: 700 8px 'DM Sans',sans-serif; text-transform: uppercase; letter-spacing: .09em; }
 .kind-tag i { width: 5px; height: 5px; border-radius: 50%; background: #bd9859; }
-.kind-journal { color: #79705e; }.kind-journal i { background: #b99a65; }.kind-grant { color: #55766d; }.kind-grant i { background: #6d9a7f; }.kind-workshop { color: #737095; }.kind-workshop i { background: #9a92bc; }
+.kind-journal { color: #79705e; }.kind-journal i { background: #b99a65; }.kind-grant { color: #55766d; }.kind-grant i { background: #6d9a7f; }.kind-workshop { color: #737095; }.kind-workshop i { background: #9a92bc; }.kind-calls { color: #397985; }.kind-calls i { background: #54a7b0; }.kind-other { color: #68766b; }.kind-other i { background: #8a938b; }
 .save-button { border: 0; background: transparent; color: #acada2; cursor: pointer; padding: 0; display: grid; place-items: center; }
 .save-button:hover, .save-button.saved { color: #b36d5f; }
 .card-main { border: 0; background: transparent; display: block; text-align: left; padding: 12px 0 0; cursor: pointer; color: inherit; }

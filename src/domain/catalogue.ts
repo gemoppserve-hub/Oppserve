@@ -1,11 +1,11 @@
 import type { CatalogueBundle, OpportunityRecord } from './opportunity'
-import type { FieldId } from './taxonomy'
+import { opportunityBrowseGroup, type DisplayOpportunityKind, type FieldId } from './taxonomy'
 
 export type Opportunity = {
   id: string
   title: string
   host: string
-  kind: 'Conference' | 'Journal' | 'Grant' | 'Workshop'
+  kind: DisplayOpportunityKind
   typeLabel: string
   format: string
   date: string
@@ -34,13 +34,6 @@ export type Opportunity = {
   featured: boolean
   adminVerified: boolean
   interestCount: number
-}
-
-function displayKind(type: OpportunityRecord['type']): Opportunity['kind'] {
-  if (type === 'journal_call' || type === 'call_for_papers') return 'Journal'
-  if (type === 'fellowship' || type === 'grant') return 'Grant'
-  if (type === 'conference' || type === 'poster_session') return 'Conference'
-  return 'Workshop'
 }
 
 const formatLabels: Record<OpportunityRecord['formats'][number], string> = {
@@ -80,7 +73,7 @@ export function toOpportunityView(record: OpportunityRecord, bundle: CatalogueBu
     id: record.id,
     title: record.title,
     host: record.organizer,
-    kind: displayKind(record.type),
+    kind: opportunityBrowseGroup(record.type),
     typeLabel: typeLabels[record.type] ?? record.type.replace(/[-_]+/g, ' ').replace(/\b\p{L}/gu, letter => letter.toLocaleUpperCase('en-US')),
     format: record.formats.map(format => formatLabels[format]).join(' · '),
     date: availableDate(record.eventDate),
@@ -135,7 +128,7 @@ export function filterAndSortCatalogue(records: OpportunityRecord[], filters: Ca
   const query = filters.query?.trim().toLocaleLowerCase('en')
   const result = records.filter(record => {
     if (filters.fields?.length && !record.fields.some(field => filters.fields?.includes(field))) return false
-    if (filters.kind && filters.kind !== 'all' && displayKind(record.type).toLocaleLowerCase('en') !== filters.kind.toLocaleLowerCase('en')) return false
+    if (filters.kind && filters.kind !== 'all' && opportunityBrowseGroup(record.type).toLocaleLowerCase('en') !== filters.kind.toLocaleLowerCase('en')) return false
     if (filters.openState && filters.openState !== 'all' && record.openState !== filters.openState) return false
     if (filters.funding && filters.funding !== 'all' && record.funding.state !== filters.funding) return false
     if (filters.locationMode && filters.locationMode !== 'all' && record.location.mode !== filters.locationMode) return false

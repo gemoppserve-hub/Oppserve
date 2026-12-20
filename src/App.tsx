@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
-import { catalogueBundleSchema, crossDisciplinaryInterests, defaultPreferences, fields, filterAndSortCatalogue, illustrativeCatalogue, readLocalPreferences, readLocalSavedIds, toOpportunityView, validateCatalogueBundle, type AlertCategory, type CatalogueBundle, type CatalogueFilters, type FieldId, type Opportunity, type Preferences } from './domain'
+import { catalogueBundleSchema, crossDisciplinaryInterests, defaultPreferences, displayOpportunityKinds, fields, filterAndSortCatalogue, illustrativeCatalogue, readLocalPreferences, readLocalSavedIds, toOpportunityView, validateCatalogueBundle, type AlertCategory, type CatalogueBundle, type CatalogueFilters, type FieldId, type Opportunity, type Preferences } from './domain'
 import { readShareableView, writeShareableView } from './domain/shareUrl'
 import { evidenceFieldLabel, evidencePageTypeLabel } from './domain/evidence-language'
 import { Glyph } from './ui/Glyph'
@@ -517,7 +517,7 @@ function App() {
   const toggleItem = <T extends string>(list: T[], item: T): T[] => list.includes(item) ? list.filter(value => value !== item) : [...list, item]
   const selectedFields = researchFields.filter(field => preferences.fields.includes(field.id))
   const suggestedInterests = selectedFields.length ? selectedFields.flatMap(field => field.interests) : researchInterests
-  const availableTypes = ['Conference', 'Journal', 'Grant', 'Workshop']
+  const availableTypes = displayOpportunityKinds
   const visibleOpportunities = useMemo(() => {
     const activeCatalogue = screen === 'Browse' && catalogueMode === 'live'
       ? browseCatalogue ?? emptyCatalogue

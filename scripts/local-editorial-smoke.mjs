@@ -84,6 +84,7 @@ async function main() {
     const { savePromptWorkflowReviewItems } = await vite.ssrLoadModule('/worker/identity/prompt-workflow-review-store.ts')
     const { likelySameOpportunity } = await vite.ssrLoadModule('/worker/identity/opportunity-identity.ts')
     const { researchWorkflowPrompt } = await vite.ssrLoadModule('/src/domain/research-workflow-prompts.ts')
+    const { opportunityBrowseGroup, opportunityTypesForBrowseGroup } = await vite.ssrLoadModule('/src/domain/taxonomy.ts')
     const workerModule = await vite.ssrLoadModule('/worker/index.ts')
     const env = { CATALOGUE_DB: db }
     const knownRchForPrompt = JSON.stringify([{ title: 'RCH 2027 Joint Transnational Call', organizer: 'European Partnership for Resilient Cultural Heritage', type: 'grant', deadline: '2027-01-11' }])
@@ -91,6 +92,12 @@ async function main() {
     assert.match(formatPrompt, /Known opportunities already in Drafts, Published, In review, or Archived/)
     assert.match(formatPrompt, /RCH 2027 Joint Transnational Call/)
     assert.match(formatPrompt, /Do not create a new draft for an already-listed opportunity/)
+    assert.equal(opportunityBrowseGroup('conference'), 'Conference')
+    assert.equal(opportunityBrowseGroup('call_for_papers'), 'Calls')
+    assert.equal(opportunityBrowseGroup('journal_call'), 'Journal')
+    assert.equal(opportunityBrowseGroup('unregistered_custom_type'), 'Other')
+    assert.deepEqual(opportunityTypesForBrowseGroup('Calls'), ['call_for_papers'])
+    assert.match(formatPrompt, /Use conference for an event such as a conference, congress, or symposium/)
     const duplicateRunId = `local-duplicate-smoke-${crypto.randomUUID()}`
     const duplicateNow = timestamp()
     await db.prepare('INSERT INTO prompt_workflow_runs (run_id, as_of_date, created_at, updated_at) VALUES (?, ?, ?, ?)')
@@ -435,7 +442,21 @@ async function main() {
     assert.equal(published.recordMode, 'verified')
     assert.equal(published.funding.state, 'not_found')
     assert.equal(publicAfterPublication.data.evidence.every(item => item.reviewState === 'accepted'), true)
+    const conferenceFilter = await handleCatalogueRequest(makeRequest('/api/catalogue?kind=Conference'), env)
+    assert.ok((await expectStatus(conferenceFilter, 200, 'Conference browse filter')).data.opportunities.some(item => item.id === opportunityId))
+    const callsFilter = await handleCatalogueRequest(makeRequest('/api/catalogue?kind=Calls'), env)
+    assert.equal((await expectStatus(callsFilter, 200, 'Calls browse filter')).data.opportunities.some(item => item.id === opportunityId), false)
+    await db.prepare("UPDATE opportunities SET opportunity_type = 'call_for_papers' WHERE opportunity_id = ?").bind(opportunityId).run()
+    const reclassifiedCalls = await handleCatalogueRequest(makeRequest('/api/catalogue?kind=Calls'), env)
+    assert.ok((await expectStatus(reclassifiedCalls, 200, 'generic calls browse filter')).data.opportunities.some(item => item.id === opportunityId))
+    const reclassifiedJournal = await handleCatalogueRequest(makeRequest('/api/catalogue?kind=Journal'), env)
+    assert.equal((await expectStatus(reclassifiedJournal, 200, 'journal filter excludes generic calls')).data.opportunities.some(item => item.id === opportunityId), false)
+    await db.prepare("UPDATE opportunities SET opportunity_type = 'other', opportunity_type_custom = 'unregistered_custom_type' WHERE opportunity_id = ?").bind(opportunityId).run()
+    const otherFilter = await handleCatalogueRequest(makeRequest('/api/catalogue?kind=Other'), env)
+    assert.ok((await expectStatus(otherFilter, 200, 'unmapped type fallback')).data.opportunities.some(item => item.id === opportunityId))
+    await db.prepare("UPDATE opportunities SET opportunity_type = 'conference', opportunity_type_custom = NULL WHERE opportunity_id = ?").bind(opportunityId).run()
     log('private draft, evidence-backed save, stale-write rejection, publication, and public visibility passed')
+    log('Conference, Calls, Journal, and Other API filters respect the canonical opportunity-type mapping')
 
     const publishedQueue = await expectStatus(
       await handleEditorialCandidatesRequest(makeRequest('/api/editorial/published'), env, editorAccess),

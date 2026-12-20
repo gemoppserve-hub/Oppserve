@@ -95,6 +95,80 @@ async function main() {
     recordVersion = (await db.prepare('SELECT updated_at FROM opportunities WHERE opportunity_id = ?').bind(opportunityId).first()).updated_at
     log('classification proposals apply reviewed deltas and preserve existing fields, interests and formats')
 
+    const primaryTypeQuote = 'The annual symposium brings researchers together for the organizer’s conference in 2027.'
+    const primaryTypeUrl = 'https://source.example.test/opportunities/research-call'
+    const typeEvidenceId = 'weekly-playground-primary-type-evidence'
+    await db.prepare("UPDATE opportunities SET opportunity_type = 'call_for_papers', updated_at = ? WHERE opportunity_id = ?")
+      .bind(new Date(Date.now() - 1_000).toISOString(), opportunityId).run()
+    await db.prepare(`INSERT INTO evidence_observations(evidence_id, opportunity_id, source_id, field_path, page_url, excerpt,
+      observed_at, extraction_method, confidence, review_state, authority_role)
+      VALUES (?, ?, ?, 'other', ?, ?, ?, 'editor', 0.95, 'accepted', 'primary')`)
+      .bind(typeEvidenceId, opportunityId, sourceId, primaryTypeUrl, primaryTypeQuote, new Date().toISOString()).run()
+    const typeCorrectionTask = 'weekly-playground-type-correction'
+    const typeCorrectionRun = '00000000-0000-4000-8000-000000000724'
+    await db.batch([
+      db.prepare(`INSERT INTO prompt_workflow_runs(run_id, as_of_date, created_at, updated_at, workflow_status)
+        VALUES (?, '2026-12-14', ?, ?, 'queued')`).bind(typeCorrectionRun, now, now),
+      db.prepare(`INSERT INTO weekly_research_tasks(task_id, task_date, weekday, task_order, task_type, status, run_id, playground_path, created_at, updated_at)
+        VALUES (?, '2099-12-22', 2, 0, 'classify', 'manual_required', ?, '#staff-playground', ?, ?)`)
+        .bind(typeCorrectionTask, typeCorrectionRun, now, now),
+    ])
+    recordVersion = (await db.prepare('SELECT updated_at FROM opportunities WHERE opportunity_id = ?').bind(opportunityId).first()).updated_at
+    const typeCorrection = { checkedOpportunityIds: [opportunityId], updates: [{ opportunityId, recordVersion,
+      addFields: [], removeFields: [], addTopics: [], removeTopics: [], addFormats: [], removeFormats: [],
+      opportunityType: 'conference', typeEvidence: { url: primaryTypeUrl, quote: primaryTypeQuote },
+      classificationReason: 'Accepted primary evidence identifies this as an organizer conference.' }], followUpChecks: [], duplicateChecks: [] }
+    const typeCorrectionResponse = await handleAdminResearchWorkflowRequest(request(`/api/admin/research-workflow/schedule/tasks/${typeCorrectionTask}/complete`, {
+      method: 'POST', body: { result: JSON.stringify(typeCorrection), citations: [], provider: 'manual' },
+    }), env, access)
+    assert.equal(typeCorrectionResponse.status, 200, `evidence-backed type correction applies: ${JSON.stringify(await typeCorrectionResponse.clone().json())}`)
+    assert.equal((await db.prepare('SELECT opportunity_type FROM opportunities WHERE opportunity_id = ?').bind(opportunityId).first()).opportunity_type, 'conference')
+    log('classification corrects a type only when an exact accepted primary quote supports it')
+
+    const unsupportedTypeTask = 'weekly-playground-unsupported-type-correction'
+    const unsupportedTypeRun = '00000000-0000-4000-8000-000000000725'
+    await db.batch([
+      db.prepare(`INSERT INTO prompt_workflow_runs(run_id, as_of_date, created_at, updated_at, workflow_status)
+        VALUES (?, '2026-12-14', ?, ?, 'queued')`).bind(unsupportedTypeRun, now, now),
+      db.prepare(`INSERT INTO weekly_research_tasks(task_id, task_date, weekday, task_order, task_type, status, run_id, playground_path, created_at, updated_at)
+        VALUES (?, '2099-12-22', 2, 1, 'classify', 'manual_required', ?, '#staff-playground', ?, ?)`)
+        .bind(unsupportedTypeTask, unsupportedTypeRun, now, now),
+    ])
+    recordVersion = (await db.prepare('SELECT updated_at FROM opportunities WHERE opportunity_id = ?').bind(opportunityId).first()).updated_at
+    const unsupportedTypeCorrection = { checkedOpportunityIds: [opportunityId], updates: [{ opportunityId, recordVersion,
+      addFields: [], removeFields: [], addTopics: [], removeTopics: [], addFormats: [], removeFormats: [],
+      opportunityType: 'journal_call', typeEvidence: { url: primaryTypeUrl, quote: 'This quote is not stored as accepted evidence.' },
+      classificationReason: 'Synthetic unsupported type change.' }], followUpChecks: [], duplicateChecks: [] }
+    const unsupportedTypeResponse = await handleAdminResearchWorkflowRequest(request(`/api/admin/research-workflow/schedule/tasks/${unsupportedTypeTask}/complete`, {
+      method: 'POST', body: { result: JSON.stringify(unsupportedTypeCorrection), citations: [], provider: 'manual' },
+    }), env, access)
+    assert.equal(unsupportedTypeResponse.status, 409, `unsupported type evidence is flagged for review: ${JSON.stringify(await unsupportedTypeResponse.clone().json())}`)
+    assert.equal((await unsupportedTypeResponse.json()).applied, 0, 'rejected type-only corrections do not write a no-op record update')
+    assert.equal((await db.prepare('SELECT opportunity_type FROM opportunities WHERE opportunity_id = ?').bind(opportunityId).first()).opportunity_type, 'conference')
+    log('a type proposal without an exact accepted primary quote is left unchanged')
+
+    const mismatchedTypeTask = 'weekly-playground-mismatched-type-correction'
+    const mismatchedTypeRun = '00000000-0000-4000-8000-000000000729'
+    await db.batch([
+      db.prepare(`INSERT INTO prompt_workflow_runs(run_id, as_of_date, created_at, updated_at, workflow_status)
+        VALUES (?, '2026-12-14', ?, ?, 'queued')`).bind(mismatchedTypeRun, now, now),
+      db.prepare(`INSERT INTO weekly_research_tasks(task_id, task_date, weekday, task_order, task_type, status, run_id, playground_path, created_at, updated_at)
+        VALUES (?, '2099-12-22', 2, 2, 'classify', 'manual_required', ?, '#staff-playground', ?, ?)`)
+        .bind(mismatchedTypeTask, mismatchedTypeRun, now, now),
+    ])
+    recordVersion = (await db.prepare('SELECT updated_at FROM opportunities WHERE opportunity_id = ?').bind(opportunityId).first()).updated_at
+    const mismatchedTypeCorrection = { checkedOpportunityIds: [opportunityId], updates: [{ opportunityId, recordVersion,
+      addFields: [], removeFields: [], addTopics: [], removeTopics: [], addFormats: [], removeFormats: [],
+      opportunityType: 'journal_call', typeEvidence: { url: primaryTypeUrl, quote: primaryTypeQuote },
+      classificationReason: 'The accepted evidence says conference, not a journal publication call.' }], followUpChecks: [], duplicateChecks: [] }
+    const mismatchedTypeResponse = await handleAdminResearchWorkflowRequest(request(`/api/admin/research-workflow/schedule/tasks/${mismatchedTypeTask}/complete`, {
+      method: 'POST', body: { result: JSON.stringify(mismatchedTypeCorrection), citations: [], provider: 'manual' },
+    }), env, access)
+    assert.equal(mismatchedTypeResponse.status, 409, `evidence must support the proposed destination type: ${JSON.stringify(await mismatchedTypeResponse.clone().json())}`)
+    assert.equal((await mismatchedTypeResponse.json()).applied, 0, 'mismatched type evidence does not apply')
+    assert.equal((await db.prepare('SELECT opportunity_type FROM opportunities WHERE opportunity_id = ?').bind(opportunityId).first()).opportunity_type, 'conference')
+    log('accepted primary evidence must directly support the destination opportunity type')
+
     const verifyRun = '00000000-0000-4000-8000-000000000712'
     const verifyTask = 'weekly-playground-verify-smoke'
     await db.batch([
@@ -168,7 +242,7 @@ async function main() {
     log('an unlinked evidence host is explained and skipped without blocking other work')
 
     const identityTask = 'weekly-playground-identity-diagnostics-smoke'
-    const identityRun = '00000000-0000-4000-8000-000000000718'
+    const identityRun = '00000000-0000-4000-8000-000000000726'
     await db.batch([
       db.prepare(`INSERT INTO prompt_workflow_runs(run_id, as_of_date, created_at, updated_at, workflow_status)
         VALUES (?, '2026-12-14', ?, ?, 'queued')`).bind(identityRun, now, now),
@@ -185,7 +259,7 @@ async function main() {
     log('the server identifies and skips facts assigned to a different card ID')
 
     const pdfTask = 'weekly-playground-pdf-diagnostics-smoke'
-    const pdfRun = '00000000-0000-4000-8000-000000000719'
+    const pdfRun = '00000000-0000-4000-8000-000000000727'
     await db.batch([
       db.prepare(`INSERT INTO prompt_workflow_runs(run_id, as_of_date, created_at, updated_at, workflow_status)
         VALUES (?, '2026-12-14', ?, ?, 'queued')`).bind(pdfRun, now, now),
